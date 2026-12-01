@@ -38,8 +38,19 @@
 
 ## ⚖️ 服務條款與合規
 
-> [!CAUTION]
-> **安裝前請先讀完本節。** Antigravity Gateway 是非官方的第三方軟體。它只透過 Google 更新後的 Antigravity 條款所允許的介面驅動未經修改的 Antigravity CLI，但如何設定它，以及你接入的每一個帳號、方案和聊天平台，責任**完全由你自己承擔**。
+> [!TIP]
+> **從設計上就合規。** 閘道透過 Agent Client Protocol 和無頭模式執行你**未經修改**的 `agy`，這正是新版 [Antigravity 條款](https://antigravity.google/terms)第 6 條明確允許的用法。個人 Google 帳號（免費版、AI Pro、AI Ultra）和 API 金鑰都可以使用。
+
+> [!IMPORTANT]
+> 記住三條：
+> - **只給自己用。** 不要分享、共用或轉售帳號。使用個人帳號時，`ALLOWED_SENDERS` 和配對只能是你自己。
+> - **不要改造成模型 API。** 不要把 Webhook / HTTP API 接給別的 Agent 當模型後端。
+> - **不要跳過審批。** 保持 `APPROVAL_MODE=interactive`，使用 Gemini API 金鑰時尤其如此。
+>
+> 本專案為非官方軟體，與 Google 無關聯。你需自行對帳號及各聊天平台的條款負責。
+
+<details>
+<summary><b>📜 完整條款、資料與責任說明</b></summary>
 
 ### 本專案是什麼
 
@@ -100,6 +111,8 @@
 - 遵守上述 Google 條款及各聊天平台條款是你本人的責任。**因違規導致的封號、額度損失、費用、資料遺失或任何其他後果，均由使用者自行承擔。**
 - 本軟體依 [MIT 授權條款](LICENSE)**"按原樣"提供，不附帶任何形式的擔保**。作者和貢獻者對使用本軟體引起的任何索賠或損害不承擔責任。
 - 本節不構成法律意見。條款會變化：使用前和使用期間，請自行閱讀最新版本。
+
+</details>
 
 <details>
 <summary><b>本節所依據的條款與政策</b>（閱讀於 2026-12-02）</summary>
@@ -663,3 +676,5 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 [MIT](LICENSE) © Relogys。"按原樣"提供，不附帶任何形式的擔保。
 
 <sub>Antigravity Gateway 是獨立的開源專案，與 Google 無關聯，也未獲 Google 贊助或背書。詳見[服務條款與合規](#compliance)。</sub>
+
+<p align="center"><img src="https://count.getloli.com/get/@Relogys-Antigravity-gateway?theme=miku" alt="Visitor count" /></p>

@@ -38,8 +38,19 @@
 
 ## ⚖️ 利用規約とコンプライアンス
 
-> [!CAUTION]
-> **インストール前に必ずこのセクションをお読みください。** Antigravity Gateway は非公式のサードパーティ製ソフトウェアです。改変していない Antigravity CLI を、Google の改訂後の Antigravity 規約が認めるインターフェースだけを通して動かしますが、その設定方法、および接続するすべてのアカウント、プラン、チャットプラットフォームについての責任は**利用者本人のみ**が負います。
+> [!TIP]
+> **設計段階からコンプライアンスに準拠。** ゲートウェイは**改変していない** `agy` を Agent Client Protocol とヘッドレスモードで実行します。これは改訂後の [Antigravity 規約](https://antigravity.google/terms)第 6 条が明示的に認めている使い方です。個人の Google アカウント（無料、AI Pro、AI Ultra）でも API キーでも利用できます。
+
+> [!IMPORTANT]
+> 守るべき 3 つのルール：
+> - **自分専用にする。** アカウントを共有・プール・転売しないでください。個人アカウントでは `ALLOWED_SENDERS` とペアリングは自分だけにします。
+> - **モデル API にしない。** Webhook / HTTP API を他のエージェントのモデルバックエンドとして接続しないでください。
+> - **承認を省略しない。** 特に Gemini API キーでは `APPROVAL_MODE=interactive` のままにしてください。
+>
+> 本ソフトウェアは非公式で、Google とは提携していません。アカウントと各チャットプラットフォームの規約については利用者自身が責任を負います。
+
+<details>
+<summary><b>📜 規約・データ・責任の詳細</b></summary>
 
 ### このプロジェクトについて
 
@@ -100,6 +111,8 @@
 - 上記の Google 規約と各チャットプラットフォームの規約を守る責任は、利用者本人にあります。**違反によるアカウント停止、BAN、クォータの喪失、料金、データ損失その他の結果は、すべて利用者自身の責任です。**
 - 本ソフトウェアは [MIT ライセンス](LICENSE)のもと、**「現状のまま」(AS IS)、いかなる保証もなく**提供されます。作者および貢献者は、その使用から生じるいかなる請求や損害についても責任を負いません。
 - このセクションは法的助言ではありません。規約は変わります。利用前および利用中に、最新版をご自身で確認してください。
+
+</details>
 
 <details>
 <summary><b>このセクションの根拠とした規約とポリシー</b>（2026-12-02 に確認）</summary>
@@ -663,3 +676,5 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 [MIT](LICENSE) © Relogys。「現状のまま」、いかなる保証もなく提供されます。
 
 <sub>Antigravity Gateway は独立したオープンソースプロジェクトであり、Google との提携関係はなく、Google による後援や推奨も受けていません。[利用規約とコンプライアンス](#compliance)を参照してください。</sub>
+
+<p align="center"><img src="https://count.getloli.com/get/@Relogys-Antigravity-gateway?theme=miku" alt="Visitor count" /></p>
