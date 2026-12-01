@@ -144,26 +144,31 @@
 
 ```mermaid
 flowchart LR
-    subgraph Chat["💬 Your chat apps"]
-        A["14 outbound channels<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>no inbound ports</i>"]
-        B["6 callback channels<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>127.0.0.1 by default</i>"]
+    subgraph Chat["💬 チャットアプリ"]
+        A["14 のアウトバウンド接続チャネル<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>受信ポート不要</i>"]
+        B["6 のコールバックチャネル<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>既定は 127.0.0.1 のみ</i>"]
     end
 
-    subgraph GW["🪐 Antigravity Gateway"]
-        H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · fault isolation"]
-        R["GatewayRouter + TurnExecutor<br/>auth & pairing · approvals<br/>busy queue / steer · commands"]
-        S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+    subgraph Local["🖥️ あなたのマシン"]
+        subgraph GW["🪐 Antigravity Gateway"]
+            H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · 障害の分離"]
+            R["GatewayRouter + TurnExecutor<br/>認証とペアリング · ツール承認<br/>ビジー時キュー / steer · コマンド"]
+            S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+        end
+        ACP["agy acp · 無改変<br/>（ACP v1、stdio）"]
+        USE["agy -p /usage<br/>（ヘッドレスで使用量確認）"]
     end
 
-    subgraph Agent["🤖 Your machine"]
-        ACP["agy acp<br/>(ACP v1 over stdio)"]
-    end
+    G["☁️ Google Antigravity<br/><i>agy が自身でサインイン<br/>ゲートウェイはトークンに触れない</i>"]
 
     A <--> H
     B <--> H
     H <--> R
     R <--> S
-    R <-->|prompts · tool calls · media| ACP
+    R <-->|プロンプト · ツール呼び出し · メディア| ACP
+    R -.-> USE
+    ACP <--> G
+    USE -.-> G
 ```
 
 有効化された各チャネルは 1 つの共有ルーターにつながるため、どのプラットフォームでも認証、承認、コマンド、セッション処理が同じになります。1 つのチャネルに障害が起きても、他のチャネルは動き続けます。
@@ -355,7 +360,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 | :--- | :--- |
 | `/stop` | 実行中のターンをキャンセル |
 | `/new [title]` · `/reset` | 新しいセッションを開始（タイトル指定可） |
-| `/steer <prompt>` · `/s` | 現在のターンを中断して方向転換 |
+| `/steer <prompt>` · `/s` | 実行中のターンに指示を追加（実行中のツールは中断しない） |
 | `/queue [prompt\|list\|clear]` · `/q` | 後続プロンプトをキューに追加、一覧表示、クリア |
 | `/busy [queue\|interrupt\|steer]` | ターン実行中に届いたメッセージの扱いを選択 |
 | `/approve [once\|session\|always]` · `/deny [reason]` | 保留中のツール権限に応答（Telegram / Discord ではボタンも可） |
@@ -538,7 +543,8 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 > [!WARNING]
 > このエンドポイントは自分のスクリプトやツールのためのものです。他人にエージェントを提供する目的では使わないでください（[コンプライアンス](#compliance)参照）。
-> </details>
+
+</details>
 
 ---
 
@@ -635,7 +641,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 42 test files
+pnpm test           # vitest, 44 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```

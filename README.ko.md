@@ -144,26 +144,31 @@
 
 ```mermaid
 flowchart LR
-    subgraph Chat["💬 Your chat apps"]
-        A["14 outbound channels<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>no inbound ports</i>"]
-        B["6 callback channels<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>127.0.0.1 by default</i>"]
+    subgraph Chat["💬 채팅 앱"]
+        A["14개 아웃바운드 연결 채널<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>인바운드 포트 불필요</i>"]
+        B["6개 콜백 채널<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>기본값 127.0.0.1</i>"]
     end
 
-    subgraph GW["🪐 Antigravity Gateway"]
-        H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · fault isolation"]
-        R["GatewayRouter + TurnExecutor<br/>auth & pairing · approvals<br/>busy queue / steer · commands"]
-        S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+    subgraph Local["🖥️ 내 컴퓨터"]
+        subgraph GW["🪐 Antigravity Gateway"]
+            H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · 장애 격리"]
+            R["GatewayRouter + TurnExecutor<br/>인증 및 페어링 · 도구 승인<br/>바쁠 때 대기열 / steer · 명령"]
+            S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+        end
+        ACP["agy acp · 수정 없음<br/>(ACP v1, stdio)"]
+        USE["agy -p /usage<br/>(헤드리스 사용량 확인)"]
     end
 
-    subgraph Agent["🤖 Your machine"]
-        ACP["agy acp<br/>(ACP v1 over stdio)"]
-    end
+    G["☁️ Google Antigravity<br/><i>agy가 직접 로그인<br/>게이트웨이는 토큰에 접근하지 않음</i>"]
 
     A <--> H
     B <--> H
     H <--> R
     R <--> S
-    R <-->|prompts · tool calls · media| ACP
+    R <-->|프롬프트 · 도구 호출 · 미디어| ACP
+    R -.-> USE
+    ACP <--> G
+    USE -.-> G
 ```
 
 활성화된 모든 채널은 하나의 공유 라우터로 연결되므로, 어떤 플랫폼이든 인증, 승인, 명령어, 세션 처리가 같습니다. 한 채널에 장애가 나도 다른 채널은 계속 동작합니다.
@@ -355,7 +360,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 | :--- | :--- |
 | `/stop` | 진행 중인 작업 취소 |
 | `/new [title]` · `/reset` | 새 세션 시작(제목 지정 가능) |
-| `/steer <prompt>` · `/s` | 현재 작업을 중단하고 방향 전환 |
+| `/steer <prompt>` · `/s` | 실행 중인 작업에 지시를 추가(실행 중인 도구는 취소하지 않음) |
 | `/queue [prompt\|list\|clear]` · `/q` | 후속 프롬프트를 대기열에 추가, 목록 보기, 비우기 |
 | `/busy [queue\|interrupt\|steer]` | 작업 중에 온 메시지 처리 방식 선택 |
 | `/approve [once\|session\|always]` · `/deny [reason]` | 대기 중인 도구 권한에 응답(Telegram / Discord에서는 버튼도 가능) |
@@ -538,7 +543,8 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 > [!WARNING]
 > 이 엔드포인트는 본인의 스크립트와 도구용입니다. 다른 사람에게 에이전트를 제공하는 데 쓰지 마세요([규정 준수](#compliance) 참고).
-> </details>
+
+</details>
 
 ---
 
@@ -635,7 +641,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 42 test files
+pnpm test           # vitest, 44 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
