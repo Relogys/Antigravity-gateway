@@ -39,7 +39,7 @@ One self-hosted process bridges your own **`agy acp`** to **20 messaging platfor
 ## ⚖️ Terms of Service & Compliance
 
 > [!CAUTION]
-> **Read this section before you install.** Antigravity Gateway is unofficial third-party software. Google's own Antigravity terms restrict third-party access to the service, and **you alone** are responsible for every account, plan and chat platform you connect to it.
+> **Read this section before you install.** Antigravity Gateway is unofficial third-party software. It drives the unmodified Antigravity CLI only through the interfaces Google's updated Antigravity terms permit, but **you alone** are responsible for how you configure it and for every account, plan and chat platform you connect to it.
 
 ### What this project is
 
@@ -56,15 +56,19 @@ One self-hosted process bridges your own **`agy acp`** to **20 messaging platfor
 
 Forks or modifications that add any of the above are outside this project's purpose, and their authors and users carry the full consequences.
 
-### Known risk with personal (consumer) Antigravity sign-ins
+### Where this project stands under the updated Antigravity terms
 
-Please read this part carefully:
+At the end of November 2026 Google rewrote clause 6 of the **[Google Antigravity Additional Terms of Service](https://antigravity.google/terms)**. It now says that *"running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party UI (e.g., via agent client protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode, or configuring it through supported customization and extension mechanisms … —is permitted"*. The **[Antigravity FAQ](https://antigravity.google/docs/faq)** says the same.
 
-- The **[Google Antigravity Additional Terms of Service](https://antigravity.google/terms)** say you must not abuse, harm, interfere with or disrupt the Service, *"including … using the Service in connection with products not provided by us"*, that *"using third party software, tools, or services to access the Service … is a breach of this Agreement"*, and that this *"may be grounds for suspension or termination of your Antigravity and/or Gemini CLI accounts"*.
-- The **[Google Antigravity FAQ](https://antigravity.google/docs/faq)** says *"Wrapping `agy` inside third-party coding agents or applications, or automating account rotation, is not supported under consumer plans"*, and recommends a **Gemini Enterprise** or **Google AI Studio API key** for third-party tools.
-- This gateway **is** a third-party application that wraps `agy`. Google has not publicly confirmed whether local ACP clients like it are allowed on consumer plans (an open clarification request: [google-antigravity/antigravity-cli#711](https://github.com/google-antigravity/antigravity-cli/issues/711)).
+That is exactly what this gateway does: it runs your unmodified `agy` over the [Agent Client Protocol](https://antigravity.google/docs/cli/acp) (`agy acp`) behind a chat UI, and calls `agy -p` in [headless mode](https://antigravity.google/docs/cli/headless) for `/usage`. So it can be used with a **personal Google account (free, Google AI Pro or Google AI Ultra)** as well as with a `GEMINI_API_KEY`, Gemini Enterprise or Gemini Enterprise Agent Platform credentials.
 
-**So do not assume that running this gateway on a personal Google account (free, Google AI Pro or Google AI Ultra) is permitted.** The lower-risk setup is to have `agy` authenticate with your own **`GEMINI_API_KEY`**, a **Gemini Enterprise** sign-in, or **Gemini Enterprise Agent Platform** credentials, the methods Google lists for ACP clients in its [ACP guide](https://antigravity.google/docs/ide/extensions/acp/). Those products have their own terms, and you must follow them too.
+Clause 6 still forbids three things, and the gateway is built to stay clear of all of them. Keep it that way when you configure or fork it:
+
+- **(a) Using Antigravity entitlements or credentials (such as OAuth tokens) directly inside third-party software outside the official runtime.** The gateway never reads, copies or forwards `agy`'s credentials; `agy` signs itself in.
+- **(b) Modifying or bypassing the Antigravity runtime, or repurposing the harness as a raw model proxy for an external agent loop or inference backend.** The gateway launches `agy` unmodified and exposes no model API. Do not wire the Webhook / HTTP API into another agent as its model backend.
+- **(c) Sharing, pooling or reselling individual entitlements across multiple users.** On a personal account, keep `ALLOWED_SENDERS`, pairings and group access to yourself.
+
+Per the updated terms, violations *"may result in suspension of your Antigravity access with an appeal path for re-enablement. This will have no impact on your broader Google account."* If you use Antigravity through Gemini Enterprise, a Google Workspace subscription or an API key in Gemini for business, the terms your administrator accepted apply instead.
 
 ### If you use a Gemini API key
 
@@ -92,7 +96,7 @@ Each platform you connect has its own terms, developer policies, bot and automat
 - This section is not legal advice. Terms change: read the current versions yourself before and while you use this project.
 
 <details>
-<summary><b>Terms and policies this section is based on</b> (read 2026-11-26)</summary>
+<summary><b>Terms and policies this section is based on</b> (read 2026-12-02)</summary>
 
 - Google Antigravity Additional Terms of Service: <https://antigravity.google/terms>
 - Google Antigravity FAQ: <https://antigravity.google/docs/faq>
@@ -100,7 +104,6 @@ Each platform you connect has its own terms, developer policies, bot and automat
 - Google Terms of Service: <https://policies.google.com/terms>
 - Generative AI Prohibited Use Policy: <https://policies.google.com/terms/generative-ai/use-policy>
 - Gemini API Additional Terms of Service: <https://ai.google.dev/gemini-api/terms>
-- Open clarification request on ACP integrations: <https://github.com/google-antigravity/antigravity-cli/issues/711>
 
 </details>
 
@@ -189,7 +192,7 @@ Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksu
 
 ## 🚀 Quick start
 
-**You need:** Node.js **22+** (24 recommended), `pnpm` (`corepack enable pnpm`), the Antigravity CLI `agy` on your `PATH` and authenticated (`agy --version`; see [compliance](#compliance) for which sign-in to use), plus credentials for at least one channel.
+**You need:** Node.js **22+** (24 recommended), `pnpm` (`corepack enable pnpm`), the Antigravity CLI `agy` on your `PATH` and authenticated (`agy --version`; any sign-in `agy` supports works; see [compliance](#compliance)), plus credentials for at least one channel.
 
 ### From source
 

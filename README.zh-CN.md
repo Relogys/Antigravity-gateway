@@ -39,7 +39,7 @@
 ## ⚖️ 服务条款与合规
 
 > [!CAUTION]
-> **安装前请先读完本节。** Antigravity Gateway 是非官方的第三方软件。Google 自己的 Antigravity 条款对第三方访问该服务有限制，你接入的每一个账号、套餐和聊天平台，责任**完全由你自己承担**。
+> **安装前请先读完本节。** Antigravity Gateway 是非官方的第三方软件。它只通过 Google 更新后的 Antigravity 条款所允许的接口驱动未经修改的 Antigravity CLI，但如何配置它，以及你接入的每一个账号、套餐和聊天平台，责任**完全由你自己承担**。
 
 ### 本项目是什么
 
@@ -56,17 +56,19 @@
 
 任何加入上述功能的分支或改造都超出本项目的用途，其作者和使用者自行承担全部后果。
 
-### 使用个人（消费者）Antigravity 登录的已知风险
+### 本项目在新版 Antigravity 条款下的合规情况
 
-请仔细阅读这一部分：
+2026 年 11 月底，Google 改写了 **[Google Antigravity 附加服务条款](https://antigravity.google/terms)** 第 6 条。新条款明确写明：*"通过受支持的接口运行未经修改的 Antigravity 运行框架（harness）——例如用第三方 UI 封装它（如通过 Agent Client Protocol）、从另一个框架中把它作为工具或子代理调用、以无头模式使用 Antigravity CLI，或通过受支持的自定义与扩展机制进行配置……——是被允许的"*。**[Antigravity 常见问题](https://antigravity.google/docs/faq)** 的说法与此一致。
 
-- **[Google Antigravity 附加服务条款](https://antigravity.google/terms)** 规定：你不得滥用、损害、干扰或破坏本服务，*"包括……将本服务与非由我们提供的产品结合使用"*；*"使用第三方软件、工具或服务访问本服务……即违反本协议"*；并且这*"可能成为暂停或终止你的 Antigravity 和/或 Gemini CLI 账号的理由"*。
-- **[Google Antigravity 常见问题](https://antigravity.google/docs/faq)** 写明：*"在消费者套餐下，不支持将 `agy` 封装在第三方编码代理或应用中，或自动轮换账号"*，并建议第三方工具使用 **Gemini Enterprise** 或 **Google AI Studio API 密钥**。
-- 本网关**就是**一个封装了 `agy` 的第三方应用。Google 尚未公开确认此类本地 ACP 客户端在消费者套餐下是否被允许（公开的澄清请求：[google-antigravity/antigravity-cli#711](https://github.com/google-antigravity/antigravity-cli/issues/711)）。
+本网关做的正是这件事：在聊天界面背后，通过 [Agent Client Protocol](https://antigravity.google/docs/cli/acp)（`agy acp`）运行你未经修改的 `agy`，并以[无头模式](https://antigravity.google/docs/cli/headless)调用 `agy -p` 查询 `/usage`。因此，它既可以配合 **个人 Google 账号（免费版、Google AI Pro 或 Google AI Ultra）** 使用，也可以配合 `GEMINI_API_KEY`、Gemini Enterprise 或 Gemini Enterprise Agent Platform 凭据使用。
 
-**因此，请不要默认在个人 Google 账号（免费版、Google AI Pro 或 Google AI Ultra）上运行本网关是被允许的。** 风险更低的做法是让 `agy` 使用你自己的 **`GEMINI_API_KEY`**、**Gemini Enterprise** 登录，或 **Gemini Enterprise Agent Platform** 凭据进行认证，这些是 Google 在其 [ACP 指南](https://antigravity.google/docs/ide/extensions/acp/)中为 ACP 客户端列出的方式。这些产品各有条款，你同样必须遵守。
+第 6 条仍然禁止以下三类行为，本网关在设计上全部避开。配置或分叉时请保持这一点：
 
-（上述条款引文为中文译文，以英文原文为准。）
+- **(a) 在官方运行环境之外，把 Antigravity 的权益或凭据（如 OAuth 令牌）直接用于第三方软件。** 网关从不读取、复制或转发 `agy` 的凭据，登录由 `agy` 自己完成。
+- **(b) 修改或绕过 Antigravity 运行环境，或把它改作外部代理循环或推理后端的原始模型代理。** 网关原样启动 `agy`，不暴露任何模型 API。请勿把 Webhook / HTTP API 接入另一个 Agent 作为它的模型后端。
+- **(c) 在多个用户之间共享、合用或转售个人权益。** 使用个人账号时，`ALLOWED_SENDERS`、配对和群组访问只留给你自己。
+
+按照新条款，违规*"可能导致你的 Antigravity 访问权限被暂停，并提供申诉以恢复的途径。这不会影响你更广泛的 Google 账号"*。如果你通过 Gemini Enterprise、Google Workspace 订阅或 Gemini 商业版 API 密钥使用 Antigravity，则改为适用你的管理员所接受的条款。
 
 ### 如果你使用 Gemini API 密钥
 
@@ -94,7 +96,7 @@
 - 本节不构成法律意见。条款会变化：使用前和使用期间，请自行阅读最新版本。
 
 <details>
-<summary><b>本节所依据的条款与政策</b>（阅读于 2026-11-26）</summary>
+<summary><b>本节所依据的条款与政策</b>（阅读于 2026-12-02）</summary>
 
 - Google Antigravity 附加服务条款：<https://antigravity.google/terms>
 - Google Antigravity 常见问题：<https://antigravity.google/docs/faq>
@@ -102,7 +104,6 @@
 - Google 服务条款：<https://policies.google.com/terms>
 - 生成式 AI 禁止使用政策：<https://policies.google.com/terms/generative-ai/use-policy>
 - Gemini API 附加服务条款：<https://ai.google.dev/gemini-api/terms>
-- 关于 ACP 集成的公开澄清请求：<https://github.com/google-antigravity/antigravity-cli/issues/711>
 
 </details>
 
@@ -190,7 +191,7 @@ flowchart LR
 
 ## 🚀 快速开始
 
-**你需要：** Node.js **22+**（推荐 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成认证的 Antigravity CLI `agy`（`agy --version`；应使用哪种登录方式见[合规](#compliance)），以及至少一个平台的凭据。
+**你需要：** Node.js **22+**（推荐 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成认证的 Antigravity CLI `agy`（`agy --version`；`agy` 支持的任一登录方式均可，见[合规](#compliance)），以及至少一个平台的凭据。
 
 ### 从源码安装
 

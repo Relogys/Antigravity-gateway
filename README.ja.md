@@ -39,7 +39,7 @@
 ## ⚖️ 利用規約とコンプライアンス
 
 > [!CAUTION]
-> **インストール前に必ずこのセクションをお読みください。** Antigravity Gateway は非公式のサードパーティ製ソフトウェアです。Google 自身の Antigravity 規約はサードパーティからのサービス利用を制限しており、接続するすべてのアカウント、プラン、チャットプラットフォームについての責任は**利用者本人のみ**が負います。
+> **インストール前に必ずこのセクションをお読みください。** Antigravity Gateway は非公式のサードパーティ製ソフトウェアです。改変していない Antigravity CLI を、Google の改訂後の Antigravity 規約が認めるインターフェースだけを通して動かしますが、その設定方法、および接続するすべてのアカウント、プラン、チャットプラットフォームについての責任は**利用者本人のみ**が負います。
 
 ### このプロジェクトについて
 
@@ -56,17 +56,19 @@
 
 上記のいずれかを追加するフォークや改変は本プロジェクトの目的外であり、その作者と利用者がすべての結果を負います。
 
-### 個人（コンシューマー）向け Antigravity サインインの既知のリスク
+### 改訂後の Antigravity 規約における本プロジェクトの位置づけ
 
-この部分は特に注意してお読みください：
+2026 年 11 月末、Google は **[Google Antigravity 追加利用規約](https://antigravity.google/terms)** の第 6 条を改訂しました。新しい条文は *「改変していない Antigravity ハーネスを、サポートされたインターフェースを通じて実行すること（たとえばサードパーティ製 UI でラップすること（Agent Client Protocol 経由など）、別のハーネスからツールやサブエージェントとして呼び出すこと、Antigravity CLI をヘッドレスモードで使うこと、サポートされたカスタマイズ・拡張の仕組みで構成すること……）は許可される」* と明記しています。**[Antigravity FAQ](https://antigravity.google/docs/faq)** も同じ内容です。
 
-- **[Google Antigravity 追加利用規約](https://antigravity.google/terms)** には、本サービスを濫用、損害、妨害、阻害してはならず、それには *「当社が提供していない製品と組み合わせて本サービスを使用すること」* が含まれること、*「サードパーティのソフトウェア、ツール、またはサービスを使用して本サービスにアクセスすることは本契約違反である」* こと、そしてそれが *「Antigravity および/または Gemini CLI アカウントの停止または終了の理由となり得る」* ことが記載されています。
-- **[Google Antigravity FAQ](https://antigravity.google/docs/faq)** には *「コンシューマープランでは、`agy` をサードパーティのコーディングエージェントやアプリケーションでラップすること、またはアカウントの切り替えを自動化することはサポートされない」* とあり、サードパーティのツールには **Gemini Enterprise** または **Google AI Studio の API キー**を推奨しています。
-- 本ゲートウェイは、まさに `agy` をラップする**サードパーティのアプリケーション**です。このようなローカル ACP クライアントがコンシューマープランで許可されるかどうかを、Google は公には確認していません（公開の確認依頼：[google-antigravity/antigravity-cli#711](https://github.com/google-antigravity/antigravity-cli/issues/711)）。
+本ゲートウェイが行うのはまさにこれです。チャット UI の背後で、改変していない `agy` を [Agent Client Protocol](https://antigravity.google/docs/cli/acp)（`agy acp`）で実行し、`/usage` のために `agy -p` を[ヘッドレスモード](https://antigravity.google/docs/cli/headless)で呼び出します。そのため、`GEMINI_API_KEY`、Gemini Enterprise、Gemini Enterprise Agent Platform の認証情報だけでなく、**個人の Google アカウント（無料版、Google AI Pro、Google AI Ultra）** でも利用できます。
 
-**したがって、個人の Google アカウント（無料版、Google AI Pro、Google AI Ultra）で本ゲートウェイを動かすことが許可されていると考えないでください。** よりリスクの低い構成は、`agy` の認証にあなた自身の **`GEMINI_API_KEY`**、**Gemini Enterprise** のサインイン、または **Gemini Enterprise Agent Platform** の認証情報を使うことです。これらは Google が [ACP ガイド](https://antigravity.google/docs/ide/extensions/acp/)で ACP クライアント向けに挙げている方法です。これらの製品にもそれぞれ規約があり、それにも従う必要があります。
+第 6 条は引き続き次の 3 つを禁止しており、本ゲートウェイはそのすべてを避けるよう設計されています。設定やフォークの際もこれを守ってください：
 
-（上記の規約の引用は日本語訳です。英語の原文が優先します。）
+- **(a) Antigravity の利用権や認証情報（OAuth トークンなど）を、公式ランタイムの外でサードパーティ製ソフトウェアに直接使うこと。** ゲートウェイは `agy` の認証情報を読み取らず、コピーも転送もしません。サインインは `agy` 自身が行います。
+- **(b) Antigravity ランタイムを改変・回避すること、またはハーネスを外部のエージェントループや推論バックエンド向けの生のモデルプロキシとして転用すること。** ゲートウェイは `agy` を改変せずに起動し、モデル API を一切公開しません。Webhook / HTTP API を別のエージェントのモデルバックエンドとして接続しないでください。
+- **(c) 個人の利用権を複数のユーザー間で共有、プール、再販すること。** 個人アカウントでは、`ALLOWED_SENDERS`、ペアリング、グループへのアクセスを自分だけに限定してください。
+
+改訂後の規約によると、違反は *「Antigravity へのアクセスの停止につながる可能性があり、再有効化のための異議申し立ての手段がある。これはより広い Google アカウントには影響しない」* とされています。Gemini Enterprise、Google Workspace のサブスクリプション、または Gemini for business の API キー経由で Antigravity を使う場合は、管理者が同意した規約が代わりに適用されます。
 
 ### Gemini API キーを使う場合
 
@@ -94,7 +96,7 @@
 - このセクションは法的助言ではありません。規約は変わります。利用前および利用中に、最新版をご自身で確認してください。
 
 <details>
-<summary><b>このセクションの根拠とした規約とポリシー</b>（2026-11-26 に確認）</summary>
+<summary><b>このセクションの根拠とした規約とポリシー</b>（2026-12-02 に確認）</summary>
 
 - Google Antigravity 追加利用規約：<https://antigravity.google/terms>
 - Google Antigravity FAQ：<https://antigravity.google/docs/faq>
@@ -102,7 +104,6 @@
 - Google 利用規約：<https://policies.google.com/terms>
 - 生成 AI の使用禁止に関するポリシー：<https://policies.google.com/terms/generative-ai/use-policy>
 - Gemini API 追加利用規約：<https://ai.google.dev/gemini-api/terms>
-- ACP 統合に関する公開の確認依頼：<https://github.com/google-antigravity/antigravity-cli/issues/711>
 
 </details>
 
@@ -190,7 +191,7 @@ SDK を使うのは 5 チャネルだけです（`spectrum-ts`、`discord.js`、
 
 ## 🚀 クイックスタート
 
-**必要なもの：** Node.js **22 以上**（24 推奨）、`pnpm`（`corepack enable pnpm`）、`PATH` 上にあり認証済みの Antigravity CLI `agy`（`agy --version`。どのサインイン方法を使うべきかは[コンプライアンス](#compliance)を参照）、そして少なくとも 1 つのチャネルの認証情報。
+**必要なもの：** Node.js **22 以上**（24 推奨）、`pnpm`（`corepack enable pnpm`）、`PATH` 上にあり認証済みの Antigravity CLI `agy`（`agy --version`。`agy` が対応するどのサインイン方法でも可。[コンプライアンス](#compliance)を参照）、そして少なくとも 1 つのチャネルの認証情報。
 
 ### ソースから
 
