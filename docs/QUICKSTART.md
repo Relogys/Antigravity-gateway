@@ -29,6 +29,11 @@
 >
 > **Note**: `GEMINI_API_KEY` mode disables `/usage` quota reporting. With the cached `agy` session, `pnpm cli usage` works with **0 model tokens**.
 
+> [!NOTE]
+> Any sign-in `agy` supports works, including a personal Google account (free, Google AI Pro or Google AI Ultra): the revised Antigravity terms permit running the unmodified `agy` through ACP and headless mode. Keep the gateway to yourself and read [Terms of Service & Compliance](../README.md#compliance) first.
+>
+> 中文提示：`agy` 支持的任一登录方式均可，包括个人 Google 账号；新版 Antigravity 条款允许通过 ACP 和无头模式运行未经修改的 `agy`。网关只供你本人使用，部署前请先阅读[服务条款与合规](../README.zh-CN.md#compliance)。
+
 ---
 
 ## 1. The 3-Minute Quick Start / 三分钟快速开始

@@ -39,7 +39,7 @@
 ## ⚖️ 服務條款與合規
 
 > [!CAUTION]
-> **安裝前請先讀完本節。** Antigravity Gateway 是非官方的第三方軟體。Google 自己的 Antigravity 條款對第三方存取該服務有限制，你接入的每一個帳號、方案和聊天平台，責任**完全由你自己承擔**。
+> **安裝前請先讀完本節。** Antigravity Gateway 是非官方的第三方軟體。它只透過 Google 更新後的 Antigravity 條款所允許的介面驅動未經修改的 Antigravity CLI，但如何設定它，以及你接入的每一個帳號、方案和聊天平台，責任**完全由你自己承擔**。
 
 ### 本專案是什麼
 
@@ -54,17 +54,23 @@
 - ❌ **不繞過配額、速率限制、安全過濾或人工確認提示。**
 - ❌ **不把個人帳號做成多人公共服務。** `ALLOWED_SENDERS` 和配對只留給你自己。讓其他人（群成員、朋友、客戶）驅動你的個人帳號，不在本專案支援範圍之內。
 
-任何加入上述功能的分支或改造都超出本專案的用途，其作者和使用者自行承擔全部後果。
+> [!IMPORTANT]
+> 任何加入上述功能的分支或改造都超出本專案的用途，其作者和使用者自行承擔全部後果。
 
-### 使用個人（消費者）Antigravity 登入的已知風險
+### 本專案在新版 Antigravity 條款下的合規情況
 
-請仔細閱讀這一部分：
+2026 年 11 月底，Google 改寫了 **[Google Antigravity 附加服務條款](https://antigravity.google/terms)** 第 6 條。新條款明確寫明：*"透過受支援的介面執行未經修改的 Antigravity 執行框架（harness）——例如用第三方 UI 封裝它（如透過 Agent Client Protocol）、從另一個框架中把它作為工具或子代理呼叫、以無頭模式使用 Antigravity CLI，或透過受支援的自訂與擴充機制進行設定……——是被允許的"*。**[Antigravity 常見問題](https://antigravity.google/docs/faq)** 的說法與此一致。
 
-- **[Google Antigravity 附加服務條款](https://antigravity.google/terms)** 規定：你不得濫用、損害、干擾或破壞本服務，*"包括……將本服務與非由我們提供的產品結合使用"*；*"使用第三方軟體、工具或服務存取本服務……即違反本協議"*；並且這*"可能成為暫停或終止你的 Antigravity 和/或 Gemini CLI 帳號的理由"*。
-- **[Google Antigravity 常見問題](https://antigravity.google/docs/faq)** 寫明：*"在消費者方案下，不支援將 `agy` 封裝在第三方編碼代理或應用中，或自動輪換帳號"*，並建議第三方工具使用 **Gemini Enterprise** 或 **Google AI Studio API 金鑰**。
-- 本閘道**就是**一個封裝了 `agy` 的第三方應用。Google 尚未公開確認此類本地 ACP 客戶端在消費者方案下是否被允許（公開的澄清請求：[google-antigravity/antigravity-cli#711](https://github.com/google-antigravity/antigravity-cli/issues/711)）。
+本閘道做的正是這件事：在聊天介面背後，透過 [Agent Client Protocol](https://antigravity.google/docs/cli/acp)（`agy acp`）執行你未經修改的 `agy`，並以[無頭模式](https://antigravity.google/docs/cli/headless)呼叫 `agy -p` 查詢 `/usage`。因此，它既可以搭配 **個人 Google 帳號（免費版、Google AI Pro 或 Google AI Ultra）** 使用，也可以搭配 `GEMINI_API_KEY`、Gemini Enterprise 或 Gemini Enterprise Agent Platform 憑證使用。
 
-**因此，請不要預設在個人 Google 帳號（免費版、Google AI Pro 或 Google AI Ultra）上執行本閘道是被允許的。** 風險更低的做法是讓 `agy` 使用你自己的 **`GEMINI_API_KEY`**、**Gemini Enterprise** 登入，或 **Gemini Enterprise Agent Platform** 憑證進行認證，這些是 Google 在其 [ACP 指南](https://antigravity.google/docs/ide/extensions/acp/)中為 ACP 客戶端列出的方式。這些產品各有條款，你同樣必須遵守。
+第 6 條仍然禁止以下三類行為，本閘道在設計上全部避開。設定或分叉時請保持這一點：
+
+- **(a) 在官方執行環境之外，把 Antigravity 的權益或憑證（如 OAuth 權杖）直接用於第三方軟體。** 閘道從不讀取、複製或轉發 `agy` 的憑證，登入由 `agy` 自己完成。
+- **(b) 修改或繞過 Antigravity 執行環境，或把它改作外部代理迴圈或推論後端的原始模型代理。** 閘道原樣啟動 `agy`，不暴露任何模型 API。請勿把 Webhook / HTTP API 接入另一個 Agent 作為它的模型後端。
+- **(c) 在多個使用者之間共享、合用或轉售個人權益。** 使用個人帳號時，`ALLOWED_SENDERS`、配對和群組存取只留給你自己。
+
+> [!WARNING]
+> 依照新條款，違規*"可能導致你的 Antigravity 存取權限被暫停，並提供申訴以恢復的途徑。這不會影響你更廣泛的 Google 帳號"*。如果你透過 Gemini Enterprise、Google Workspace 訂閱或 Gemini 商業版 API 金鑰使用 Antigravity，則改為適用你的管理員所接受的條款。
 
 （上述條款引文為中文譯文，以英文原文為準。）
 
@@ -77,11 +83,13 @@
 
 ### 你的資料
 
-你透過任何聊天管道傳送的內容，都會作為提示傳送給 Google。Antigravity 條款說明 Google 會記錄你的互動內容，人工審查人員可能閱讀，並提醒你不要提交機密資訊。你接入的聊天平台也會依其自身政策檢視並儲存這些訊息。
+> [!NOTE]
+> 你透過任何聊天管道傳送的內容，都會作為提示傳送給 Google。Antigravity 條款說明 Google 會記錄你的互動內容，人工審查人員可能閱讀，並提醒你不要提交機密資訊。你接入的聊天平台也會依其自身政策檢視並儲存這些訊息。
 
 ### 一個需要知道的可選功能
 
-`ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（不在 `.env.example` 中；只有**兩者都**設定時才啟用）會讓閘道把工作階段標題和標籤傳送到本機 Antigravity 應用的 `ConversationService/UpdateConversation` 端點，以便在其側邊欄中對閘道工作階段分組。這不是公開文件化的介面。**若要最嚴格地合規，請兩者都不要設定。**
+> [!WARNING]
+> `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（不在 `.env.example` 中；只有**兩者都**設定時才啟用）會讓閘道把工作階段標題和標籤傳送到本機 Antigravity 應用的 `ConversationService/UpdateConversation` 端點，以便在其側邊欄中對閘道工作階段分組。這不是公開文件化的介面。**若要最嚴格地合規，請兩者都不要設定。**
 
 ### 聊天平台條款
 
@@ -94,7 +102,7 @@
 - 本節不構成法律意見。條款會變化：使用前和使用期間，請自行閱讀最新版本。
 
 <details>
-<summary><b>本節所依據的條款與政策</b>（閱讀於 2026-11-26）</summary>
+<summary><b>本節所依據的條款與政策</b>（閱讀於 2026-12-02）</summary>
 
 - Google Antigravity 附加服務條款：<https://antigravity.google/terms>
 - Google Antigravity 常見問題：<https://antigravity.google/docs/faq>
@@ -102,7 +110,6 @@
 - Google 服務條款：<https://policies.google.com/terms>
 - 生成式 AI 禁止使用政策：<https://policies.google.com/terms/generative-ai/use-policy>
 - Gemini API 附加服務條款：<https://ai.google.dev/gemini-api/terms>
-- 關於 ACP 整合的公開澄清請求：<https://github.com/google-antigravity/antigravity-cli/issues/711>
 
 </details>
 
@@ -190,7 +197,25 @@ flowchart LR
 
 ## 🚀 快速開始
 
-**你需要：** Node.js **22+**（推薦 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成認證的 Antigravity CLI `agy`（`agy --version`；應使用哪種登入方式見[合規](#compliance)），以及至少一個平台的憑證。
+**你需要：** Node.js **22+**（推薦 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成認證的 Antigravity CLI `agy`（`agy --version`；`agy` 支援的任一登入方式皆可，見[合規](#compliance)），以及至少一個平台的憑證。
+
+### 🤖 讓你的 AI Agent 一鍵部署
+
+> [!TIP]
+> 在用 AI 程式設計 Agent（Antigravity、Claude Code、Codex、Cursor……）？把下面這段提示詞發給它，它會幫你完成部署，只在需要它無法得知的資訊時問你。
+
+```text
+請在這台電腦上幫我部署 Antigravity Gateway（https://github.com/Relogys/Antigravity-gateway）。
+
+1. 動手前先閱讀 README.zh-TW.md（尤其是「服務條款與合規」一節）和 docs/QUICKSTART.md，並嚴格依照它們操作。
+2. 檢查前置條件：Node.js 22+（推薦 24）、pnpm（沒有就執行 `corepack enable pnpm`）、PATH 中的官方 Antigravity CLI `agy`（`agy --version`）。如果 `agy` 未登入，請讓我自己執行一次 `agy` 完成登入。絕不要讀取、複製或移動它的憑證。
+3. 複製儲存庫，然後執行 `pnpm install` 和 `pnpm build`。
+4. 問我要用哪個聊天平台（我拿不準就建議 Telegram），以及該平台的憑證。參照 `.env.example` 只寫入 `.env`。絕不要提交 `.env`，也不要把金鑰回顯給我。
+5. 保持單使用者和安全：設定 `ALLOWED_SENDERS`（或使用配對），只允許我本人對話；保持 `APPROVAL_MODE=interactive`；所有連接埠只綁定 127.0.0.1；不要設定 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`。
+6. 不要修改 `agy`，不要加入任何模型或代理 API，也不要把我的帳號分享給任何人。
+7. 執行 `pnpm cli doctor` 並修復它回報的問題，然後執行 `pnpm cli start` 和 `pnpm cli logs -n 120`。
+8. 告訴我怎麼發第一則訊息、怎麼核准配對碼，並問我是否需要開機自動啟動（`pnpm cli service install`）。
+```
 
 ### 從原始碼安裝
 
@@ -224,16 +249,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux：從版本標籤下載，檢查後再執行
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.2
+bash install.sh --version v0.4.3
 ```
 
 ```powershell
 # Windows（PowerShell）：從版本標籤下載，檢查後再執行
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 ```
 
 全域命令為 `antigravity-gateway`（`antigravity-gateway init`、`antigravity-gateway doctor`、`antigravity-gateway service install` 等）。請在存放 `.env` 的目錄中執行。
@@ -498,8 +523,9 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 使用 `"wait": true` 時會同步返回 `{ "ok": true, "messageId": "...", "replies": [...] }`。否則可訂閱 `GET /v1/events`（SSE）或設定 `WEBHOOK_CALLBACK_URL`。請求可以用 `X-Webhook-Signature: sha256=<hmac>` 簽名，並配合 `X-Webhook-Timestamp` 和 `X-Webhook-Id` 防重放。沒有 token 或 secret 時，閘道拒絕繫結非迴環地址。
 
-此端點供你自己的腳本和工具使用。請勿用它向其他人提供 Agent 服務（見[合規](#compliance)）。
-</details>
+> [!WARNING]
+> 此端點供你自己的腳本和工具使用。請勿用它向其他人提供 Agent 服務（見[合規](#compliance)）。
+> </details>
 
 ---
 
@@ -527,7 +553,7 @@ curl http://127.0.0.1:18790/healthz
 ### 從 GitHub Actions 發通知
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.2
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}
@@ -630,6 +656,7 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 - [docs/QUICKSTART.md](docs/QUICKSTART.md)：各平台憑證、Docker、日常維運和故障排查
 - [CHANGELOG.md](CHANGELOG.md)：每個版本的變更
 - [SECURITY.md](SECURITY.md)：漏洞報告
+- [CONTRIBUTING.md](CONTRIBUTING.md)：如何參與貢獻，以及每個 PR 都必須遵守的合規規則（英文）
 
 ## 📄 授權條款
 

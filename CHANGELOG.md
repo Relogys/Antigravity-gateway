@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Documentation
+
+- **README compliance section updated for the revised Antigravity Terms of Service (clause 6, late November 2026)** in all five languages: the gateway runs the unmodified `agy` over ACP and headless `agy -p`, which the new terms explicitly permit, so personal Google accounts (free, Google AI Pro, Google AI Ultra) are now documented as supported. The section still lists the three behaviours clause 6 forbids (credential reuse outside the runtime, raw-model-proxy use, sharing or pooling entitlements) and quotes the new suspension wording (Antigravity access only, with an appeal path). The open clarification-request reference has been removed.
+- **Copy-paste deployment prompt for AI coding agents** in every README, plus GitHub alert callouts (`[!NOTE]`, `[!WARNING]`, `[!IMPORTANT]`) for the key compliance and safety notes. Release installer examples now pin `v0.4.3`.
+- **New `CONTRIBUTING.md`** with compliance rules for code, plus issue forms (bug, feature) and a pull request template with a compliance checklist. `docs/QUICKSTART.md` now notes that personal Google sign-ins are supported.
+
 ## [0.4.3] - 2026-11-27
 
 ### Live Mid-Turn Steering, Intermediate Reply Bubbles & Photon Capability Gating

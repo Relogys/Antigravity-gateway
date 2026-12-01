@@ -39,7 +39,7 @@
 ## ⚖️ 利用規約とコンプライアンス
 
 > [!CAUTION]
-> **インストール前に必ずこのセクションをお読みください。** Antigravity Gateway は非公式のサードパーティ製ソフトウェアです。Google 自身の Antigravity 規約はサードパーティからのサービス利用を制限しており、接続するすべてのアカウント、プラン、チャットプラットフォームについての責任は**利用者本人のみ**が負います。
+> **インストール前に必ずこのセクションをお読みください。** Antigravity Gateway は非公式のサードパーティ製ソフトウェアです。改変していない Antigravity CLI を、Google の改訂後の Antigravity 規約が認めるインターフェースだけを通して動かしますが、その設定方法、および接続するすべてのアカウント、プラン、チャットプラットフォームについての責任は**利用者本人のみ**が負います。
 
 ### このプロジェクトについて
 
@@ -54,17 +54,23 @@
 - ❌ **クォータ、レート制限、安全フィルター、人による確認プロンプトの回避は行いません。**
 - ❌ **個人アカウントを使った多人数向け公開サービスにはしません。** `ALLOWED_SENDERS` とペアリングは自分自身だけにしてください。他人（グループメンバー、友人、顧客）に自分の個人アカウントを操作させることは、本プロジェクトのサポート対象外です。
 
-上記のいずれかを追加するフォークや改変は本プロジェクトの目的外であり、その作者と利用者がすべての結果を負います。
+> [!IMPORTANT]
+> 上記のいずれかを追加するフォークや改変は本プロジェクトの目的外であり、その作者と利用者がすべての結果を負います。
 
-### 個人（コンシューマー）向け Antigravity サインインの既知のリスク
+### 改訂後の Antigravity 規約における本プロジェクトの位置づけ
 
-この部分は特に注意してお読みください：
+2026 年 11 月末、Google は **[Google Antigravity 追加利用規約](https://antigravity.google/terms)** の第 6 条を改訂しました。新しい条文は *「改変していない Antigravity ハーネスを、サポートされたインターフェースを通じて実行すること（たとえばサードパーティ製 UI でラップすること（Agent Client Protocol 経由など）、別のハーネスからツールやサブエージェントとして呼び出すこと、Antigravity CLI をヘッドレスモードで使うこと、サポートされたカスタマイズ・拡張の仕組みで構成すること……）は許可される」* と明記しています。**[Antigravity FAQ](https://antigravity.google/docs/faq)** も同じ内容です。
 
-- **[Google Antigravity 追加利用規約](https://antigravity.google/terms)** には、本サービスを濫用、損害、妨害、阻害してはならず、それには *「当社が提供していない製品と組み合わせて本サービスを使用すること」* が含まれること、*「サードパーティのソフトウェア、ツール、またはサービスを使用して本サービスにアクセスすることは本契約違反である」* こと、そしてそれが *「Antigravity および/または Gemini CLI アカウントの停止または終了の理由となり得る」* ことが記載されています。
-- **[Google Antigravity FAQ](https://antigravity.google/docs/faq)** には *「コンシューマープランでは、`agy` をサードパーティのコーディングエージェントやアプリケーションでラップすること、またはアカウントの切り替えを自動化することはサポートされない」* とあり、サードパーティのツールには **Gemini Enterprise** または **Google AI Studio の API キー**を推奨しています。
-- 本ゲートウェイは、まさに `agy` をラップする**サードパーティのアプリケーション**です。このようなローカル ACP クライアントがコンシューマープランで許可されるかどうかを、Google は公には確認していません（公開の確認依頼：[google-antigravity/antigravity-cli#711](https://github.com/google-antigravity/antigravity-cli/issues/711)）。
+本ゲートウェイが行うのはまさにこれです。チャット UI の背後で、改変していない `agy` を [Agent Client Protocol](https://antigravity.google/docs/cli/acp)（`agy acp`）で実行し、`/usage` のために `agy -p` を[ヘッドレスモード](https://antigravity.google/docs/cli/headless)で呼び出します。そのため、`GEMINI_API_KEY`、Gemini Enterprise、Gemini Enterprise Agent Platform の認証情報だけでなく、**個人の Google アカウント（無料版、Google AI Pro、Google AI Ultra）** でも利用できます。
 
-**したがって、個人の Google アカウント（無料版、Google AI Pro、Google AI Ultra）で本ゲートウェイを動かすことが許可されていると考えないでください。** よりリスクの低い構成は、`agy` の認証にあなた自身の **`GEMINI_API_KEY`**、**Gemini Enterprise** のサインイン、または **Gemini Enterprise Agent Platform** の認証情報を使うことです。これらは Google が [ACP ガイド](https://antigravity.google/docs/ide/extensions/acp/)で ACP クライアント向けに挙げている方法です。これらの製品にもそれぞれ規約があり、それにも従う必要があります。
+第 6 条は引き続き次の 3 つを禁止しており、本ゲートウェイはそのすべてを避けるよう設計されています。設定やフォークの際もこれを守ってください：
+
+- **(a) Antigravity の利用権や認証情報（OAuth トークンなど）を、公式ランタイムの外でサードパーティ製ソフトウェアに直接使うこと。** ゲートウェイは `agy` の認証情報を読み取らず、コピーも転送もしません。サインインは `agy` 自身が行います。
+- **(b) Antigravity ランタイムを改変・回避すること、またはハーネスを外部のエージェントループや推論バックエンド向けの生のモデルプロキシとして転用すること。** ゲートウェイは `agy` を改変せずに起動し、モデル API を一切公開しません。Webhook / HTTP API を別のエージェントのモデルバックエンドとして接続しないでください。
+- **(c) 個人の利用権を複数のユーザー間で共有、プール、再販すること。** 個人アカウントでは、`ALLOWED_SENDERS`、ペアリング、グループへのアクセスを自分だけに限定してください。
+
+> [!WARNING]
+> 改訂後の規約によると、違反は *「Antigravity へのアクセスの停止につながる可能性があり、再有効化のための異議申し立ての手段がある。これはより広い Google アカウントには影響しない」* とされています。Gemini Enterprise、Google Workspace のサブスクリプション、または Gemini for business の API キー経由で Antigravity を使う場合は、管理者が同意した規約が代わりに適用されます。
 
 （上記の規約の引用は日本語訳です。英語の原文が優先します。）
 
@@ -77,11 +83,13 @@
 
 ### あなたのデータ
 
-どのチャットチャネルから送った内容も、プロンプトとして Google に届きます。Antigravity の規約には、Google がやり取りを記録すること、人間のレビュアーが読む場合があること、機密情報を送信しないよう求めることが書かれています。接続したチャットプラットフォームも、それぞれのポリシーに基づいてメッセージを閲覧・保存します。
+> [!NOTE]
+> どのチャットチャネルから送った内容も、プロンプトとして Google に届きます。Antigravity の規約には、Google がやり取りを記録すること、人間のレビュアーが読む場合があること、機密情報を送信しないよう求めることが書かれています。接続したチャットプラットフォームも、それぞれのポリシーに基づいてメッセージを閲覧・保存します。
 
 ### 知っておくべきオプトイン機能
 
-`ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（`.env.example` には記載なし。**両方**を設定したときだけ有効）を設定すると、ゲートウェイはセッションのタイトルとタグをローカルの Antigravity アプリの `ConversationService/UpdateConversation` エンドポイントに送信し、サイドバーでゲートウェイのセッションをグループ化します。これは公開ドキュメントのあるインターフェースではありません。**最も厳格に準拠したい場合は、どちらも設定しないでください。**
+> [!WARNING]
+> `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（`.env.example` には記載なし。**両方**を設定したときだけ有効）を設定すると、ゲートウェイはセッションのタイトルとタグをローカルの Antigravity アプリの `ConversationService/UpdateConversation` エンドポイントに送信し、サイドバーでゲートウェイのセッションをグループ化します。これは公開ドキュメントのあるインターフェースではありません。**最も厳格に準拠したい場合は、どちらも設定しないでください。**
 
 ### チャットプラットフォームの規約
 
@@ -94,7 +102,7 @@
 - このセクションは法的助言ではありません。規約は変わります。利用前および利用中に、最新版をご自身で確認してください。
 
 <details>
-<summary><b>このセクションの根拠とした規約とポリシー</b>（2026-11-26 に確認）</summary>
+<summary><b>このセクションの根拠とした規約とポリシー</b>（2026-12-02 に確認）</summary>
 
 - Google Antigravity 追加利用規約：<https://antigravity.google/terms>
 - Google Antigravity FAQ：<https://antigravity.google/docs/faq>
@@ -102,7 +110,6 @@
 - Google 利用規約：<https://policies.google.com/terms>
 - 生成 AI の使用禁止に関するポリシー：<https://policies.google.com/terms/generative-ai/use-policy>
 - Gemini API 追加利用規約：<https://ai.google.dev/gemini-api/terms>
-- ACP 統合に関する公開の確認依頼：<https://github.com/google-antigravity/antigravity-cli/issues/711>
 
 </details>
 
@@ -190,7 +197,25 @@ SDK を使うのは 5 チャネルだけです（`spectrum-ts`、`discord.js`、
 
 ## 🚀 クイックスタート
 
-**必要なもの：** Node.js **22 以上**（24 推奨）、`pnpm`（`corepack enable pnpm`）、`PATH` 上にあり認証済みの Antigravity CLI `agy`（`agy --version`。どのサインイン方法を使うべきかは[コンプライアンス](#compliance)を参照）、そして少なくとも 1 つのチャネルの認証情報。
+**必要なもの：** Node.js **22 以上**（24 推奨）、`pnpm`（`corepack enable pnpm`）、`PATH` 上にあり認証済みの Antigravity CLI `agy`（`agy --version`。`agy` が対応するどのサインイン方法でも可。[コンプライアンス](#compliance)を参照）、そして少なくとも 1 つのチャネルの認証情報。
+
+### 🤖 AI エージェントにデプロイを任せる
+
+> [!TIP]
+> AI コーディングエージェント（Antigravity、Claude Code、Codex、Cursor など）を使っていますか？ 下のプロンプトを貼り付ければ、エージェントがセットアップを進め、自分では分からない値だけをあなたに尋ねます。
+
+```text
+このマシンに Antigravity Gateway（https://github.com/Relogys/Antigravity-gateway）をデプロイしてください。
+
+1. 作業の前に README.ja.md（特に「利用規約とコンプライアンス」セクション）と docs/QUICKSTART.md を読み、その内容に厳密に従ってください。
+2. 前提条件を確認してください：Node.js 22 以上（24 推奨）、pnpm（なければ `corepack enable pnpm`）、PATH 上の公式 Antigravity CLI `agy`（`agy --version`）。`agy` が未サインインなら、私自身が一度 `agy` を実行してサインインするよう伝えてください。その認証情報を読み取ったり、コピーや移動をしたりは絶対にしないでください。
+3. リポジトリをクローンし、`pnpm install` と `pnpm build` を実行してください。
+4. どのチャットプラットフォームを使うか（迷っていれば Telegram を提案）と、その認証情報を私に尋ねてください。`.env.example` をもとに `.env` にだけ書き込み、`.env` をコミットしたり秘密情報を表示したりしないでください。
+5. 単一ユーザーで安全に保ってください：`ALLOWED_SENDERS`（またはペアリング）で私だけが話せるようにし、`APPROVAL_MODE=interactive` を維持し、すべてのポートを 127.0.0.1 にバインドしたままにし、`ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` は設定しないでください。
+6. `agy` を改変せず、モデル API やプロキシ API を追加せず、私のアカウントを他人と共有しないでください。
+7. `pnpm cli doctor` を実行して指摘を修正し、`pnpm cli start` と `pnpm cli logs -n 120` を実行してください。
+8. 最初のメッセージの送り方とペアリングコードの承認方法を教え、自動起動（`pnpm cli service install`）が必要か私に尋ねてください。
+```
 
 ### ソースから
 
@@ -224,16 +249,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux: リリースタグから取得し、確認してから実行
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.2
+bash install.sh --version v0.4.3
 ```
 
 ```powershell
 # Windows (PowerShell): リリースタグから取得し、確認してから実行
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 ```
 
 グローバルコマンドは `antigravity-gateway` です（`antigravity-gateway init`、`antigravity-gateway doctor`、`antigravity-gateway service install` など）。`.env` があるディレクトリで実行してください。
@@ -498,8 +523,9 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 `"wait": true` を指定すると `{ "ok": true, "messageId": "...", "replies": [...] }` が同期的に返ります。それ以外の場合は `GET /v1/events`（SSE）を購読するか、`WEBHOOK_CALLBACK_URL` を設定します。リクエストには `X-Webhook-Signature: sha256=<hmac>` で署名でき、`X-Webhook-Timestamp` と `X-Webhook-Id` でリプレイを防げます。トークンもシークレットもない場合、ゲートウェイはループバック以外へのバインドを拒否します。
 
-このエンドポイントは自分のスクリプトやツールのためのものです。他人にエージェントを提供する目的では使わないでください（[コンプライアンス](#compliance)参照）。
-</details>
+> [!WARNING]
+> このエンドポイントは自分のスクリプトやツールのためのものです。他人にエージェントを提供する目的では使わないでください（[コンプライアンス](#compliance)参照）。
+> </details>
 
 ---
 
@@ -527,7 +553,7 @@ curl http://127.0.0.1:18790/healthz
 ### GitHub Actions から通知
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.2
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}
@@ -630,6 +656,7 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 - [docs/QUICKSTART.md](docs/QUICKSTART.md)：各プラットフォームの認証情報、Docker、日常運用、トラブルシューティング
 - [CHANGELOG.md](CHANGELOG.md)：各リリースの変更点
 - [SECURITY.md](SECURITY.md)：脆弱性の報告
+- [CONTRIBUTING.md](CONTRIBUTING.md)：コントリビュート方法と、すべての PR が守るべきコンプライアンスのルール（英語）
 
 ## 📄 ライセンス
 
