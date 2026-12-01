@@ -38,8 +38,19 @@
 
 ## ⚖️ 서비스 약관 및 규정 준수
 
-> [!CAUTION]
-> **설치 전에 이 섹션을 꼭 읽으세요.** Antigravity Gateway는 비공식 서드파티 소프트웨어입니다. 수정하지 않은 Antigravity CLI를 Google의 개정된 Antigravity 약관이 허용하는 인터페이스로만 구동하지만, 이를 어떻게 설정하는지, 그리고 연결하는 모든 계정, 요금제, 채팅 플랫폼에 대한 책임은 **전적으로 사용자 본인**에게 있습니다.
+> [!TIP]
+> **설계부터 규정 준수.** 게이트웨이는 **수정하지 않은** `agy`를 Agent Client Protocol과 헤드리스 모드로 실행합니다. 개정된 [Antigravity 약관](https://antigravity.google/terms) 제6조가 명시적으로 허용하는 방식입니다. 개인 Google 계정(무료, AI Pro, AI Ultra)과 API 키 모두 사용할 수 있습니다.
+
+> [!IMPORTANT]
+> 지켜야 할 세 가지:
+> - **나만 사용하세요.** 계정을 공유·풀링·재판매하지 마세요. 개인 계정에서는 `ALLOWED_SENDERS`와 페어링을 본인으로만 두세요.
+> - **모델 API로 만들지 마세요.** Webhook / HTTP API를 다른 에이전트의 모델 백엔드로 연결하지 마세요.
+> - **승인을 건너뛰지 마세요.** 특히 Gemini API 키를 쓸 때는 `APPROVAL_MODE=interactive`를 유지하세요.
+>
+> 이 소프트웨어는 비공식이며 Google과 제휴하지 않았습니다. 계정과 각 채팅 플랫폼 약관에 대한 책임은 사용자에게 있습니다.
+
+<details>
+<summary><b>📜 약관, 데이터, 책임 상세 내용</b></summary>
 
 ### 이 프로젝트는
 
@@ -100,6 +111,8 @@
 - 위 Google 약관과 모든 채팅 플랫폼 약관을 지킬 책임은 사용자 본인에게 있습니다. **위반으로 인한 계정 정지, 차단, 할당량 손실, 요금, 데이터 손실 등 모든 결과는 사용자 본인의 책임입니다.**
 - 이 소프트웨어는 [MIT 라이선스](LICENSE)에 따라 **"있는 그대로(AS IS)", 어떠한 보증도 없이** 제공됩니다. 작성자와 기여자는 사용으로 인해 발생하는 어떠한 청구나 손해에 대해서도 책임지지 않습니다.
 - 이 섹션은 법률 자문이 아닙니다. 약관은 바뀝니다. 사용 전과 사용 중에 최신 버전을 직접 확인하세요.
+
+</details>
 
 <details>
 <summary><b>이 섹션의 근거가 된 약관 및 정책</b>(2026-12-02 확인)</summary>
@@ -663,3 +676,5 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 [MIT](LICENSE) © Relogys. "있는 그대로", 어떠한 보증도 없이 제공됩니다.
 
 <sub>Antigravity Gateway는 독립적인 오픈 소스 프로젝트이며 Google과 제휴하거나 Google의 후원 또는 보증을 받지 않았습니다. [서비스 약관 및 규정 준수](#compliance)를 참고하세요.</sub>
+
+<p align="center"><img src="https://count.getloli.com/get/@Relogys-Antigravity-gateway?theme=miku" alt="Visitor count" /></p>

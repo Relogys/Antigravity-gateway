@@ -38,8 +38,19 @@ One self-hosted process bridges your own **`agy acp`** to **20 messaging platfor
 
 ## ⚖️ Terms of Service & Compliance
 
-> [!CAUTION]
-> **Read this section before you install.** Antigravity Gateway is unofficial third-party software. It drives the unmodified Antigravity CLI only through the interfaces Google's updated Antigravity terms permit, but **you alone** are responsible for how you configure it and for every account, plan and chat platform you connect to it.
+> [!TIP]
+> **Compliant by design.** The gateway runs your **unmodified** `agy` through the Agent Client Protocol and headless mode, the use the revised clause 6 of the [Antigravity terms](https://antigravity.google/terms) explicitly permits. Personal Google accounts (free, AI Pro, AI Ultra) and API keys both work.
+
+> [!IMPORTANT]
+> Three rules keep it that way:
+> - **Keep it to yourself.** Don't share, pool or resell your account. On a personal account, `ALLOWED_SENDERS` and pairings are only you.
+> - **Don't turn it into a model API.** Never wire the Webhook / HTTP API into another agent as its model backend.
+> - **Don't skip approvals.** Keep `APPROVAL_MODE=interactive`, especially with a Gemini API key.
+>
+> This is unofficial software, not affiliated with Google. You are responsible for your accounts and for each chat platform's terms.
+
+<details>
+<summary><b>📜 Full terms, data and responsibility details</b></summary>
 
 ### What this project is
 
@@ -98,6 +109,8 @@ Each platform you connect has its own terms, developer policies, bot and automat
 - You are solely responsible for complying with the Google terms above and with every chat platform's terms. **Any account suspension, ban, quota loss, charge, data loss or other consequence of a violation is your own responsibility.**
 - This software is provided under the [MIT License](LICENSE), **"AS IS", without warranty of any kind**. The authors and contributors are not liable for any claim or damage arising from its use.
 - This section is not legal advice. Terms change: read the current versions yourself before and while you use this project.
+
+</details>
 
 <details>
 <summary><b>Terms and policies this section is based on</b> (read 2026-12-02)</summary>
@@ -662,3 +675,5 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 [MIT](LICENSE) © Relogys. Provided "AS IS", without warranty of any kind.
 
 <sub>Antigravity Gateway is an independent open-source project and is not affiliated with, sponsored by or endorsed by Google. See [Terms of Service & Compliance](#compliance).</sub>
+
+<p align="center"><img src="https://count.getloli.com/get/@Relogys-Antigravity-gateway?theme=miku" alt="Visitor count" /></p>
