@@ -54,7 +54,8 @@
 - ❌ **不绕过配额、速率限制、安全过滤或人工确认提示。**
 - ❌ **不把个人账号做成多人公共服务。** `ALLOWED_SENDERS` 和配对只留给你自己。让其他人（群成员、朋友、客户）驱动你的个人账号，不在本项目支持范围之内。
 
-任何加入上述功能的分支或改造都超出本项目的用途，其作者和使用者自行承担全部后果。
+> [!IMPORTANT]
+> 任何加入上述功能的分支或改造都超出本项目的用途，其作者和使用者自行承担全部后果。
 
 ### 本项目在新版 Antigravity 条款下的合规情况
 
@@ -68,7 +69,10 @@
 - **(b) 修改或绕过 Antigravity 运行环境，或把它改作外部代理循环或推理后端的原始模型代理。** 网关原样启动 `agy`，不暴露任何模型 API。请勿把 Webhook / HTTP API 接入另一个 Agent 作为它的模型后端。
 - **(c) 在多个用户之间共享、合用或转售个人权益。** 使用个人账号时，`ALLOWED_SENDERS`、配对和群组访问只留给你自己。
 
-按照新条款，违规*"可能导致你的 Antigravity 访问权限被暂停，并提供申诉以恢复的途径。这不会影响你更广泛的 Google 账号"*。如果你通过 Gemini Enterprise、Google Workspace 订阅或 Gemini 商业版 API 密钥使用 Antigravity，则改为适用你的管理员所接受的条款。
+> [!WARNING]
+> 按照新条款，违规*"可能导致你的 Antigravity 访问权限被暂停，并提供申诉以恢复的途径。这不会影响你更广泛的 Google 账号"*。如果你通过 Gemini Enterprise、Google Workspace 订阅或 Gemini 商业版 API 密钥使用 Antigravity，则改为适用你的管理员所接受的条款。
+
+（上述条款引文为中文译文，以英文原文为准。）
 
 ### 如果你使用 Gemini API 密钥
 
@@ -79,11 +83,13 @@
 
 ### 你的数据
 
-你通过任何聊天渠道发送的内容，都会作为提示发送给 Google。Antigravity 条款说明 Google 会记录你的交互内容，人工审核员可能阅读，并提醒你不要提交机密信息。你接入的聊天平台也会依其自身政策查看并存储这些消息。
+> [!NOTE]
+> 你通过任何聊天渠道发送的内容，都会作为提示发送给 Google。Antigravity 条款说明 Google 会记录你的交互内容，人工审核员可能阅读，并提醒你不要提交机密信息。你接入的聊天平台也会依其自身政策查看并存储这些消息。
 
 ### 一个需要知道的可选功能
 
-`ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（不在 `.env.example` 中；只有**两者都**设置时才启用）会让网关把会话标题和标签发送到本机 Antigravity 应用的 `ConversationService/UpdateConversation` 端点，以便在其侧边栏中对网关会话分组。这不是公开文档化的接口。**若要最严格地合规，请两者都不要设置。**
+> [!WARNING]
+> `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`（不在 `.env.example` 中；只有**两者都**设置时才启用）会让网关把会话标题和标签发送到本机 Antigravity 应用的 `ConversationService/UpdateConversation` 端点，以便在其侧边栏中对网关会话分组。这不是公开文档化的接口。**若要最严格地合规，请两者都不要设置。**
 
 ### 聊天平台条款
 
@@ -193,6 +199,24 @@ flowchart LR
 
 **你需要：** Node.js **22+**（推荐 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成认证的 Antigravity CLI `agy`（`agy --version`；`agy` 支持的任一登录方式均可，见[合规](#compliance)），以及至少一个平台的凭据。
 
+### 🤖 让你的 AI Agent 一键部署
+
+> [!TIP]
+> 在用 AI 编程 Agent（Antigravity、Claude Code、Codex、Cursor……）？把下面这段提示词发给它，它会帮你完成部署，只在需要它无法知道的信息时问你。
+
+```text
+请在这台电脑上帮我部署 Antigravity Gateway（https://github.com/Relogys/Antigravity-gateway）。
+
+1. 动手前先阅读 README.zh-CN.md（尤其是「服务条款与合规」一节）和 docs/QUICKSTART.md，并严格按照它们操作。
+2. 检查前置条件：Node.js 22+（推荐 24）、pnpm（没有就运行 `corepack enable pnpm`）、PATH 中的官方 Antigravity CLI `agy`（`agy --version`）。如果 `agy` 未登录，请让我自己运行一次 `agy` 完成登录。绝不要读取、复制或移动它的凭据。
+3. 克隆仓库，然后运行 `pnpm install` 和 `pnpm build`。
+4. 问我要用哪个聊天平台（我拿不准就建议 Telegram），以及该平台的凭据。参照 `.env.example` 只写入 `.env`。绝不要提交 `.env`，也不要把密钥回显给我。
+5. 保持单用户和安全：设置 `ALLOWED_SENDERS`（或使用配对），只允许我本人对话；保持 `APPROVAL_MODE=interactive`；所有端口只绑定 127.0.0.1；不要设置 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`。
+6. 不要修改 `agy`，不要添加任何模型或代理 API，也不要把我的账号分享给任何人。
+7. 运行 `pnpm cli doctor` 并修复它报告的问题，然后运行 `pnpm cli start` 和 `pnpm cli logs -n 120`。
+8. 告诉我怎么发第一条消息、怎么批准配对码，并问我是否需要开机自启（`pnpm cli service install`）。
+```
+
 ### 从源码安装
 
 ```bash
@@ -225,16 +249,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux：从版本标签下载，检查后再运行
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.2
+bash install.sh --version v0.4.3
 ```
 
 ```powershell
 # Windows（PowerShell）：从版本标签下载，检查后再运行
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 ```
 
 全局命令为 `antigravity-gateway`（`antigravity-gateway init`、`antigravity-gateway doctor`、`antigravity-gateway service install` 等）。请在存放 `.env` 的目录中运行。
@@ -499,8 +523,9 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 使用 `"wait": true` 时会同步返回 `{ "ok": true, "messageId": "...", "replies": [...] }`。否则可订阅 `GET /v1/events`（SSE）或设置 `WEBHOOK_CALLBACK_URL`。请求可以用 `X-Webhook-Signature: sha256=<hmac>` 签名，并配合 `X-Webhook-Timestamp` 和 `X-Webhook-Id` 防重放。没有 token 或 secret 时，网关拒绝绑定非回环地址。
 
-此端点供你自己的脚本和工具使用。请勿用它向其他人提供 Agent 服务（见[合规](#compliance)）。
-</details>
+> [!WARNING]
+> 此端点供你自己的脚本和工具使用。请勿用它向其他人提供 Agent 服务（见[合规](#compliance)）。
+> </details>
 
 ---
 
@@ -528,7 +553,7 @@ curl http://127.0.0.1:18790/healthz
 ### 从 GitHub Actions 发通知
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.2
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}
@@ -631,6 +656,7 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 - [docs/QUICKSTART.md](docs/QUICKSTART.md)：各平台凭据、Docker、日常运维和故障排查
 - [CHANGELOG.md](CHANGELOG.md)：每个版本的变更
 - [SECURITY.md](SECURITY.md)：漏洞报告
+- [CONTRIBUTING.md](CONTRIBUTING.md)：如何参与贡献，以及每个 PR 都必须遵守的合规规则（英文）
 
 ## 📄 许可证
 

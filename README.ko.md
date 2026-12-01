@@ -54,7 +54,8 @@
 - ❌ **할당량, 속도 제한, 안전 필터, 사람의 확인 요청을 우회하지 않습니다.**
 - ❌ **개인 계정을 여러 사람이 쓰는 공개 서비스로 만들지 않습니다.** `ALLOWED_SENDERS`와 페어링은 본인만 등록하세요. 다른 사람(그룹 멤버, 친구, 고객)이 내 개인 계정을 조작하게 하는 것은 이 프로젝트가 지원하는 사용 방식이 아닙니다.
 
-위 기능을 추가한 포크나 수정본은 이 프로젝트의 목적을 벗어나며, 그 결과는 해당 작성자와 사용자가 모두 책임집니다.
+> [!IMPORTANT]
+> 위 기능을 추가한 포크나 수정본은 이 프로젝트의 목적을 벗어나며, 그 결과는 해당 작성자와 사용자가 모두 책임집니다.
 
 ### 개정된 Antigravity 약관에서 이 프로젝트의 위치
 
@@ -68,7 +69,10 @@
 - **(b) Antigravity 런타임을 수정하거나 우회하는 것, 또는 하네스를 외부 에이전트 루프나 추론 백엔드를 위한 원시 모델 프록시로 전용하는 것.** 게이트웨이는 `agy`를 수정 없이 실행하며 모델 API를 노출하지 않습니다. Webhook / HTTP API를 다른 에이전트의 모델 백엔드로 연결하지 마세요.
 - **(c) 개인 이용 권한을 여러 사용자 간에 공유, 풀링, 재판매하는 것.** 개인 계정에서는 `ALLOWED_SENDERS`, 페어링, 그룹 접근을 본인에게만 허용하세요.
 
-개정된 약관에 따르면 위반 시 *"Antigravity 접근이 정지될 수 있으며, 재활성화를 위한 이의 제기 절차가 있다. 이는 더 넓은 Google 계정에는 영향을 주지 않는다"* 고 합니다. Gemini Enterprise, Google Workspace 구독 또는 Gemini for business의 API 키로 Antigravity를 사용하는 경우에는 관리자가 동의한 약관이 대신 적용됩니다.
+> [!WARNING]
+> 개정된 약관에 따르면 위반 시 *"Antigravity 접근이 정지될 수 있으며, 재활성화를 위한 이의 제기 절차가 있다. 이는 더 넓은 Google 계정에는 영향을 주지 않는다"* 고 합니다. Gemini Enterprise, Google Workspace 구독 또는 Gemini for business의 API 키로 Antigravity를 사용하는 경우에는 관리자가 동의한 약관이 대신 적용됩니다.
+
+(위 약관 인용은 한국어 번역이며, 영어 원문이 우선합니다.)
 
 ### Gemini API 키를 사용하는 경우
 
@@ -79,11 +83,13 @@
 
 ### 데이터
 
-어떤 채팅 채널로 보내든 그 내용은 프롬프트로 Google에 전달됩니다. Antigravity 약관은 Google이 상호작용을 기록하고, 사람 검토자가 읽을 수 있으며, 기밀 정보를 제출하지 말 것을 안내합니다. 연결한 채팅 플랫폼도 각자의 정책에 따라 메시지를 보고 저장합니다.
+> [!NOTE]
+> 어떤 채팅 채널로 보내든 그 내용은 프롬프트로 Google에 전달됩니다. Antigravity 약관은 Google이 상호작용을 기록하고, 사람 검토자가 읽을 수 있으며, 기밀 정보를 제출하지 말 것을 안내합니다. 연결한 채팅 플랫폼도 각자의 정책에 따라 메시지를 보고 저장합니다.
 
 ### 알아 두어야 할 옵트인 기능
 
-`ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`(`.env.example`에는 없음, **둘 다** 설정해야만 켜짐)을 설정하면 게이트웨이가 세션 제목과 태그를 로컬 Antigravity 앱의 `ConversationService/UpdateConversation` 엔드포인트로 보내 사이드바에서 게이트웨이 세션을 그룹으로 묶습니다. 이는 공개적으로 문서화된 인터페이스가 아닙니다. **가장 엄격하게 준수하려면 둘 다 설정하지 마세요.**
+> [!WARNING]
+> `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN`(`.env.example`에는 없음, **둘 다** 설정해야만 켜짐)을 설정하면 게이트웨이가 세션 제목과 태그를 로컬 Antigravity 앱의 `ConversationService/UpdateConversation` 엔드포인트로 보내 사이드바에서 게이트웨이 세션을 그룹으로 묶습니다. 이는 공개적으로 문서화된 인터페이스가 아닙니다. **가장 엄격하게 준수하려면 둘 다 설정하지 마세요.**
 
 ### 채팅 플랫폼 약관
 
@@ -193,6 +199,24 @@ SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bo
 
 **필요한 것:** Node.js **22 이상**(24 권장), `pnpm`(`corepack enable pnpm`), `PATH`에 있고 인증을 마친 Antigravity CLI `agy`(`agy --version`. `agy`가 지원하는 어떤 로그인이든 가능. [규정 준수](#compliance) 참고), 그리고 최소 한 채널의 자격 증명.
 
+### 🤖 AI 에이전트에게 배포 맡기기
+
+> [!TIP]
+> AI 코딩 에이전트(Antigravity, Claude Code, Codex, Cursor 등)를 쓰고 있나요? 아래 프롬프트를 붙여 넣으면 에이전트가 설정을 진행하고, 스스로 알 수 없는 값만 물어봅니다.
+
+```text
+이 컴퓨터에 Antigravity Gateway(https://github.com/Relogys/Antigravity-gateway)를 배포해 줘.
+
+1. 작업 전에 README.ko.md(특히 "서비스 약관 및 규정 준수" 섹션)와 docs/QUICKSTART.md를 읽고 그대로 따라 줘.
+2. 사전 요구 사항을 확인해 줘: Node.js 22 이상(24 권장), pnpm(없으면 `corepack enable pnpm`), PATH에 있는 공식 Antigravity CLI `agy`(`agy --version`). `agy`에 로그인되어 있지 않으면 내가 직접 `agy`를 한 번 실행해 로그인하도록 안내해 줘. 그 자격 증명을 읽거나 복사하거나 옮기지 마.
+3. 저장소를 클론하고 `pnpm install`과 `pnpm build`를 실행해 줘.
+4. 어떤 채팅 플랫폼을 쓸지(잘 모르겠으면 Telegram 제안)와 그 플랫폼의 자격 증명을 나에게 물어봐 줘. `.env.example`을 바탕으로 `.env`에만 기록하고, `.env`를 커밋하거나 비밀 값을 출력하지 마.
+5. 단일 사용자로 안전하게 유지해 줘: `ALLOWED_SENDERS`(또는 페어링)로 나만 대화할 수 있게 하고, `APPROVAL_MODE=interactive`를 유지하고, 모든 포트를 127.0.0.1에 바인딩한 채로 두고, `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`은 설정하지 마.
+6. `agy`를 수정하지 말고, 모델 API나 프록시 API를 추가하지 말고, 내 계정을 다른 사람과 공유하지 마.
+7. `pnpm cli doctor`를 실행해 지적된 문제를 고친 뒤 `pnpm cli start`와 `pnpm cli logs -n 120`을 실행해 줘.
+8. 첫 메시지 보내는 법과 페어링 코드 승인 방법을 알려 주고, 자동 시작(`pnpm cli service install`)이 필요한지 물어봐 줘.
+```
+
 ### 소스에서 설치
 
 ```bash
@@ -225,16 +249,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux: 릴리스 태그에서 내려받아 확인한 뒤 실행
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.2
+bash install.sh --version v0.4.3
 ```
 
 ```powershell
 # Windows (PowerShell): 릴리스 태그에서 내려받아 확인한 뒤 실행
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 ```
 
 전역 명령어는 `antigravity-gateway`입니다(`antigravity-gateway init`, `antigravity-gateway doctor`, `antigravity-gateway service install` 등). `.env`가 있는 디렉터리에서 실행하세요.
@@ -499,8 +523,9 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 `"wait": true`를 주면 `{ "ok": true, "messageId": "...", "replies": [...] }`가 동기적으로 반환됩니다. 그렇지 않으면 `GET /v1/events`(SSE)를 구독하거나 `WEBHOOK_CALLBACK_URL`을 설정하세요. 요청은 `X-Webhook-Signature: sha256=<hmac>`로 서명할 수 있고, `X-Webhook-Timestamp`와 `X-Webhook-Id`로 재전송을 막습니다. 토큰이나 시크릿이 없으면 게이트웨이는 루프백이 아닌 주소에 바인딩하지 않습니다.
 
-이 엔드포인트는 본인의 스크립트와 도구용입니다. 다른 사람에게 에이전트를 제공하는 데 쓰지 마세요([규정 준수](#compliance) 참고).
-</details>
+> [!WARNING]
+> 이 엔드포인트는 본인의 스크립트와 도구용입니다. 다른 사람에게 에이전트를 제공하는 데 쓰지 마세요([규정 준수](#compliance) 참고).
+> </details>
 
 ---
 
@@ -528,7 +553,7 @@ curl http://127.0.0.1:18790/healthz
 ### GitHub Actions에서 알림 보내기
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.2
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}
@@ -631,6 +656,7 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 - [docs/QUICKSTART.md](docs/QUICKSTART.md): 플랫폼별 자격 증명, Docker, 일상 운영, 문제 해결
 - [CHANGELOG.md](CHANGELOG.md): 릴리스별 변경 사항
 - [SECURITY.md](SECURITY.md): 취약점 보고
+- [CONTRIBUTING.md](CONTRIBUTING.md): 기여 방법과 모든 PR이 지켜야 할 규정 준수 규칙(영어)
 
 ## 📄 라이선스
 

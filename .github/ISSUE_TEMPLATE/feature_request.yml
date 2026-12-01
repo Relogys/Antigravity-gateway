@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest a new feature or channel
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: Compliance
+      description: Features must stay within the Antigravity terms. See CONTRIBUTING.md.
+      options:
+        - label: This does not need agy credentials, a raw model API, account sharing or bypassing approvals
+          required: true

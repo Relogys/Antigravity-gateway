@@ -54,7 +54,8 @@ One self-hosted process bridges your own **`agy acp`** to **20 messaging platfor
 - ❌ **No bypassing of quotas, rate limits, safety filters or human-confirmation prompts.**
 - ❌ **No public multi-user service on a personal account.** Keep `ALLOWED_SENDERS` and pairings to yourself. Letting other people (group members, friends, customers) drive your personal account is not something this project supports.
 
-Forks or modifications that add any of the above are outside this project's purpose, and their authors and users carry the full consequences.
+> [!IMPORTANT]
+> Forks or modifications that add any of the above are outside this project's purpose, and their authors and users carry the full consequences.
 
 ### Where this project stands under the updated Antigravity terms
 
@@ -68,7 +69,8 @@ Clause 6 still forbids three things, and the gateway is built to stay clear of a
 - **(b) Modifying or bypassing the Antigravity runtime, or repurposing the harness as a raw model proxy for an external agent loop or inference backend.** The gateway launches `agy` unmodified and exposes no model API. Do not wire the Webhook / HTTP API into another agent as its model backend.
 - **(c) Sharing, pooling or reselling individual entitlements across multiple users.** On a personal account, keep `ALLOWED_SENDERS`, pairings and group access to yourself.
 
-Per the updated terms, violations *"may result in suspension of your Antigravity access with an appeal path for re-enablement. This will have no impact on your broader Google account."* If you use Antigravity through Gemini Enterprise, a Google Workspace subscription or an API key in Gemini for business, the terms your administrator accepted apply instead.
+> [!WARNING]
+> Per the updated terms, violations *"may result in suspension of your Antigravity access with an appeal path for re-enablement. This will have no impact on your broader Google account."* If you use Antigravity through Gemini Enterprise, a Google Workspace subscription or an API key in Gemini for business, the terms your administrator accepted apply instead.
 
 ### If you use a Gemini API key
 
@@ -79,11 +81,13 @@ The **[Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/
 
 ### Your data
 
-Everything you send through any chat channel reaches Google as a prompt. The Antigravity terms say Google records your interactions, that human reviewers may read them, and that you should not submit confidential information. The chat platforms you connect also see and store the messages under their own policies.
+> [!NOTE]
+> Everything you send through any chat channel reaches Google as a prompt. The Antigravity terms say Google records your interactions, that human reviewers may read them, and that you should not submit confidential information. The chat platforms you connect also see and store the messages under their own policies.
 
 ### One opt-in feature to know about
 
-`ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN` (not in `.env.example`; off unless **both** are set) make the gateway post session titles and tags to the local Antigravity app's `ConversationService/UpdateConversation` endpoint, so gateway sessions are grouped in its sidebar. This is not a documented public interface. **For the strictest compliance, leave both unset.**
+> [!WARNING]
+> `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN` (not in `.env.example`; off unless **both** are set) make the gateway post session titles and tags to the local Antigravity app's `ConversationService/UpdateConversation` endpoint, so gateway sessions are grouped in its sidebar. This is not a documented public interface. **For the strictest compliance, leave both unset.**
 
 ### Chat platform terms
 
@@ -194,6 +198,24 @@ Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksu
 
 **You need:** Node.js **22+** (24 recommended), `pnpm` (`corepack enable pnpm`), the Antigravity CLI `agy` on your `PATH` and authenticated (`agy --version`; any sign-in `agy` supports works; see [compliance](#compliance)), plus credentials for at least one channel.
 
+### 🤖 Let your AI agent deploy it
+
+> [!TIP]
+> Using an AI coding agent (Antigravity, Claude Code, Codex, Cursor…)? Copy this prompt into it and it will set up the gateway for you, asking you only for the values it can't know.
+
+```text
+Deploy Antigravity Gateway (https://github.com/Relogys/Antigravity-gateway) on this machine for me.
+
+1. Read README.md, especially the "Terms of Service & Compliance" section, and docs/QUICKSTART.md before doing anything. Follow them exactly.
+2. Check prerequisites: Node.js 22+ (24 recommended), pnpm (run `corepack enable pnpm` if missing), and the official Antigravity CLI `agy` on PATH (`agy --version`). If `agy` is not signed in, ask me to run `agy` once and sign in myself. Never read, copy or move its credentials.
+3. Clone the repo, then run `pnpm install` and `pnpm build`.
+4. Ask me which chat platform to use (suggest Telegram if I'm unsure) and for that platform's credentials. Write them to `.env` only, based on `.env.example`. Never commit `.env` or print secrets back to me.
+5. Keep it single-user and safe: set `ALLOWED_SENDERS` (or use pairing) so only I can talk to it, keep `APPROVAL_MODE=interactive`, leave all ports bound to 127.0.0.1, and leave `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` unset.
+6. Do not modify `agy`, do not add any model or proxy API, and do not share my account with anyone else.
+7. Run `pnpm cli doctor` and fix what it reports, then `pnpm cli start` and `pnpm cli logs -n 120`.
+8. Tell me how to send my first message and approve the pairing code, and ask whether I want autostart (`pnpm cli service install`).
+```
+
 ### From source
 
 ```bash
@@ -226,16 +248,16 @@ The installer downloads the release tarball and `SHA256SUMS.txt` from GitHub Rel
 
 ```bash
 # macOS / Linux: download from the release tag, inspect, then run
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.2
+bash install.sh --version v0.4.3
 ```
 
 ```powershell
 # Windows (PowerShell): download from the release tag, inspect, then run
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.2/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.2
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 ```
 
 The global command is `antigravity-gateway` (`antigravity-gateway init`, `antigravity-gateway doctor`, `antigravity-gateway service install`, …). Run it from the directory that holds your `.env`.
@@ -500,8 +522,9 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 With `"wait": true` you get `{ "ok": true, "messageId": "...", "replies": [...] }` back synchronously. Otherwise subscribe to `GET /v1/events` (SSE) or set `WEBHOOK_CALLBACK_URL`. Requests can be signed with `X-Webhook-Signature: sha256=<hmac>` plus `X-Webhook-Timestamp` and `X-Webhook-Id` for replay protection. The gateway refuses to bind a non-loopback host without a token or secret.
 
-This endpoint is for your own scripts and tools. Do not use it to offer the agent to other people (see [compliance](#compliance)).
-</details>
+> [!WARNING]
+> This endpoint is for your own scripts and tools. Do not use it to offer the agent to other people (see [compliance](#compliance)).
+> </details>
 
 ---
 
@@ -529,7 +552,7 @@ Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `
 ### Notify from GitHub Actions
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.2
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}
@@ -632,6 +655,7 @@ docs/QUICKSTART.md # per-platform setup and troubleshooting
 - [docs/QUICKSTART.md](docs/QUICKSTART.md): credentials for each platform, Docker, daily operations and troubleshooting
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
 - [SECURITY.md](SECURITY.md): reporting vulnerabilities
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute, and the compliance rules every pull request must keep
 
 ## 📄 License
 
