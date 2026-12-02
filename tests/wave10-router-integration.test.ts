@@ -511,7 +511,7 @@ describe("Photon native commands", () => {
     expect(list).toContain("auroraGreen");
     expect(list).toContain("colorCarbon");
     expect(list).toContain("clear");
-    expect(list).toContain("/bg <preset|clear|list>");
+    expect(list).toContain("/bg <preset|clear|https-image-url|list>");
 
     await onPhoton("/bg skyDusk");
     expect(photon.backgroundCalls.at(-1)).toEqual({

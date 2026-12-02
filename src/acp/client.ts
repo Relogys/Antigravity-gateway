@@ -9,11 +9,14 @@ import type {
   ApprovalMode,
   InboundAttachment,
   ModelCatalogEntry,
+  SessionContextUsage,
+  TurnTokenUsage,
 } from "../types.js";
 
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const INIT_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 1500;
+const MAX_SESSION_USAGE_ENTRIES = 200;
 const EFFORT_TOKENS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 const WINDOWS_RUNTIME_ENV_KEYS = [
@@ -127,6 +130,17 @@ export function buildChildProcessEnv(
   return env;
 }
 
+/**
+ * Client capabilities advertised to `agy acp` during `initialize`.
+ * `session.compaction` opts into ACP v2.12+ ID-addressed context-compaction
+ * updates (`compaction_update` / `compaction_summary_chunk`) so native
+ * `/compact` turns can stream progress and summaries.
+ */
+export const ACP_CLIENT_CAPABILITIES: acp.ClientCapabilities = {
+  fs: { readTextFile: false, writeTextFile: false },
+  session: { compaction: {} },
+};
+
 export interface AgyAcpClientOptions {
   agyBin: string;
   defaultCwd: string;
@@ -169,6 +183,12 @@ export type AcpPermissionHandler = (
 interface ActiveTurnState {
   sessionId: string;
   textChunks: string[];
+  /** Latest summary text per compaction ID, accumulated from compaction updates/chunks. */
+  compactionSummaries: Map<string, string>;
+  /** Most recent compaction lifecycle status reported for this turn. */
+  compactionStatus?: string;
+  /** Most recent compaction error reported for this turn. */
+  compactionError?: string;
   callbacks?: AgentTurnCallbacks;
   permissionHandler?: AcpPermissionHandler;
   inFlightCount: number;
@@ -189,6 +209,8 @@ export class AgyAcpClient {
   private readonly activeTurns = new Map<string, ActiveTurnState>();
   private readonly replayingSessions = new Set<string>();
   private readonly sessionPermissionHandlers = new Map<string, AcpPermissionHandler>();
+  private readonly sessionUsageById = new Map<string, SessionContextUsage>();
+  private readonly pendingLastTurnUsageById = new Map<string, TurnTokenUsage>();
 
   private cachedAvailableModels: string[] = [];
   private cachedBaseModels: string[] = [];
@@ -196,6 +218,7 @@ export class AgyAcpClient {
   private cachedModes: string[] = ["default", "accept-edits", "auto", "plan"];
   private cachedConfigOptions: SessionConfigOption[] = [];
   private cachedModelCatalog: ModelCatalogEntry[] = [];
+  private cachedAvailableCommands: string[] = [];
   private catalogPromise: Promise<ModelCatalogEntry[]> | null = null;
 
   constructor(private readonly options: AgyAcpClientOptions) {}
@@ -228,9 +251,25 @@ export class AgyAcpClient {
     return [...this.cachedConfigOptions];
   }
 
+  /** Slash command names advertised by `agy acp` via `available_commands_update` (lowercased, no leading `/`). */
+  getAvailableCommands(): string[] {
+    return [...this.cachedAvailableCommands];
+  }
+
   /** Shallow copy of the live model catalog hydrated from the most recent session metadata. */
   getModelCatalog(): ModelCatalogEntry[] {
     return [...this.cachedModelCatalog];
+  }
+
+  getSessionUsage(sessionId: string): SessionContextUsage | undefined {
+    const entry = this.sessionUsageById.get(sessionId);
+    if (!entry) {
+      return undefined;
+    }
+    return {
+      ...entry,
+      ...(entry.lastTurnUsage ? { lastTurnUsage: { ...entry.lastTurnUsage } } : {}),
+    };
   }
 
   /**
@@ -362,6 +401,8 @@ export class AgyAcpClient {
       if (this.connection === connection) {
         this.connection = null;
       }
+      this.sessionUsageById.clear();
+      this.pendingLastTurnUsageById.clear();
       for (const [sid, turn] of this.activeTurns.entries()) {
         this.activeTurns.delete(sid);
         turn.reject(new Error(`agy acp process exited unexpectedly: ${reason}`));
@@ -384,9 +425,7 @@ export class AgyAcpClient {
       const initResult = await Promise.race([
         connection.agent.request(acp.methods.agent.initialize, {
           protocolVersion: acp.PROTOCOL_VERSION,
-          clientCapabilities: {
-            fs: { readTextFile: false, writeTextFile: false },
-          },
+          clientCapabilities: ACP_CLIENT_CAPABILITIES,
         }),
         new Promise<never>((_resolve, reject) => {
           initTimer = setTimeout(
@@ -438,6 +477,21 @@ export class AgyAcpClient {
       return;
     }
 
+    // `agy acp` advertises slash commands right after `session/new`, before any
+    // prompt turn exists, so this must be handled ahead of the active-turn guard.
+    if (update.sessionUpdate === "available_commands_update") {
+      this.cachedAvailableCommands = (update.availableCommands ?? [])
+        .map((command) => command.name.trim().toLowerCase().replace(/^\/+/, ""))
+        .filter((name) => name.length > 0);
+      return;
+    }
+
+    const rawUpdate = update as Record<string, unknown>;
+    if (update.sessionUpdate === "usage_update" || rawUpdate.sessionUpdate === "usage_update") {
+      this.recordUsageUpdate(sessionId, rawUpdate);
+      return;
+    }
+
     const turn = this.activeTurns.get(sessionId);
     if (!turn) {
       return;
@@ -473,6 +527,47 @@ export class AgyAcpClient {
           status: update.status ?? "in_progress",
           kind: update.kind ?? undefined,
         });
+        break;
+      }
+      case "compaction_update": {
+        turn.compactionStatus = update.status;
+        if (update.error !== undefined) {
+          turn.compactionError = update.error ?? undefined;
+        }
+        if (update.summary !== undefined) {
+          const summaryText = Array.isArray(update.summary)
+            ? update.summary
+                .filter(
+                  (block): block is Extract<acp.ContentBlock, { type: "text" }> =>
+                    block.type === "text",
+                )
+                .map((block) => block.text)
+                .join("")
+                .trim()
+            : "";
+          if (summaryText) {
+            turn.compactionSummaries.set(update.compactionId, summaryText);
+          } else {
+            turn.compactionSummaries.delete(update.compactionId);
+          }
+        }
+        await turn.callbacks?.onCompactionUpdate?.({
+          compactionId: update.compactionId,
+          status: update.status,
+          summaryText: turn.compactionSummaries.get(update.compactionId) || undefined,
+          error: update.error ?? undefined,
+        });
+        break;
+      }
+      case "compaction_summary_chunk": {
+        if (update.content?.type === "text" && update.content.text) {
+          const previous = turn.compactionSummaries.get(update.compactionId) ?? "";
+          turn.compactionSummaries.set(update.compactionId, previous + update.content.text);
+          await turn.callbacks?.onCompactionSummaryChunk?.({
+            compactionId: update.compactionId,
+            text: update.content.text,
+          });
+        }
         break;
       }
       default:
@@ -613,6 +708,8 @@ export class AgyAcpClient {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.sessionUsageById.delete(sessionId);
+    this.pendingLastTurnUsageById.delete(sessionId);
     if (!this.isRunning() || !this.connection) {
       return;
     }
@@ -673,6 +770,7 @@ export class AgyAcpClient {
     const turnState: ActiveTurnState = {
       sessionId,
       textChunks: [],
+      compactionSummaries: new Map(),
       callbacks: input.callbacks,
       permissionHandler: input.permissionHandler,
       inFlightCount: 1,
@@ -697,7 +795,7 @@ export class AgyAcpClient {
       const stopReason = await completionPromise;
       return {
         sessionId,
-        text: turnState.textChunks.join(""),
+        text: this.resolveTurnResultText(turnState),
         stopReason,
       };
     } finally {
@@ -705,6 +803,34 @@ export class AgyAcpClient {
         this.activeTurns.delete(sessionId);
       }
     }
+  }
+
+  /**
+   * Native compaction turns (`/compact`) usually stream zero `agent_message_chunk`
+   * updates, so fall back to the compaction summary (or status) instead of
+   * handing the chat an empty reply.
+   */
+  private resolveTurnResultText(turnState: ActiveTurnState): string {
+    const streamed = turnState.textChunks.join("");
+    if (streamed.trim().length > 0) {
+      return streamed;
+    }
+
+    const summaries = [...turnState.compactionSummaries.values()]
+      .map((summary) => summary.trim())
+      .filter(Boolean);
+    if (summaries.length > 0) {
+      return `🗜️ Context compacted.\n\n${summaries.join("\n\n")}`;
+    }
+    if (turnState.compactionStatus === "completed") {
+      return "🗜️ Context compacted.";
+    }
+    if (turnState.compactionStatus === "failed") {
+      return turnState.compactionError
+        ? `⚠️ Compaction failed: ${turnState.compactionError}`
+        : "⚠️ Compaction failed.";
+    }
+    return streamed;
   }
 
   /**
@@ -771,6 +897,90 @@ export class AgyAcpClient {
     }
   }
 
+  private setBoundedMapEntry<T>(map: Map<string, T>, sessionId: string, value: T): void {
+    map.delete(sessionId);
+    map.set(sessionId, value);
+    if (map.size > MAX_SESSION_USAGE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) {
+        map.delete(oldestKey);
+      }
+    }
+  }
+
+  private recordUsageUpdate(sessionId: string, rawUpdate: Record<string, unknown>): void {
+    const used =
+      typeof rawUpdate.used === "number" && Number.isFinite(rawUpdate.used)
+        ? rawUpdate.used
+        : undefined;
+    const size =
+      typeof rawUpdate.size === "number" && Number.isFinite(rawUpdate.size)
+        ? rawUpdate.size
+        : undefined;
+    if (used === undefined || used < 0 || size === undefined || size <= 0) {
+      return;
+    }
+
+    const remaining = Math.max(0, size - used);
+    const usedPercent = Math.min(100, Math.max(0, (used / size) * 100));
+    const remainingPercent = Math.max(0, 100 - usedPercent);
+    const existing = this.sessionUsageById.get(sessionId);
+    const lastTurnUsage = existing?.lastTurnUsage ?? this.pendingLastTurnUsageById.get(sessionId);
+    if (lastTurnUsage) {
+      this.pendingLastTurnUsageById.delete(sessionId);
+    }
+
+    this.setBoundedMapEntry(this.sessionUsageById, sessionId, {
+      used,
+      size,
+      remaining,
+      usedPercent,
+      remainingPercent,
+      updatedAt: Date.now(),
+      ...(lastTurnUsage ? { lastTurnUsage } : {}),
+    });
+  }
+
+  private recordPromptUsage(sessionId: string, response: acp.PromptResponse): void {
+    const rawUsage = (response as unknown as { usage?: unknown }).usage;
+    if (!rawUsage || typeof rawUsage !== "object") {
+      return;
+    }
+    const obj = rawUsage as Record<string, unknown>;
+    const lastTurnUsage: TurnTokenUsage = {};
+    const fields = [
+      "inputTokens",
+      "outputTokens",
+      "cachedReadTokens",
+      "cachedWriteTokens",
+      "thoughtTokens",
+      "totalTokens",
+    ] as const;
+    let hasAnyField = false;
+    for (const key of fields) {
+      const value = obj[key];
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+        lastTurnUsage[key] = value;
+        hasAnyField = true;
+      }
+    }
+    if (!hasAnyField) {
+      return;
+    }
+
+    const existing = this.sessionUsageById.get(sessionId);
+    if (existing) {
+      this.setBoundedMapEntry(this.sessionUsageById, sessionId, {
+        ...existing,
+        lastTurnUsage,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+
+    this.setBoundedMapEntry(this.pendingLastTurnUsageById, sessionId, lastTurnUsage);
+  }
+
   private attachPromptRequest(
     turnState: ActiveTurnState,
     reqId: number,
@@ -778,6 +988,7 @@ export class AgyAcpClient {
   ): void {
     requestPromise.then(
       (response) => {
+        this.recordPromptUsage(turnState.sessionId, response);
         turnState.anyResolved = true;
         turnState.lastStopReason = response.stopReason;
         if (reqId === turnState.latestRequestId) {
@@ -814,6 +1025,8 @@ export class AgyAcpClient {
     this.proc = null;
     this.replayingSessions.clear();
     this.sessionPermissionHandlers.clear();
+    this.sessionUsageById.clear();
+    this.pendingLastTurnUsageById.clear();
 
     for (const [sid, turn] of this.activeTurns.entries()) {
       this.activeTurns.delete(sid);

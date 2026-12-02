@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
 import { z } from "zod";
@@ -6,6 +7,7 @@ import type {
   BusyMode,
   LogLevel,
   PhotonNativeCommandName,
+  ReplySplitMode,
   ToolProgressMode,
 } from "./types.js";
 
@@ -249,6 +251,68 @@ export function parsePhotonNativeCommands(
   return selected;
 }
 
+export const DEFAULT_ACP_PASSTHROUGH_COMMANDS: readonly string[] = [
+  "swarm",
+  "plan",
+  "grill-me",
+  "boost",
+  "goal",
+  "learn",
+  "teamwork",
+  "browser",
+  "schedule",
+];
+
+/**
+ * Parse `ACP_PASSTHROUGH_COMMANDS`:
+ * - unset / `"all"` / `"*"` -> default allowlist plus dynamically advertised ACP commands (`"*"`)
+ * - `"none"` / `"off"` / `"false"` / `"0"` -> empty set (disables all passthrough, including advertised commands)
+ * - comma/space-separated command names -> explicit allowlist only (advertised commands outside the list are blocked)
+ */
+export function parseAcpPassthroughCommands(raw: string | undefined): Set<string> {
+  const cleaned = raw?.trim().toLowerCase();
+  if (!cleaned || cleaned === "all" || cleaned === "*") {
+    return new Set(["*", ...DEFAULT_ACP_PASSTHROUGH_COMMANDS]);
+  }
+  if (cleaned === "none" || cleaned === "off" || cleaned === "false" || cleaned === "0") {
+    return new Set();
+  }
+  const selected = new Set<string>();
+  for (const token of cleaned.split(/[,;\s]+/)) {
+    const name = token.replace(/^\/+/, "").trim();
+    if (name === "*") {
+      selected.add("*");
+    } else if (name && /^[a-z0-9][a-z0-9._-]*$/.test(name)) {
+      selected.add(name);
+    }
+  }
+  return selected;
+}
+
+/** Expand leading `~` to the user's home directory before resolving. */
+export function expandHomePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") {
+    return os.homedir();
+  }
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+function parsePathListEnv(raw: string | undefined): string[] {
+  const cleaned = cleanEnv(raw);
+  if (!cleaned) {
+    return [];
+  }
+  return cleaned
+    .split(/[,;]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => path.resolve(expandHomePath(entry)));
+}
+
 const optionalString = z.string().optional();
 
 /** Numeric env that treats blank strings as "unset" (so `FOO=` falls back to the default). */
@@ -284,8 +348,23 @@ const envSchema = z.object({
   HEALTH_TOKEN: optionalString,
   PHOTON_READ_RECEIPTS: z.string().optional(),
   PHOTON_REACTIONS: z.string().optional(),
+  PHOTON_SURFACE_REACTIONS: optionalString,
   PHOTON_MAX_CHUNK_CHARS: numberEnv(400, 7500, 1600),
   PHOTON_NATIVE_COMMANDS: optionalString,
+  ACP_PASSTHROUGH_COMMANDS: optionalString,
+  REPLY_SPLIT_MODE: z.preprocess(
+    (v) => (typeof v === "string" ? v.trim().toLowerCase() || undefined : v),
+    z.enum(["off", "marker", "paragraph"]).default("marker"),
+  ),
+  REPLY_SPLIT_DELAY_MS: numberEnv(0, 3000, 300),
+  REPLY_SPLIT_MAX_BUBBLES: numberEnv(1, 20, 8),
+  PROMPT_FILE: optionalString,
+  SYSTEM_PROMPT_FILE: optionalString,
+  USER_TIMEZONE: optionalString,
+  PROMPT_DYNAMIC_HEADER: optionalString,
+  PROMPT_CAPABILITY_HINTS: optionalString,
+  OUTBOUND_MEDIA_ALLOW_DIRS: optionalString,
+  OUTBOUND_MEDIA_ALLOW_BRAIN: optionalString,
   QUOTA_WARN_THRESHOLD: z.coerce.number().min(0).max(100).default(15),
   PROGRESS_SILENCE_MS: numberEnv(0, 3_600_000, 120_000),
   SESSION_STALL_TIMEOUT_MS: numberEnv(0, 3_600_000, 300_000),
@@ -445,6 +524,8 @@ export interface PhotonConfig {
   maxChunkChars?: number;
   /** Enabled Photon native slash commands (`poll`, `bg`, `unsend`, `card`); defaults to all 4. */
   nativeCommands?: Set<PhotonNativeCommandName>;
+  /** Surface inbound Tapbacks, stickers, and message effects as concise text context (default false). */
+  surfaceReactions?: boolean;
 }
 
 export interface TelegramConfig {
@@ -636,6 +717,28 @@ export interface GatewayConfig {
   defaultBusyMode?: BusyMode;
   /** Flush pre-tool-call assistant text immediately as separate chat bubbles before tool execution (default true). */
   streamIntermediateReplies?: boolean;
+  /** Native ACP slash commands forwarded directly to `agy acp` (e.g. `swarm`, `plan`, `grill-me`, `boost`). */
+  acpPassthroughCommands?: Set<string>;
+  /** Multi-bubble reply splitting strategy (`off` | `marker` | `paragraph`, default `marker`). */
+  replySplitMode?: ReplySplitMode;
+  /** Inter-bubble pacing delay in ms when splitting multi-bubble replies (default 300). */
+  replySplitDelayMs?: number;
+  /** Hard cap on bubbles sent from a single split reply (default 8). */
+  replySplitMaxBubbles?: number;
+  /** Optional global prompt/persona markdown file used when a channel has no `<CHANNEL>_PROMPT_FILE` override. */
+  promptFile?: string;
+  /** Optional per-channel prompt file overrides (`<CHANNEL>_PROMPT_FILE`), overriding `promptFile` for that channel. */
+  channelPromptFiles?: Partial<Record<ChannelName, string>>;
+  /** User timezone label injected into lightweight per-turn metadata headers (e.g. `Asia/Shanghai`). */
+  userTimezone?: string;
+  /** Prepend a compact `[Channel: ... | Group: ... | TZ: ...]` header on ordinary user prompts (default true). */
+  promptDynamicHeader?: boolean;
+  /** Inject a compact channel capability hint on first turn / after `/compact` (default true). */
+  promptCapabilityHints?: boolean;
+  /** Extra directories allowed for outbound `MEDIA:<path>` directives in addition to the active `cwd`. */
+  outboundMediaAllowDirs?: string[];
+  /** Allow outbound `MEDIA:` paths inside Antigravity brain artifact/scratch folders (default true; sensitive paths still blocked). */
+  outboundMediaAllowBrain?: boolean;
   defaultModel?: string;
   defaultEffort?: string;
   geminiApiKey?: string;
@@ -770,12 +873,27 @@ export function loadConfig(
     : path.resolve(process.cwd(), "data");
 
   const channelDefaultCwds: Partial<Record<ChannelName, string>> = {};
+  const channelPromptFiles: Partial<Record<ChannelName, string>> = {};
   for (const name of CHANNEL_NAMES) {
     const raw = cleanEnv(env[`${name.toUpperCase()}_CWD`]);
     if (raw) {
-      channelDefaultCwds[name] = path.resolve(raw);
+      channelDefaultCwds[name] = path.resolve(expandHomePath(raw));
+    }
+    const rawPrompt = cleanEnv(env[`${name.toUpperCase()}_PROMPT_FILE`]);
+    if (rawPrompt) {
+      channelPromptFiles[name] = path.resolve(expandHomePath(rawPrompt));
     }
   }
+  const rawGlobalPromptFile = cleanEnv(parsed.PROMPT_FILE) ?? cleanEnv(parsed.SYSTEM_PROMPT_FILE);
+  const promptFile = rawGlobalPromptFile ? path.resolve(expandHomePath(rawGlobalPromptFile)) : undefined;
+  const detectedTimezone = (() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
+    }
+  })();
+  const userTimezone = cleanEnv(parsed.USER_TIMEZONE) ?? cleanEnv(env.TZ) ?? detectedTimezone;
 
   const spectrumId = cleanEnv(parsed.SPECTRUM_PROJECT_ID);
   const spectrumSecret = cleanEnv(parsed.SPECTRUM_PROJECT_SECRET);
@@ -788,6 +906,7 @@ export function loadConfig(
           reactions: parseBoolEnv(parsed.PHOTON_REACTIONS, true),
           maxChunkChars: parsed.PHOTON_MAX_CHUNK_CHARS,
           nativeCommands: parsePhotonNativeCommands(parsed.PHOTON_NATIVE_COMMANDS),
+          surfaceReactions: parseBoolEnv(parsed.PHOTON_SURFACE_REACTIONS, false),
         }
       : undefined;
 
@@ -868,6 +987,17 @@ export function loadConfig(
     approvalMode: parsed.APPROVAL_MODE,
     defaultBusyMode: parsed.DEFAULT_BUSY_MODE,
     streamIntermediateReplies: parseBoolEnv(parsed.STREAM_INTERMEDIATE_REPLIES, true),
+    acpPassthroughCommands: parseAcpPassthroughCommands(parsed.ACP_PASSTHROUGH_COMMANDS),
+    replySplitMode: parsed.REPLY_SPLIT_MODE,
+    replySplitDelayMs: parsed.REPLY_SPLIT_DELAY_MS,
+    replySplitMaxBubbles: parsed.REPLY_SPLIT_MAX_BUBBLES,
+    promptFile,
+    channelPromptFiles,
+    userTimezone,
+    promptDynamicHeader: parseBoolEnv(parsed.PROMPT_DYNAMIC_HEADER, true),
+    promptCapabilityHints: parseBoolEnv(parsed.PROMPT_CAPABILITY_HINTS, true),
+    outboundMediaAllowDirs: parsePathListEnv(parsed.OUTBOUND_MEDIA_ALLOW_DIRS),
+    outboundMediaAllowBrain: parseBoolEnv(parsed.OUTBOUND_MEDIA_ALLOW_BRAIN, true),
     defaultModel: parsed.DEFAULT_MODEL || undefined,
     defaultEffort: parsed.DEFAULT_EFFORT || undefined,
     geminiApiKey: parsed.GEMINI_API_KEY || undefined,

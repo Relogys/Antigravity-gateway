@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { stripIdeFileLinks } from "../channels/format.js";
 import { normalizeSenderId } from "../config.js";
@@ -13,6 +15,7 @@ const SENSITIVE_PATH_SEGMENTS = new Set([
   ".aws",
   ".kube",
   ".docker",
+  ".system_generated",
 ]);
 
 const SENSITIVE_BASENAMES = new Set([
@@ -26,6 +29,8 @@ const SENSITIVE_BASENAMES = new Set([
   "id_ecdsa",
   "id_dsa",
   "credentials.json",
+  "transcript.jsonl",
+  "transcript_full.jsonl",
 ]);
 
 const SENSITIVE_EXTENSIONS = new Set([
@@ -302,13 +307,94 @@ function isWithinRoot(candidatePath: string, allowedRoot: string): boolean {
 const MEDIA_DIRECTIVE_RE =
   /MEDIA:(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'`<>]+))/gi;
 
+function expandHomeDir(target: string): string {
+  if (target.startsWith("~/") || target.startsWith("~\\")) {
+    return path.join(os.homedir(), target.slice(2));
+  }
+  return target;
+}
+
+function collectAllowedRoots(
+  allowedRoot?: string,
+  extraAllowedRoots?: readonly string[],
+): string[] {
+  const roots: string[] = [];
+  if (allowedRoot) {
+    roots.push(path.resolve(allowedRoot));
+  }
+  for (const root of extraAllowedRoots ?? []) {
+    const trimmed = root.trim();
+    if (trimmed) {
+      roots.push(path.resolve(trimmed));
+    }
+  }
+  return roots;
+}
+
+function isWithinAnyRealRoot(candidate: string, roots: readonly string[]): boolean {
+  return roots.some((root) => {
+    let realRoot = root;
+    try {
+      if (fs.existsSync(root)) {
+        realRoot = fs.realpathSync(root);
+      }
+    } catch {
+      realRoot = root;
+    }
+    return isWithinRoot(candidate, realRoot);
+  });
+}
+
+/**
+ * Default directories the gateway may send media from: the gateway media
+ * folder, the agent brain folders (unless `allowBrain === false`), and any
+ * extra roots supplied by configuration. Duplicates are removed.
+ */
+export function buildDefaultMediaAllowDirs(
+  dataDir: string,
+  extraDirs?: readonly string[],
+  allowBrain?: boolean,
+): string[] {
+  const roots: string[] = [path.resolve(path.join(dataDir, "media"))];
+  if (allowBrain !== false) {
+    roots.push(path.resolve(path.join(os.homedir(), ".gemini", "antigravity", "brain")));
+    roots.push(
+      path.resolve(path.join(os.homedir(), ".gemini", "antigravity-cli", "brain")),
+    );
+  }
+  for (const dir of extraDirs ?? []) {
+    const trimmed = dir.trim();
+    if (trimmed) {
+      roots.push(path.resolve(trimmed));
+    }
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const root of roots) {
+    const key = process.platform === "win32" ? root.toLowerCase() : root;
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(root);
+    }
+  }
+  return result;
+}
+
 /**
  * Extract `MEDIA:<path>` directives from outbound agent text while blocking
- * sensitive secret paths (`.env`, `.ssh`, private keys) and paths outside `allowedRoot`.
+ * sensitive secret paths (`.env`, `.ssh`, private keys, transcripts) and paths
+ * outside the allowed roots.
+ *
+ * Leading `~/` and `~\` targets expand against the user home directory. When
+ * `allowedRoot` and/or `extraAllowedRoots` are provided, a target must live
+ * inside at least one of them; existing targets are additionally verified via
+ * `realpath` so symlinks cannot escape the allowed roots.
  */
 export function extractOutboundMedia(
   text: string,
   allowedRoot?: string,
+  extraAllowedRoots?: readonly string[],
 ): { cleanText: string; mediaPaths: string[] } {
   if (!text) {
     return { cleanText: "", mediaPaths: [] };
@@ -317,6 +403,7 @@ export function extractOutboundMedia(
   const mediaPaths: string[] = [];
   const seen = new Set<string>();
   const baseDir = allowedRoot ? path.resolve(allowedRoot) : process.cwd();
+  const allowedRoots = collectAllowedRoots(allowedRoot, extraAllowedRoots);
 
   const stripped = text.replace(
     MEDIA_DIRECTIVE_RE,
@@ -326,16 +413,35 @@ export function extractOutboundMedia(
         return "";
       }
 
-      const resolved = path.isAbsolute(rawTarget)
-        ? path.resolve(rawTarget)
-        : path.resolve(baseDir, rawTarget);
+      const expanded = expandHomeDir(rawTarget);
+      const resolved = path.isAbsolute(expanded)
+        ? path.resolve(expanded)
+        : path.resolve(baseDir, expanded);
 
       if (isSensitiveMediaPath(resolved)) {
         return "";
       }
 
-      if (allowedRoot && !isWithinRoot(resolved, allowedRoot)) {
+      if (
+        allowedRoots.length > 0 &&
+        !allowedRoots.some((root) => isWithinRoot(resolved, root))
+      ) {
         return "";
+      }
+
+      if (fs.existsSync(resolved)) {
+        let real = resolved;
+        try {
+          real = fs.realpathSync(resolved);
+        } catch {
+          real = resolved;
+        }
+        if (isSensitiveMediaPath(real)) {
+          return "";
+        }
+        if (allowedRoots.length > 0 && !isWithinAnyRealRoot(real, allowedRoots)) {
+          return "";
+        }
       }
 
       if (!seen.has(resolved)) {

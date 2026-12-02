@@ -143,6 +143,7 @@ export async function handleSessionCommand(
       if (freshTitle) {
         await ctx.ensureSessionRecord({
           sessionId: "",
+          promptInjected: false,
           ...(prev
             ? {
                 cwd: prev.cwd,
@@ -165,6 +166,7 @@ export async function handleSessionCommand(
           approvalMode: prev.approvalMode,
           busyMode: prev.busyMode,
           title: undefined,
+          promptInjected: false,
         });
       }
       await ctx.sendReply(
@@ -223,8 +225,24 @@ export async function handleSessionCommand(
     }
 
     case "usage": {
+      if (isHelpFlag(args)) {
+        await ctx.sendReply(
+          chatId,
+          "Usage: /usage — Show current session context window usage and remaining Antigravity quota.",
+          msg.id,
+        );
+        return true;
+      }
       const summary = await ctx.fetchQuota();
-      await ctx.sendReply(chatId, formatQuotaSummary(summary), msg.id);
+      const contextUsage = ctx.backend.getSessionContextUsage?.(chatId);
+      await ctx.sendReply(
+        chatId,
+        formatQuotaSummary(summary, {
+          contextUsage,
+          includeContextSection: true,
+        }),
+        msg.id,
+      );
       return true;
     }
 
@@ -842,16 +860,21 @@ export async function handleSessionCommand(
 
     case "compact":
     case "compress": {
+      if (isHelpFlag(args)) {
+        await ctx.sendReply(
+          chatId,
+          "Usage: /compact [instructions] (/compress) — Compact active session context natively via ACP.",
+          msg.id,
+        );
+        return true;
+      }
       const stored = ctx.store.getSession(chatId);
       if (!stored?.sessionId) {
         await ctx.sendReply(chatId, "No active session to compact.", msg.id);
         return true;
       }
-      await ctx.handleUserPrompt(
-        msg,
-        "Concisely summarize our conversation, key decisions, and open tasks so far so context remains compact.",
-        [],
-      );
+      const nativePrompt = args ? `/compact ${args}` : "/compact";
+      await ctx.handleUserPrompt(msg, nativePrompt, msg.attachments ?? []);
       return true;
     }
 

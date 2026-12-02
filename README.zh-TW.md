@@ -288,16 +288,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux：從版本標籤下載，檢查後再執行
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.4/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.3
+bash install.sh --version v0.4.4
 ```
 
 ```powershell
 # Windows（PowerShell）：從版本標籤下載，檢查後再執行
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.4/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 ```
 
 全域命令為 `antigravity-gateway`（`antigravity-gateway init`、`antigravity-gateway doctor`、`antigravity-gateway service install` 等）。請在存放 `.env` 的目錄中執行。
@@ -593,7 +593,7 @@ curl http://127.0.0.1:18790/healthz
 ### 從 GitHub Actions 發通知
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.4
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}

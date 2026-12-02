@@ -288,16 +288,16 @@ pnpm build && pnpm cli doctor && pnpm cli start
 
 ```bash
 # macOS / Linux: 릴리스 태그에서 내려받아 확인한 뒤 실행
-curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.sh
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.4/scripts/install.sh
 less install.sh
-bash install.sh --version v0.4.3
+bash install.sh --version v0.4.4
 ```
 
 ```powershell
 # Windows (PowerShell): 릴리스 태그에서 내려받아 확인한 뒤 실행
-Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.3/scripts/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/v0.4.4/scripts/install.ps1 -OutFile install.ps1
 notepad .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 ```
 
 전역 명령어는 `antigravity-gateway`입니다(`antigravity-gateway init`, `antigravity-gateway doctor`, `antigravity-gateway service install` 등). `.env`가 있는 디렉터리에서 실행하세요.
@@ -593,7 +593,7 @@ curl http://127.0.0.1:18790/healthz
 ### GitHub Actions에서 알림 보내기
 
 ```yaml
-- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.3
+- uses: Relogys/Antigravity-gateway/.github/actions/notify@v0.4.4
   with:
     url: ${{ secrets.GATEWAY_WEBHOOK_URL }}
     secret: ${{ secrets.GATEWAY_WEBHOOK_SECRET }}

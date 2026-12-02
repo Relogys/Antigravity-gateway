@@ -11,7 +11,9 @@ import type {
   InboundAttachment,
   ModelCatalogEntry,
   PendingPermission,
+  SessionContextUsage,
   SessionInfo,
+  TurnActivityPhase,
   TurnActivitySnapshot,
 } from "../types.js";
 import { AgyAcpClient, type AcpPermissionHandler, type NewSessionInfo } from "./client.js";
@@ -53,8 +55,10 @@ export interface AgyAcpClientLike {
   getAvailableBaseModels(): string[];
   getAvailableEfforts(): string[];
   getAvailableModes(): string[];
+  getAvailableCommands?(): string[];
   getModelCatalog?(): ModelCatalogEntry[];
   ensureCatalogLoaded?(cwd: string): Promise<ModelCatalogEntry[]>;
+  getSessionUsage?(sessionId: string): SessionContextUsage | undefined;
 }
 
 export interface AgyAgentBackendOptions {
@@ -380,6 +384,14 @@ export class AgyAgentBackend implements AgentBackend {
     return state ? { ...state.info } : undefined;
   }
 
+  getSessionContextUsage(chatId: string): SessionContextUsage | undefined {
+    const sessionId = this.chats.get(chatId)?.info.sessionId;
+    if (!sessionId) {
+      return undefined;
+    }
+    return this.client.getSessionUsage?.(sessionId);
+  }
+
   isBusy(chatId: string): boolean {
     return this.chats.get(chatId)?.activeTurn ?? false;
   }
@@ -461,6 +473,11 @@ export class AgyAgentBackend implements AgentBackend {
     return this.client.getAvailableModes();
   }
 
+  /** Slash command names advertised by the ACP agent (lowercased, no leading `/`). */
+  getAvailableCommands(): string[] {
+    return this.client.getAvailableCommands?.() ?? [];
+  }
+
   async getModelCatalog(): Promise<ModelCatalogEntry[]> {
     if (this.client.ensureCatalogLoaded) {
       try {
@@ -475,6 +492,14 @@ export class AgyAgentBackend implements AgentBackend {
   getTurnActivity(chatId: string): TurnActivitySnapshot | undefined {
     const snapshot = this.activeTurnActivities.get(chatId);
     return snapshot ? { ...snapshot } : undefined;
+  }
+
+  private touchActivity(chatId: string, phase: TurnActivityPhase): void {
+    const activity = this.activeTurnActivities.get(chatId);
+    if (activity) {
+      activity.phase = phase;
+      activity.lastActivityAt = Date.now();
+    }
   }
 
   getStats(): {
@@ -686,6 +711,16 @@ export class AgyAgentBackend implements AgentBackend {
         hasStreamedText = true;
         activity.lastActivityAt = Date.now();
         await input.callbacks?.onTextDelta?.(delta);
+      },
+      // Context compaction can be silent for a long time; keep the stall
+      // watchdog fed so it never false-triggers mid-compaction.
+      onCompactionUpdate: async (event) => {
+        this.touchActivity(input.chatId, "thinking");
+        await input.callbacks?.onCompactionUpdate?.(event);
+      },
+      onCompactionSummaryChunk: async (event) => {
+        this.touchActivity(input.chatId, "thinking");
+        await input.callbacks?.onCompactionSummaryChunk?.(event);
       },
     };
 

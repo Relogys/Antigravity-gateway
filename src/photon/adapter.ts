@@ -1,5 +1,11 @@
+import { lookup as dnsLookup } from "node:dns/promises";
 import { mkdir, writeFile } from "node:fs/promises";
+import net from "node:net";
 import path from "node:path";
+import {
+  MAX_INBOUND_MEDIA_BYTES,
+  readBinaryResponseWithinLimit,
+} from "../channels/media.js";
 import {
   type Content,
   type ContentInput,
@@ -77,6 +83,7 @@ const MAX_ACTIVE_REACTIONS = 500;
 const MAX_INLINE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const RICH_LINK_SUPPRESS_WINDOW_MS = 30 * 1000;
 const TYPING_COOLDOWN_MS = 5 * 1000;
+const REACTION_SNIPPET_MAX_CHARS = 80;
 const RECONNECT_INITIAL_MS = 500;
 const RECONNECT_MAX_MS = 30 * 1000;
 const STARTUP_READY_TIMEOUT_MS = 15 * 1000;
@@ -114,6 +121,206 @@ function stripBasicMarkdownFallback(value: string): string {
 function resolveBackgroundPreset(input: string): (typeof PHOTON_BACKGROUND_PRESETS)[number] | undefined {
   const needle = input.trim().toLowerCase();
   return PHOTON_BACKGROUND_PRESETS.find((preset) => preset.toLowerCase() === needle);
+}
+
+const MAX_BACKGROUND_REDIRECTS = 3;
+const BACKGROUND_FETCH_TIMEOUT_MS = 15_000;
+
+/**
+ * Checks whether a literal IPv4 or IPv6 address belongs to a loopback, private,
+ * link-local, CGNAT, multicast, reserved, or IPv4-mapped private range.
+ */
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const version = net.isIP(ip);
+  if (version === 4) {
+    const octets = ip.split(".").map((part) => Number(part));
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b, c] = octets as [number, number, number, number];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+    if (a === 192 && b === 168) return true; // RFC 1918
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+    if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
+    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+    return false;
+  }
+
+  if (version === 6) {
+    if (ip === "::" || ip === "::1" || /^0(?::0){7}$/.test(ip) || /^0(?::0){6}:0*1$/.test(ip)) {
+      return true;
+    }
+    // IPv4-mapped IPv6: dotted (::ffff:127.0.0.1) or hex (::ffff:7f00:1)
+    if (ip.startsWith("::ffff:")) {
+      const tail = ip.slice("::ffff:".length);
+      if (net.isIP(tail) === 4) {
+        return isPrivateOrReservedIp(tail);
+      }
+      const hexParts = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+      if (hexParts) {
+        const hi = Number.parseInt(hexParts[1]!, 16);
+        const lo = Number.parseInt(hexParts[2]!, 16);
+        const mappedV4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+        return isPrivateOrReservedIp(mappedV4);
+      }
+      return true;
+    }
+    if (ip.startsWith("64:ff9b:")) return true; // NAT64 well-known prefix
+    if (/^f[cd][0-9a-f]{0,2}:/.test(ip)) return true; // Unique local fc00::/7
+    if (/^fe[89ab][0-9a-f]{0,2}:/.test(ip)) return true; // Link-local fe80::/10
+    if (/^ff[0-9a-f]{0,2}:/.test(ip)) return true; // Multicast ff00::/8
+    if (ip.startsWith("2001:db8:")) return true; // Documentation
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Rejects loopback/private/link-local hosts so `/bg <https-url>` cannot be used
+ * to probe internal network resources (SSRF).
+ */
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!host) {
+    return true;
+  }
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  if (net.isIP(host) !== 0) {
+    return isPrivateOrReservedIp(host);
+  }
+  return false;
+}
+
+export interface BackgroundImageFetchDeps {
+  lookup?: (
+    hostname: string,
+    options: { all: true; verbatim: true },
+  ) => Promise<Array<{ address: string; family: number }>>;
+  fetchImpl?: typeof fetch;
+  maxBytes?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * Resolves DNS and fetches a user-supplied HTTPS background image safely:
+ * - enforces `https:` with no embedded credentials on every hop
+ * - validates both hostname and ALL DNS-resolved IPv4/IPv6 addresses against private/reserved ranges
+ * - follows at most 3 redirects manually, re-validating every redirect target before fetching
+ * - verifies `image/*` Content-Type and streams within a strict byte limit
+ *
+ * Returns raw image bytes so untrusted URLs are never passed directly to the transport.
+ */
+export async function fetchSafeBackgroundImage(
+  rawUrl: string,
+  deps: BackgroundImageFetchDeps = {},
+): Promise<{ buffer: Buffer; mimeType: string }> {
+  const lookup = deps.lookup ?? dnsLookup;
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const maxBytes = deps.maxBytes ?? MAX_INBOUND_MEDIA_BYTES;
+  const timeoutMs = deps.timeoutMs ?? BACKGROUND_FETCH_TIMEOUT_MS;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref?.();
+
+  try {
+    let current = rawUrl.trim();
+    for (let hop = 0; hop <= MAX_BACKGROUND_REDIRECTS; hop += 1) {
+      let parsed: URL;
+      try {
+        parsed = new URL(current);
+      } catch {
+        throw new Error(`Invalid background image URL "${current}".`);
+      }
+      if (parsed.protocol !== "https:") {
+        throw new Error(
+          `Refusing non-HTTPS background image URL (${parsed.protocol}).`,
+        );
+      }
+      if (parsed.username || parsed.password) {
+        throw new Error("Refusing background image URL with embedded credentials.");
+      }
+      if (isPrivateOrLoopbackHost(parsed.hostname)) {
+        throw new Error(
+          `Refusing background image URL from loopback/private host "${parsed.hostname}".`,
+        );
+      }
+
+      const bareHost = parsed.hostname.replace(/^\[|\]$/g, "");
+      if (net.isIP(bareHost) === 0) {
+        let resolved: Array<{ address: string; family: number }>;
+        try {
+          const result = await lookup(bareHost, { all: true, verbatim: true });
+          resolved = Array.isArray(result) ? result : [result];
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`Could not resolve background image host "${bareHost}": ${msg}`);
+        }
+        if (!resolved || resolved.length === 0) {
+          throw new Error(`Background image host "${bareHost}" resolved to no addresses.`);
+        }
+        for (const entry of resolved) {
+          if (isPrivateOrReservedIp(entry.address)) {
+            throw new Error(
+              `Refusing background image URL "${bareHost}" resolving to loopback/private IP "${entry.address}".`,
+            );
+          }
+        }
+      }
+
+      const res = await fetchImpl(parsed.toString(), {
+        redirect: "manual",
+        signal: controller.signal,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) {
+          throw new Error(`Background image URL returned redirect (${res.status}) without Location.`);
+        }
+        if (hop >= MAX_BACKGROUND_REDIRECTS) {
+          throw new Error("Background image URL exceeded maximum redirects.");
+        }
+        current = new URL(location, parsed).toString();
+        continue;
+      }
+
+      if (!res.ok) {
+        throw new Error(`Failed to fetch background image (HTTP ${res.status}).`);
+      }
+
+      const mimeType =
+        res.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
+      if (!mimeType.startsWith("image/")) {
+        throw new Error(
+          `Background image URL returned non-image Content-Type "${mimeType || "unknown"}".`,
+        );
+      }
+
+      const buffer = await readBinaryResponseWithinLimit(res, maxBytes, controller);
+      if (buffer.byteLength === 0) {
+        throw new Error("Background image URL returned an empty body.");
+      }
+      return { buffer, mimeType };
+    }
+
+    throw new Error("Background image URL exceeded maximum redirects.");
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function parsePositiveIntEnv(raw: string | undefined): number | undefined {
@@ -209,6 +416,15 @@ interface ActiveReaction {
   handle?: ReactionHandle;
 }
 
+interface ExtractedInboundContent {
+  textParts: string[];
+  attachments: InboundAttachment[];
+  replyToMessageId?: string;
+  replyToText?: string;
+  replyToIsOwnMessage?: boolean;
+  ignored: boolean;
+}
+
 export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabilities {
   readonly name = "photon";
 
@@ -220,6 +436,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   private initialProbeSpaceId?: string;
   private resolveReady?: () => void;
   private readonly mediaDir: string;
+  private readonly backgroundFetchDeps?: BackgroundImageFetchDeps;
 
   private app?: Awaited<ReturnType<typeof Spectrum>>;
   private onMessageHandler?: (msg: InboundMessage) => Promise<void> | void;
@@ -252,6 +469,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       connectTimeoutMs?: number;
       heartbeatTimeoutMs?: number;
       initialProbeSpaceId?: string;
+      backgroundFetchDeps?: BackgroundImageFetchDeps;
     } = {},
   ) {
     if (!config.photon) {
@@ -272,6 +490,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     this.initialProbeSpaceId = seededSpace?.trim() || undefined;
     this.lastHeartbeatAt = Date.now();
     this.mediaDir = path.join(config.dataDir, "media");
+    this.backgroundFetchDeps = options.backgroundFetchDeps;
   }
 
   isConnected(): boolean {
@@ -333,9 +552,9 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
           `Zombie gRPC stream suspected after ${Math.round(silentMs / 1000)}s silence; reconnecting`,
         );
       },
-      onHeartbeatTimeout: async ({ silentHeartbeatMs }) => {
+      onHeartbeatTimeout: async ({ silentHeartbeatMs, lastStream, lastLineId }) => {
         await this.resetConnection(
-          `Transport heartbeat missing for ${Math.round(silentHeartbeatMs / 1000)}s; reconnecting`,
+          `Transport heartbeat missing for ${Math.round(silentHeartbeatMs / 1000)}s (stream=${lastStream ?? "unknown"} line=${lastLineId ?? "unknown"}); reconnecting`,
         );
       },
     });
@@ -592,14 +811,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     rawContent: Content,
     now: number,
     rawMessage?: Message,
-  ): Promise<{
-    textParts: string[];
-    attachments: InboundAttachment[];
-    replyToMessageId?: string;
-    replyToText?: string;
-    replyToIsOwnMessage?: boolean;
-    ignored: boolean;
-  }> {
+  ): Promise<ExtractedInboundContent> {
     if (rawContent.type === "reply") {
       const nested = await this.extractInboundContent(
         chatId,
@@ -641,6 +853,46 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       };
     }
 
+    if (rawContent.type === "reaction" && this.photon.surfaceReactions === true) {
+      // Loop guard: never echo reactions the gateway itself emitted back to the agent.
+      if (rawMessage?.direction === "outbound") {
+        return { textParts: [], attachments: [], ignored: true };
+      }
+      const target = rawContent.target;
+      const snippet = target
+        ? this.extractPlainText(target.content).trim().slice(0, REACTION_SNIPPET_MAX_CHARS)
+        : "";
+      return {
+        textParts: [
+          snippet
+            ? `[Tapback ${rawContent.emoji} on "${snippet}"]`
+            : `[Tapback ${rawContent.emoji}]`,
+        ],
+        attachments: [],
+        replyToMessageId: target?.id,
+        replyToText: snippet || undefined,
+        replyToIsOwnMessage: target?.direction === "outbound" ? true : undefined,
+        ignored: false,
+      };
+    }
+
+    const result = await this.extractLeafContent(chatId, rawContent, now, rawMessage);
+    if (this.photon.surfaceReactions === true && !result.ignored) {
+      const notes = this.describeMessageExtras(rawMessage);
+      if (notes.length > 0) {
+        result.textParts.push(...notes);
+      }
+    }
+    return result;
+  }
+
+  /** Projects a single (non-reply, non-group) content leaf into text/attachments. */
+  private async extractLeafContent(
+    chatId: string,
+    rawContent: Content,
+    now: number,
+    rawMessage?: Message,
+  ): Promise<ExtractedInboundContent> {
     if (IGNORED_CONTENT_TYPES.has(rawContent.type)) {
       return { textParts: [], attachments: [], ignored: true };
     }
@@ -901,6 +1153,53 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       default:
         return "";
     }
+  }
+
+  /**
+   * Concise text notes for optional Spectrum iMessage message extras
+   * (`formatting` effects, `placedStickers`). The universal `Message` type does
+   * not declare these fields, so they are read through runtime type guards.
+   */
+  private describeMessageExtras(rawMessage: Message | undefined): string[] {
+    const source = rawMessage as
+      | (Message & { formatting?: unknown; placedStickers?: unknown })
+      | undefined;
+    if (!source) {
+      return [];
+    }
+
+    const notes: string[] = [];
+
+    if (Array.isArray(source.formatting)) {
+      const effectNames = new Set<string>();
+      for (const entry of source.formatting) {
+        const effectName =
+          entry && typeof entry === "object"
+            ? (entry as { effectName?: unknown }).effectName
+            : undefined;
+        if (typeof effectName === "string" && effectName.trim()) {
+          effectNames.add(effectName.trim());
+        }
+      }
+      if (effectNames.size > 0) {
+        notes.push(`[Effect: ${[...effectNames].join(", ")}]`);
+      }
+    }
+
+    if (Array.isArray(source.placedStickers)) {
+      const incomingStickers = source.placedStickers.filter((entry) => {
+        const isFromMe =
+          entry && typeof entry === "object"
+            ? (entry as { isFromMe?: unknown }).isFromMe
+            : undefined;
+        return isFromMe !== true;
+      }).length;
+      if (incomingStickers > 0) {
+        notes.push(`[Sticker placed (${incomingStickers})]`);
+      }
+    }
+
+    return notes;
   }
 
   private matchesGroupMention(textBody: string): boolean {
@@ -1293,26 +1592,41 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     return { messageId: sent?.id };
   }
 
-  async setBackground(chatId: string, presetOrClear: string): Promise<void> {
+  async setBackground(
+    chatId: string,
+    presetOrClear: string,
+    attachment?: { buffer: Buffer; mimeType?: string },
+  ): Promise<void> {
     const input = typeof presetOrClear === "string" ? presetOrClear.trim() : "";
-    if (!input) {
+    const photoBuffer =
+      attachment?.buffer && attachment.buffer.byteLength > 0
+        ? attachment.buffer
+        : undefined;
+
+    let content: ContentInput;
+    if (photoBuffer) {
+      content = background(photoBuffer, {
+        mimeType: attachment?.mimeType || "image/jpeg",
+      });
+    } else if (!input) {
       throw new Error("Background requires a preset name or \"clear\".");
+    } else if (input.toLowerCase() === "clear") {
+      content = background("clear");
+    } else if (/^https:\/\//i.test(input)) {
+      const fetched = await fetchSafeBackgroundImage(input, this.backgroundFetchDeps);
+      content = background(fetched.buffer, { mimeType: fetched.mimeType });
+    } else {
+      const preset = resolveBackgroundPreset(input);
+      if (!preset) {
+        throw new Error(
+          `Unknown background preset "${presetOrClear}". Valid presets: ${PHOTON_BACKGROUND_PRESETS.join(", ")} (or "clear").`,
+        );
+      }
+      content = background({ preset });
     }
 
     const space = await this.resolveSpace(chatId);
-    if (input.toLowerCase() === "clear") {
-      await space.send(background("clear"));
-      this.lastOutboundAt = Date.now();
-      return;
-    }
-
-    const preset = resolveBackgroundPreset(input);
-    if (!preset) {
-      throw new Error(
-        `Unknown background preset "${presetOrClear}". Valid presets: ${PHOTON_BACKGROUND_PRESETS.join(", ")} (or "clear").`,
-      );
-    }
-    await space.send(background({ preset }));
+    await space.send(content);
     this.lastOutboundAt = Date.now();
   }
 

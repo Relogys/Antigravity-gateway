@@ -98,7 +98,7 @@ export interface RouterCommandContext {
 
 const PHOTON_HELP_LINES: Readonly<Record<string, string>> = {
   poll: "• /poll <q> | <opt1> | <opt2> — Create native iMessage poll",
-  bg: "• /bg [preset|clear|list] — Set or clear chat background (24 presets)",
+  bg: "• /bg [preset|clear|https-url|list] — Set or clear chat background (or attach a photo)",
   unsend: "• /unsend — Retract bot's last iMessage (~2m window)",
   card: "• /card — Share native bot contact card",
 };
@@ -116,7 +116,7 @@ export function formatHelpText(options?: {
     "• /new [title] (/reset) — Start a fresh session (optionally titled)",
     "• /status — Show session, model, busy & queue state",
     "• /ping — Health check (uptime & connection state)",
-    "• /usage — Check Antigravity quota (0 tokens)",
+    "• /usage — Show context window usage & remaining Antigravity quota (0 tokens)",
     "• /queue (/q) [prompt|list|clear] — Manage prompt queue",
     "• /steer (/s, /inject) <prompt> — Inject mid-turn interjection (falls back to redirect)",
     "• /busy [steer|queue|interrupt] — Set busy-turn policy (default: steer)",
@@ -138,11 +138,12 @@ export function formatHelpText(options?: {
     "• /groups — Summarize every IM channel session group",
     "• /resume [id|index] — Resume a saved session",
     "• /title [name] — View or rename session",
-    "• /compact (/compress) — Summarize & compact context",
+    "• /compact [instructions] (/compress) — Compact context natively via ACP",
     "• /cwd [path|@alias|save|rm|list] — Switch or bookmark working directories",
     "• /discard — Discard session & queue",
     "• /loop [list|add <dur>|daily <HH:MM>|cron <expr>|rm|pause|resume]",
     "• /remind <dur> <text> — One-way reminder push",
+    "• Native ACP commands (e.g. /swarm, /plan, /grill-me, /boost) forward directly to ACP",
   ];
 
   const showPhoton =

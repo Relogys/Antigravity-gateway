@@ -1,6 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import type { QuotaBucket, QuotaGroup, QuotaSummary } from "../types.js";
+import type {
+  QuotaBucket,
+  QuotaGroup,
+  QuotaSummary,
+  SessionContextUsage,
+} from "../types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -209,7 +214,63 @@ function formatResetHint(resetTime: string): string {
   return `resets in ${mins}m`;
 }
 
-export function formatQuotaSummary(summary: QuotaSummary): string {
+export function formatTokenCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) {
+    return "0";
+  }
+  if (n < 1000) {
+    const rounded = Math.round(n);
+    if (rounded < 1000) {
+      return String(rounded);
+    }
+  }
+  if (n < 1_000_000) {
+    return `${(n / 1_000).toFixed(1)}k`;
+  }
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+export function formatContextUsage(usage?: SessionContextUsage): string {
+  if (!usage || !Number.isFinite(usage.size) || usage.size <= 0) {
+    return "Context Window: unavailable (no turn data in current session yet)";
+  }
+
+  const ratio = Math.min(1, Math.max(0, usage.used / usage.size));
+  const filled = Math.min(10, Math.max(0, Math.round(ratio * 10)));
+  const bar = `${"█".repeat(filled)}${"░".repeat(10 - filled)}`;
+
+  const lines: string[] = [
+    "Context Window:",
+    `${bar} ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${usage.usedPercent.toFixed(1)}% used · ${usage.remainingPercent.toFixed(1)}% left)`,
+  ];
+
+  const t = usage.lastTurnUsage;
+  if (t) {
+    const parts: string[] = [];
+    if (typeof t.inputTokens === "number") {
+      parts.push(`in ${formatTokenCount(t.inputTokens)}`);
+    }
+    if (typeof t.cachedReadTokens === "number" && t.cachedReadTokens > 0) {
+      parts.push(`cached ${formatTokenCount(t.cachedReadTokens)}`);
+    }
+    if (typeof t.outputTokens === "number") {
+      parts.push(`out ${formatTokenCount(t.outputTokens)}`);
+    }
+    if (typeof t.thoughtTokens === "number" && t.thoughtTokens > 0) {
+      parts.push(`thought ${formatTokenCount(t.thoughtTokens)}`);
+    }
+    if (parts.length === 0 && typeof t.totalTokens === "number") {
+      parts.push(`total ${formatTokenCount(t.totalTokens)}`);
+    }
+    if (parts.length > 0) {
+      lines.push(`Last turn: ${parts.join(" · ")}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function formatQuotaRemaining(summary: QuotaSummary): string {
   if (!summary.available) {
     return `Quota unavailable: ${summary.error ?? "unknown error"}`;
   }
@@ -226,4 +287,20 @@ export function formatQuotaSummary(summary: QuotaSummary): string {
     }
   }
   return lines.join("\n");
+}
+
+export function formatQuotaSummary(
+  summary: QuotaSummary,
+  options?: {
+    contextUsage?: SessionContextUsage;
+    includeContextSection?: boolean;
+  },
+): string {
+  const quotaBlock = formatQuotaRemaining(summary);
+  const shouldIncludeContext =
+    Boolean(options?.includeContextSection) || options?.contextUsage !== undefined;
+  if (!shouldIncludeContext) {
+    return quotaBlock;
+  }
+  return `${formatContextUsage(options?.contextUsage)}\n\n${quotaBlock}`;
 }

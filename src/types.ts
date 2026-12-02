@@ -6,6 +6,8 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export type ToolProgressMode = "auto" | "edit" | "silence" | "off";
 
+export type ReplySplitMode = "off" | "marker" | "paragraph";
+
 export type AttachmentKind = "image" | "audio" | "video" | "file" | "other";
 
 export interface InboundAttachment {
@@ -102,7 +104,11 @@ export type PhotonNativeCommandName = "poll" | "bg" | "unsend" | "card";
 /** Optional iMessage / Photon-native interactive capabilities exposed by PhotonChannelAdapter. */
 export interface PhotonNativeCapabilities {
   sendPoll(chatId: string, title: string, options: string[]): Promise<{ messageId?: string }>;
-  setBackground(chatId: string, presetOrClear: string): Promise<void>;
+  setBackground(
+    chatId: string,
+    presetOrClear: string,
+    attachment?: { buffer: Buffer; mimeType?: string },
+  ): Promise<void>;
   shareContactCard(chatId: string): Promise<void>;
   unsendLastMessage(chatId: string): Promise<{ ok: boolean; messageId?: string; reason?: string }>;
 }
@@ -130,6 +136,8 @@ export interface SessionInfo {
   title?: string;
   channelGroup?: string;
   onboarded?: boolean;
+  /** True once the first-turn prompt/capability preamble has been injected for the active sessionId (reset on /new and /compact). */
+  promptInjected?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -197,10 +205,24 @@ export interface ToolCallEvent {
   output?: string;
 }
 
+export interface CompactionUpdateEvent {
+  compactionId: string;
+  status: string;
+  summaryText?: string;
+  error?: string;
+}
+
+export interface CompactionSummaryChunkEvent {
+  compactionId: string;
+  text: string;
+}
+
 export interface AgentTurnCallbacks {
   onTextDelta?: (delta: string) => Promise<void> | void;
   onThoughtDelta?: (delta: string) => Promise<void> | void;
   onToolCall?: (event: ToolCallEvent) => Promise<void> | void;
+  onCompactionUpdate?: (event: CompactionUpdateEvent) => Promise<void> | void;
+  onCompactionSummaryChunk?: (event: CompactionSummaryChunkEvent) => Promise<void> | void;
   onPermissionRequest?: (
     perm: Omit<PendingPermission, "id" | "chatId" | "resolve" | "createdAt">,
   ) => Promise<string | null>;
@@ -218,6 +240,25 @@ export interface AgentTurnInput {
   /** Canonical sender key of the user initiating this turn (used to bind group approvals). */
   requesterSenderId?: string;
   callbacks?: AgentTurnCallbacks;
+}
+
+export interface TurnTokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cachedReadTokens?: number;
+  cachedWriteTokens?: number;
+  thoughtTokens?: number;
+  totalTokens?: number;
+}
+
+export interface SessionContextUsage {
+  used: number;
+  size: number;
+  remaining: number;
+  usedPercent: number;
+  remainingPercent: number;
+  updatedAt: number;
+  lastTurnUsage?: TurnTokenUsage;
 }
 
 export interface AgentTurnResult {
@@ -249,6 +290,7 @@ export interface AgentBackend {
   attachSession?(chatId: string, sessionId: string, cwd: string): Promise<void>;
   setConfigOption?(chatId: string, configId: string, value: string): Promise<void>;
   setMode?(chatId: string, modeId: string): Promise<void>;
+  getSessionContextUsage?(chatId: string): SessionContextUsage | undefined;
 }
 
 export interface LoopJob {

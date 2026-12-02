@@ -194,7 +194,15 @@ async function setupRouterWithHub(options: {
   await fs.mkdir(dataDir, { recursive: true });
 
   const config: GatewayConfig = {
-    ...loadConfig({ DATA_DIR: dataDir, DEFAULT_CWD: dir }, { loadDotenv: false }),
+    ...loadConfig(
+      {
+        DATA_DIR: dataDir,
+        DEFAULT_CWD: dir,
+        PROMPT_DYNAMIC_HEADER: "false",
+        PROMPT_CAPABILITY_HINTS: "false",
+      },
+      { loadDotenv: false },
+    ),
     allowedSenders: new Set(["+15550001111", "telegram:user-1"]),
     photon: {
       projectId: "proj",

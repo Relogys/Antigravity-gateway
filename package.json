@@ -1,6 +1,6 @@
 {
   "name": "antigravity-gateway",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Universal 20-channel messaging gateway (Photon iMessage, Telegram, Discord, Slack, and more) for Google Antigravity CLI (agy acp).",
   "type": "module",
   "license": "MIT",
@@ -33,6 +33,7 @@
     "scripts/install.sh",
     "scripts/install.ps1",
     "scripts/start-gateway.ps1",
+    "scripts/launch-hidden.vbs",
     "scripts/install-task.ps1",
     "scripts/uninstall-task.ps1",
     "scripts/start-gateway.sh",

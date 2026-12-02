@@ -280,6 +280,8 @@ describe("router multi-channel auth", () => {
         DISCORD_BOT_TOKEN: "tok",
         DISCORD_ALLOW_GUILDS: "true",
         DISCORD_ALLOWED_USERS: "2002",
+        PROMPT_DYNAMIC_HEADER: "false",
+        PROMPT_CAPABILITY_HINTS: "false",
       },
       { loadDotenv: false },
     );

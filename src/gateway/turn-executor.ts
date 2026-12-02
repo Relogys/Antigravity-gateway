@@ -1,6 +1,9 @@
 import { stripIdeFileLinks } from "../channels/format.js";
 import { senderKeyFor, type GatewayConfig } from "../config.js";
-import { extractOutboundMedia } from "../photon/format.js";
+import {
+  buildDefaultMediaAllowDirs,
+  extractOutboundMedia,
+} from "../photon/format.js";
 import type {
   ApprovalMode,
   BusyMode,
@@ -11,14 +14,24 @@ import type {
   ToolProgressMode,
 } from "../types.js";
 import { formatUptime, type VerbosityLevel } from "./commands/system.js";
+import { parseOutboundDirectives } from "./directives.js";
+import { composeOutboundPrompt, isNativeSlashPrompt } from "./prompt-context.js";
 import { LiveProgressTracker, sanitizeToolTitle } from "./progress.js";
 import type { ExtendedAgentBackend, ExtendedChannelAdapter } from "./router.js";
 import type { GatewayStore } from "./store.js";
+
+/**
+ * Native ACP slash commands that can legitimately run far longer than the
+ * generic session stall threshold; they are exempt from the stall warning.
+ */
+const STALL_EXEMPT_SLASH_COMMANDS = new Set(["swarm", "goal", "teamwork", "boost"]);
 
 export interface TurnExecutionOptions {
   overrideCwd?: string;
   isLoop?: boolean;
   loopJobId?: string;
+  /** Skip the silence/stall warning for this turn regardless of the command. */
+  exemptStallTimeout?: boolean;
 }
 
 export interface TurnExecutorHost {
@@ -53,6 +66,7 @@ export interface TurnExecutorHost {
     replyToMessageId?: string,
     mediaPaths?: string[],
     actions?: OutboundActionButton[],
+    options?: { effect?: string; split?: boolean },
   ): Promise<void>;
 }
 
@@ -120,7 +134,7 @@ export class TurnExecutor {
 
     try {
       let currentMsg = msg;
-      let currentText = isLoop ? text : this.host.withReplyQuote(msg, text);
+      let currentText = isLoop || isNativeSlashPrompt(text) ? text : this.host.withReplyQuote(msg, text);
       let currentAttachments = attachments;
       let currentOptions = options;
 
@@ -172,6 +186,12 @@ export class TurnExecutor {
     const backendChatId = isLoop
       ? `${chatId}::loop:${options.loopJobId ?? "job"}`
       : chatId;
+
+    const nativeSlashCmd = /^\/([a-zA-Z0-9_-]+)/.exec(text.trimStart())?.[1]?.toLowerCase();
+    const isCompactTurn = nativeSlashCmd === "compact";
+    const exemptStall =
+      options.exemptStallTimeout === true ||
+      (nativeSlashCmd !== undefined && STALL_EXEMPT_SLASH_COMMANDS.has(nativeSlashCmd));
 
     if (
       this.host.reactionsEnabled(msg.channel) &&
@@ -256,6 +276,7 @@ export class TurnExecutor {
 
             if (
               this.host.config.sessionStallTimeoutMs > 0 &&
+              !exemptStall &&
               !stallNotified &&
               now - lastActivityAt >= this.host.config.sessionStallTimeoutMs
             ) {
@@ -328,11 +349,20 @@ export class TurnExecutor {
 
       const streamIntermediate =
         !isLoop && this.host.config.streamIntermediateReplies !== false;
+      const extraMediaRoots = buildDefaultMediaAllowDirs(
+        this.host.config.dataDir,
+        this.host.config.outboundMediaAllowDirs,
+        this.host.config.outboundMediaAllowBrain,
+      );
       let pendingSegment = "";
       let sawTextDelta = false;
       let flushedSegmentCount = 0;
       let firstBubbleSent = false;
       let flushChain: Promise<void> = Promise.resolve();
+      let sawCompactionCompleted = false;
+      let turnSilent = false;
+      let turnReaction: string | undefined;
+      let turnEffect: string | undefined;
 
       const flushPendingSegment = (): Promise<void> => {
         if (!streamIntermediate) {
@@ -355,9 +385,26 @@ export class TurnExecutor {
           if (this.host.getSessionGeneration(chatId) !== turnGeneration) {
             return;
           }
-          const { cleanText, mediaPaths } = extractOutboundMedia(rawSegment, cwd);
+          const dir = parseOutboundDirectives(rawSegment);
+          if (dir.silent) {
+            turnSilent = true;
+          }
+          if (dir.reaction) {
+            turnReaction = dir.reaction;
+          }
+          if (dir.effect) {
+            turnEffect = dir.effect;
+          }
+          const { cleanText, mediaPaths } = extractOutboundMedia(
+            dir.cleanText,
+            cwd,
+            extraMediaRoots,
+          );
           const strippedText = stripIdeFileLinks(cleanText);
-          if (!strippedText && mediaPaths.length === 0) {
+          if (
+            (dir.silent && mediaPaths.length === 0) ||
+            (!strippedText && mediaPaths.length === 0)
+          ) {
             return;
           }
           try {
@@ -366,6 +413,8 @@ export class TurnExecutor {
               strippedText,
               firstBubbleSent ? undefined : msg.id,
               mediaPaths,
+              undefined,
+              { effect: dir.effect, split: true },
             );
             firstBubbleSent = true;
             flushedSegmentCount += 1;
@@ -389,18 +438,42 @@ export class TurnExecutor {
         this.activeTurnFlushers.set(chatId, flushPendingSegment);
       }
 
+      const promptContextConfigured =
+        this.host.config.promptDynamicHeader === true ||
+        this.host.config.promptCapabilityHints === true ||
+        Boolean(this.host.config.promptFile) ||
+        Boolean(
+          this.host.config.channelPromptFiles &&
+            Object.keys(this.host.config.channelPromptFiles).length > 0,
+        ) ||
+        Boolean(this.host.config.userTimezone);
+      let outboundPromptText = text;
+      let preambleInjected = false;
+      if (!isLoop && promptContextConfigured) {
+        const composed = await composeOutboundPrompt({
+          text,
+          config: this.host.config,
+          channel: msg.channel || this.host.channel.name,
+          isGroup: msg.isGroup,
+          includeFirstTurnPreamble: !stored?.promptInjected,
+          isLoop,
+        });
+        outboundPromptText = composed.text;
+        preambleInjected = composed.preambleInjected;
+      }
+
       const result = await this.host.backend.sendTurn({
         chatId: backendChatId,
         sessionId: isLoop ? undefined : stored?.sessionId || undefined,
         cwd,
-        text,
+        text: outboundPromptText,
         attachments,
         model,
         effort,
         approvalMode,
         requesterSenderId,
         callbacks:
-          streamIntermediate || liveProgress
+          streamIntermediate || liveProgress || isCompactTurn
             ? {
                 ...(streamIntermediate
                   ? {
@@ -416,6 +489,11 @@ export class TurnExecutor {
                   }
                   if (liveProgress) {
                     await liveProgress.onToolCall(event);
+                  }
+                },
+                onCompactionUpdate: (event) => {
+                  if (event.status === "completed") {
+                    sawCompactionCompleted = true;
                   }
                 },
               }
@@ -444,6 +522,11 @@ export class TurnExecutor {
           approvalMode,
           busyMode: this.host.getChatBusyMode(chatId),
           ...(isFirstCompleted ? { onboarded: true } : {}),
+          ...(!wasUserCancelled && (isCompactTurn || sawCompactionCompleted)
+            ? { promptInjected: false }
+            : !wasUserCancelled && preambleInjected
+              ? { promptInjected: true }
+              : {}),
         });
       }
 
@@ -463,11 +546,23 @@ export class TurnExecutor {
         return;
       }
 
-      const { cleanText, mediaPaths } = extractOutboundMedia(finalRawText, cwd);
+      const dir = parseOutboundDirectives(finalRawText);
+      const effectiveReaction = dir.reaction ?? turnReaction;
+      const effectiveEffect = dir.effect ?? turnEffect;
+      const { cleanText, mediaPaths } = extractOutboundMedia(
+        dir.cleanText,
+        cwd,
+        extraMediaRoots,
+      );
       const strippedText = stripIdeFileLinks(cleanText);
-      const quotaNotice = await this.host.maybeGetLowQuotaNotice();
+      const effectiveSilent =
+        dir.silent || (turnSilent && !strippedText && mediaPaths.length === 0);
+      const suppressFooters =
+        effectiveSilent ||
+        (Boolean(effectiveReaction) && !strippedText && mediaPaths.length === 0);
+      const quotaNotice = suppressFooters ? "" : await this.host.maybeGetLowQuotaNotice();
       const onboardingFooter =
-        isFirstCompleted && mediaPaths.length === 0
+        !suppressFooters && isFirstCompleted && mediaPaths.length === 0
           ? `💡 已自动建立 [${this.host.resolveChannelGroup(chatId)}] 分组会话；发 /model 切换模型，发 /help 查看全部指令。`
           : "";
       const combinedText = [strippedText, quotaNotice, onboardingFooter]
@@ -479,23 +574,29 @@ export class TurnExecutor {
 
       await liveProgress?.finish(wasUserCancelled ? "cancelled" : "completed");
 
-      if (!emptyResult) {
+      if (!effectiveSilent && !emptyResult) {
         await this.host.sendReply(
           chatId,
           combinedText,
           isLoop || firstBubbleSent ? undefined : msg.id,
           mediaPaths,
+          undefined,
+          { effect: effectiveEffect, split: true },
         );
       }
 
-      if (reactionsOn) {
-        this.host.channel
-          .react!(
-            chatId,
-            msg.id,
-            wasUserCancelled || (emptyResult && flushedSegmentCount === 0) ? "🛑" : "👍",
-          )
-          .catch(() => {});
+      if (!isLoop && this.host.channel.react) {
+        if (effectiveReaction) {
+          this.host.channel.react(chatId, msg.id, effectiveReaction).catch(() => {});
+        } else if (!effectiveSilent && reactionsOn) {
+          this.host.channel
+            .react!(
+              chatId,
+              msg.id,
+              wasUserCancelled || (emptyResult && flushedSegmentCount === 0) ? "🛑" : "👍",
+            )
+            .catch(() => {});
+        }
       }
     } catch (err) {
       const wasResetDuringTurn =

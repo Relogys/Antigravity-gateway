@@ -745,7 +745,7 @@ describe("GatewayRouter integration", () => {
     expect(channel.sent.at(-1)?.text).toContain("/usage");
 
     await send("/version");
-    expect(channel.sent.at(-1)?.text).toContain("antigravity-gateway v0.4.3");
+    expect(channel.sent.at(-1)?.text).toContain("antigravity-gateway v0.4.4");
 
     await send("/whoami");
     expect(channel.sent.at(-1)?.text).toContain("Auth: env allowlist");
@@ -793,7 +793,7 @@ describe("GatewayRouter integration", () => {
     expect(channel.sent.at(-1)?.text).toContain("Resumed session sess-old-001");
 
     await send("/compact");
-    expect(backend.turnCalls.at(-1)?.text).toContain("Concisely summarize");
+    expect(backend.turnCalls.at(-1)?.text).toBe("/compact");
 
     const subDir = path.join(rootDir, "subproj");
     await fs.mkdir(subDir, { recursive: true });

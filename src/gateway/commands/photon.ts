@@ -1,13 +1,15 @@
+import { readFile } from "node:fs/promises";
 import { isPhotonChannel } from "../../config.js";
 import { PHOTON_BACKGROUND_PRESETS } from "../../photon/adapter.js";
-import type { PhotonNativeCapabilities } from "../../types.js";
+import type { InboundAttachment, PhotonNativeCapabilities } from "../../types.js";
 
 /** Slash commands that only make sense on the Photon iMessage channel. */
 export const PHOTON_NATIVE_COMMANDS = new Set(["poll", "bg", "unsend", "card"]);
 
 const POLL_USAGE =
   "Usage: /poll <question> | <option 1> | <option 2> [| <option 3>...]";
-const BG_USAGE = "Usage: /bg <preset|clear|list>";
+const BG_USAGE =
+  "Usage: /bg <preset|clear|https-image-url|list> (or attach a photo)";
 const CARD_USAGE =
   "Usage: /card — Share the bot's native iMessage contact card (Name & Photo) to this chat.";
 const UNSEND_USAGE =
@@ -28,7 +30,7 @@ function errorMessage(err: unknown): string {
 }
 
 const UNSUPPORTED_BACKEND_PATTERN =
-  /\b(?:UNIMPLEMENTED|UnsupportedError|FAILED_PRECONDITION|PERMISSION_DENIED)\b|not supported|unsupported|shared mode|requires dedicated|not enabled|not available on this plan/i;
+  /\b(?:UNIMPLEMENTED|UnsupportedError|FAILED_PRECONDITION|PERMISSION_DENIED)\b|not supported|not implemented|unsupported|shared mode|requires dedicated|not enabled|not available on this plan/i;
 
 /**
  * Returns `true` when an error or failure reason from Photon / Spectrum
@@ -93,6 +95,8 @@ export interface PhotonNativeCommandContext {
   rawChatId: string;
   channelName: string;
   replyToMessageId?: string;
+  /** Attachments carried by the triggering inbound message (enables `/bg` photo backgrounds). */
+  attachments?: InboundAttachment[];
   adapter?: unknown;
   enabledCommands?: ReadonlySet<string>;
   unsupportedCommands?: Set<string>;
@@ -188,12 +192,69 @@ async function runPoll(
   }
 }
 
+async function applyPhotoBackground(
+  ctx: PhotonNativeCommandContext,
+  adapter: PhotonNativeCapabilities,
+  attachment: InboundAttachment,
+): Promise<void> {
+  try {
+    const buffer =
+      attachment.data ??
+      (attachment.localPath ? await readFile(attachment.localPath) : undefined);
+    if (!buffer || buffer.byteLength === 0) {
+      await ctx.sendReply(
+        ctx.chatId,
+        "⚠️ Could not read the attached photo; try sending it again.",
+        ctx.replyToMessageId,
+      );
+      return;
+    }
+    await adapter.setBackground(ctx.rawChatId, "attachment", {
+      buffer,
+      mimeType: attachment.mimeType,
+    });
+    await ctx.sendReply(
+      ctx.chatId,
+      "🎨 Chat background updated from your photo.",
+      ctx.replyToMessageId,
+    );
+  } catch (err) {
+    if (isUnsupportedPhotonBackendError(err)) {
+      await replyUnsupportedBackend(ctx, "bg");
+      return;
+    }
+    await ctx.sendReply(
+      ctx.chatId,
+      `⚠️ Could not set photo background: ${errorMessage(err)}`,
+      ctx.replyToMessageId,
+    );
+  }
+}
+
 async function runBackground(
   ctx: PhotonNativeCommandContext,
   adapter: PhotonNativeCapabilities,
 ): Promise<void> {
   const arg = ctx.args.trim();
-  if (!arg || isBgListFlag(arg)) {
+  const photoRequested = !arg || /^(?:photo|image)$/i.test(arg);
+  if (photoRequested) {
+    const photoAttachment = ctx.attachments?.find(
+      (attachment) =>
+        attachment.type === "image" && (attachment.data || attachment.localPath),
+    );
+    if (photoAttachment) {
+      await applyPhotoBackground(ctx, adapter, photoAttachment);
+      return;
+    }
+    if (!arg) {
+      await ctx.sendReply(ctx.chatId, formatBackgroundList(), ctx.replyToMessageId);
+      return;
+    }
+    await ctx.sendReply(ctx.chatId, BG_USAGE, ctx.replyToMessageId);
+    return;
+  }
+
+  if (isBgListFlag(arg)) {
     await ctx.sendReply(ctx.chatId, formatBackgroundList(), ctx.replyToMessageId);
     return;
   }

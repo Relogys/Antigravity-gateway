@@ -7,6 +7,7 @@ import { fetchAgyQuota } from "../acp/quota.js";
 import { splitQualifiedChatId } from "../channels/hub.js";
 import {
   ALL_PHOTON_NATIVE_COMMANDS,
+  DEFAULT_ACP_PASSTHROUGH_COMMANDS,
   getChannelAllowedUsers,
   isPhotonChannel,
   normalizeSenderId,
@@ -44,15 +45,17 @@ import {
   type RouterCommandContext,
   type VerbosityLevel,
 } from "./commands/system.js";
+import { splitReplyBubbles } from "./directives.js";
 import { BotLoopGuard } from "./guards.js";
 import { LoopScheduler } from "./scheduler.js";
 import type { GatewayStore } from "./store.js";
 import { TurnExecutor } from "./turn-executor.js";
+import { setTimeout as sleep } from "node:timers/promises";
 
 const DEFAULT_TYPING_INTERVAL_MS = 5000;
 const DEFAULT_PROGRESS_POLL_INTERVAL_MS = 15_000;
 const QUOTA_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-const GATEWAY_VERSION = "0.4.3";
+const GATEWAY_VERSION = "0.4.4";
 const MAX_SESSION_LIST_CACHE = 500;
 const MAX_LAST_PROMPTS = 500;
 const REPLY_QUOTE_SNIPPET_MAX = 500;
@@ -73,6 +76,8 @@ export interface ExtendedAgentBackend extends AgentBackend {
   getAvailableModels?(): string[];
   getAvailableEfforts?(): string[];
   getAvailableModes?(): string[];
+  /** Slash command names advertised by the ACP agent (lowercased, no leading `/`). */
+  getAvailableCommands?(): string[];
   /** Live model catalog (id + human-friendly name + efforts). Falls back to getAvailableModels. */
   getModelCatalog?(): Promise<ModelCatalogEntry[]>;
   /** Live per-turn activity used by the silence/stall watchdog. */
@@ -186,13 +191,17 @@ type InboundWithQuote = InboundMessage & ReplyQuoteMetadata;
 const SLOW_SLASH_COMMANDS = new Set([
   "usage",
   "sessions",
-  "compact",
-  "compress",
   "resume",
   "model",
   "effort",
   "mode",
 ]);
+
+/** Optional per-message effects applied by the router when sending a reply. */
+export interface SendReplyOptions {
+  effect?: string;
+  split?: boolean;
+}
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -297,8 +306,8 @@ export class GatewayRouter {
       recordError: (message) => {
         this.lastError = message;
       },
-      sendReply: (chatId, text, replyToMessageId, mediaPaths, actions) =>
-        this.sendReply(chatId, text, replyToMessageId, mediaPaths, actions),
+      sendReply: (chatId, text, replyToMessageId, mediaPaths, actions, options) =>
+        this.sendReply(chatId, text, replyToMessageId, mediaPaths, actions, options),
     });
 
     this.scheduler.setPromptRunner?.((job) => this.runLoopPrompt(job));
@@ -902,6 +911,7 @@ export class GatewayRouter {
       title,
       channelGroup,
       onboarded: existing?.onboarded,
+      promptInjected: existing?.promptInjected,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       ...patch,
@@ -947,8 +957,10 @@ export class GatewayRouter {
     }
 
     try {
-      await this.dispatchSlashCommand(msg, senderId, cmd, args, busy);
-      if (reactionsOn) {
+      const delegated = await this.dispatchSlashCommand(msg, senderId, cmd, args, busy);
+      // A delegated turn owns its reactions (👀 -> 👍 / 🛑 / [[react:...]] / [[silent]]).
+      // A trailing 👍 here would clobber explicit reactions or silence.
+      if (reactionsOn && !delegated) {
         // Fast commands confirm immediately after replying; slow ones report completion here.
         this.channel.react!(chatId, msg.id, "👍").catch(() => {});
       }
@@ -960,23 +972,27 @@ export class GatewayRouter {
     }
   }
 
+  /** Returns `true` when the command delegated to a turn via `handleUserPrompt`. */
   private async dispatchSlashCommand(
     msg: InboundMessage,
     senderId: string,
     cmd: string,
     args: string,
     busy: boolean,
-  ): Promise<void> {
-    const ctx = this.createCommandContext(msg, senderId, cmd, args, busy);
+  ): Promise<boolean> {
+    let delegated = false;
+    const ctx = this.createCommandContext(msg, senderId, cmd, args, busy, () => {
+      delegated = true;
+    });
 
     if (await handleSystemCommand(ctx, cmd)) {
-      return;
+      return delegated;
     }
     if (await handleSessionCommand(ctx, cmd)) {
-      return;
+      return delegated;
     }
     if (await handleLoopCommand(ctx, cmd)) {
-      return;
+      return delegated;
     }
 
     if (cmd === "poll" || cmd === "bg" || cmd === "unsend" || cmd === "card") {
@@ -988,12 +1004,30 @@ export class GatewayRouter {
         rawChatId,
         channelName: msg.channel,
         replyToMessageId: msg.id,
+        attachments: msg.attachments,
         adapter,
         enabledCommands: this.config.photon?.nativeCommands,
         unsupportedCommands: this.unsupportedPhotonCommands,
         sendReply: (to, text, replyTo) => this.sendReply(to, text, replyTo),
       });
-      return;
+      return delegated;
+    }
+
+    const configuredPassthrough = this.config.acpPassthroughCommands;
+    const allowAdvertised =
+      configuredPassthrough === undefined || configuredPassthrough.has("*");
+    const passthrough =
+      configuredPassthrough ?? new Set(DEFAULT_ACP_PASSTHROUGH_COMMANDS);
+    const advertised = allowAdvertised
+      ? (this.backend.getAvailableCommands?.() ?? []).map((c) =>
+          c.trim().toLowerCase().replace(/^\/+/, ""),
+        )
+      : [];
+    if (passthrough.has(cmd) || advertised.includes(cmd)) {
+      const nativePrompt = args ? `/${cmd} ${args}` : `/${cmd}`;
+      delegated = true;
+      await this.handleUserPrompt(msg, nativePrompt, msg.attachments ?? []);
+      return delegated;
     }
 
     await this.sendReply(
@@ -1001,6 +1035,7 @@ export class GatewayRouter {
       `Unknown command: /${cmd}. Send /help for available commands.`,
       msg.id,
     );
+    return delegated;
   }
 
   private createCommandContext(
@@ -1009,6 +1044,7 @@ export class GatewayRouter {
     cmd: string,
     args: string,
     busy: boolean,
+    onHandleUserPrompt?: () => void,
   ): RouterCommandContext {
     const chatId = msg.chatId;
     const channel = msg.channel || this.channel.name;
@@ -1028,8 +1064,10 @@ export class GatewayRouter {
       version: this.version,
       startedAt: this.startedAt,
       sendReply: (to, text, replyTo) => this.sendReply(to, text, replyTo),
-      handleUserPrompt: (m, text, attachments) =>
-        this.handleUserPrompt(m, text, attachments),
+      handleUserPrompt: (m, text, attachments) => {
+        onHandleUserPrompt?.();
+        return this.handleUserPrompt(m, text, attachments);
+      },
       steerActiveTurn: (text, attachments) =>
         this.steerActiveTurn(chatId, text, attachments),
       isChannelConnected: () => this.channel.isConnected(),
@@ -1184,12 +1222,46 @@ export class GatewayRouter {
     replyToMessageId?: string,
     mediaPaths: string[] = [],
     actions?: OutboundActionButton[],
+    options?: SendReplyOptions,
   ): Promise<void> {
+    if (options?.split === true && text.trim()) {
+      const bubbles = splitReplyBubbles(
+        text,
+        this.config.replySplitMode ?? "marker",
+        this.config.replySplitMaxBubbles ?? 8,
+      );
+      if (bubbles.length > 1) {
+        const delayMs = Math.max(0, this.config.replySplitDelayMs ?? 300);
+        for (let i = 0; i < bubbles.length; i += 1) {
+          if (i > 0 && delayMs > 0) {
+            await sleep(delayMs);
+          }
+          const isFirst = i === 0;
+          const isLast = i === bubbles.length - 1;
+          await this.channel.sendMessage({
+            chatId,
+            text: bubbles[i],
+            markdown: true,
+            replyToMessageId: isFirst ? replyToMessageId : undefined,
+            ...(isFirst && options?.effect ? { effect: options.effect } : {}),
+            attachments:
+              isLast && mediaPaths.length > 0
+                ? mediaPaths.map((p) => ({ path: p }))
+                : undefined,
+            ...(isLast && actions && actions.length > 0 ? { actions } : {}),
+          });
+          this.lastOutboundAt = Date.now();
+        }
+        return;
+      }
+    }
+
     await this.channel.sendMessage({
       chatId,
       text: text || undefined,
       markdown: true,
       replyToMessageId,
+      ...(options?.effect ? { effect: options.effect } : {}),
       attachments:
         mediaPaths.length > 0
           ? mediaPaths.map((p) => ({ path: p }))
