@@ -2,7 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | **한국어**
 
-# 🪐 Antigravity Gateway
+<p align="center">
+  <img src="docs/assets/logo.png" width="96" height="96" alt="Antigravity Gateway Logo" />
+</p>
+
+# Antigravity Gateway
 
 ### 어떤 채팅 앱에서든 내 컴퓨터의 Google Antigravity 에이전트를 조작하세요.
 
@@ -28,6 +32,10 @@
   <a href="#configuration">설정</a> ·
   <a href="#security">보안</a> ·
   <a href="CHANGELOG.md">변경 기록</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/banner.webp" width="100%" alt="Antigravity Gateway Banner" />
 </p>
 
 </div>
@@ -138,9 +146,20 @@
 - ⏰ **자동화.** 반복 `/loop` 프롬프트(간격, 매일 시각, 5필드 cron)와 재시작 후에도 유지되는 토큰 0개의 `/remind` 알림.
 - 🔒 **기본값이 안전.** 실패 시 차단하는 허용 목록과 8자리 DM 페어링, 루프백 전용 리스너, 에이전트 환경에서 채널 비밀값 제거.
 
+<p align="center">
+  <img src="docs/assets/chat-workflow.webp" width="100%" alt="Mobile chat and remote approval workflow" />
+</p>
+
 ---
 
 ## 🧩 작동 방식
+
+<p align="center">
+  <img src="docs/assets/architecture.webp" width="100%" alt="Antigravity Gateway System Architecture" />
+</p>
+
+<details>
+<summary>텍스트 버전 다이어그램(Mermaid)</summary>
 
 ```mermaid
 flowchart LR
@@ -170,6 +189,8 @@ flowchart LR
     ACP <--> G
     USE -.-> G
 ```
+
+</details>
 
 활성화된 모든 채널은 하나의 공유 라우터로 연결되므로, 어떤 플랫폼이든 인증, 승인, 명령어, 세션 처리가 같습니다. 한 채널에 장애가 나도 다른 채널은 계속 동작합니다.
 
@@ -593,6 +614,10 @@ curl http://127.0.0.1:18790/healthz
 - **채팅으로 새지 않음.** 모든 채널에서 `file:///` IDE 경로를 제거하고, 발신 `MEDIA:`는 `.env*`, `.ssh`, 개인 키를 거부하며, 상태 확인 오류는 가림 처리합니다.
 - **견고한 상태 저장.** 프로세스 간 저장소 잠금, `.bak` 롤백, 손상 파일 격리.
 - **CI 검사.** 푸시할 때마다 CodeQL, 의존성 감사, `pnpm audit:secrets`를 실행합니다.
+
+<p align="center">
+  <img src="docs/assets/security-ops.webp" width="100%" alt="Security and automation overview" />
+</p>
 
 취약점을 발견했다면 공개 이슈 대신 [SECURITY.md](SECURITY.md)의 절차를 따라 주세요.
 
