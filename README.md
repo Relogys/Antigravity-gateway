@@ -2,7 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-# 🪐 Antigravity Gateway
+<p align="center">
+  <img src="docs/assets/logo.png" width="96" height="96" alt="Antigravity Gateway Logo" />
+</p>
+
+# Antigravity Gateway
 
 ### Drive your local Google Antigravity agent from any chat app.
 
@@ -28,6 +32,10 @@ One self-hosted process bridges your own **`agy acp`** to **20 messaging platfor
   <a href="#configuration">Configuration</a> ·
   <a href="#security">Security</a> ·
   <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/banner.webp" width="100%" alt="Antigravity Gateway Banner" />
 </p>
 
 </div>
@@ -136,9 +144,20 @@ Each platform you connect has its own terms, developer policies, bot and automat
 - ⏰ **Automate.** Recurring `/loop` prompts (intervals, daily times or 5-field cron) and zero-token `/remind` pushes that survive restarts.
 - 🔒 **Safe by default.** Fail-closed allowlists with 8-character DM pairing, loopback-only listeners, and channel secrets stripped from the agent's environment.
 
+<p align="center">
+  <img src="docs/assets/chat-workflow.webp" width="100%" alt="Mobile chat and remote approval workflow" />
+</p>
+
 ---
 
 ## 🧩 How it works
+
+<p align="center">
+  <img src="docs/assets/architecture.webp" width="100%" alt="Antigravity Gateway System Architecture" />
+</p>
+
+<details>
+<summary>Text version (Mermaid)</summary>
 
 ```mermaid
 flowchart LR
@@ -168,6 +187,8 @@ flowchart LR
     ACP <--> G
     USE -.-> G
 ```
+
+</details>
 
 Each enabled channel feeds one shared router, so every platform gets the same auth, approvals, commands and session handling. If one channel fails, the others keep running.
 
@@ -592,6 +613,10 @@ Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `
 - **No leaks into chat.** `file:///` IDE paths are stripped on every channel, outbound `MEDIA:` refuses `.env*`, `.ssh` and private keys, and health errors are redacted.
 - **Durable state.** Cross-process store lock, `.bak` rollback and corrupt-file quarantine.
 - **CI checks.** CodeQL, a dependency audit and `pnpm audit:secrets` on every push.
+
+<p align="center">
+  <img src="docs/assets/security-ops.webp" width="100%" alt="Security and automation overview" />
+</p>
 
 Found a vulnerability? Please follow [SECURITY.md](SECURITY.md) rather than opening a public issue.
 

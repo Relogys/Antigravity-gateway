@@ -2,7 +2,11 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **繁體中文** | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-# 🪐 Antigravity Gateway
+<p align="center">
+  <img src="docs/assets/logo.png" width="96" height="96" alt="Antigravity Gateway Logo" />
+</p>
+
+# Antigravity Gateway
 
 ### 在任何聊天軟體裡，驅動你本機的 Google Antigravity Agent。
 
@@ -28,6 +32,10 @@
   <a href="#configuration">設定</a> ·
   <a href="#security">安全</a> ·
   <a href="CHANGELOG.md">更新日誌</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/banner.webp" width="100%" alt="Antigravity Gateway Banner" />
 </p>
 
 </div>
@@ -138,9 +146,20 @@
 - ⏰ **自動化。** 週期性 `/loop` 提示（間隔、每日定時或 5 欄位 cron），以及重啟後依然有效、不消耗 token 的 `/remind` 推送。
 - 🔒 **預設即安全。** 失敗即拒絕的白名單加 8 位私聊配對碼，只監聽本機迴環地址，並從 Agent 環境中剝離各平台金鑰。
 
+<p align="center">
+  <img src="docs/assets/chat-workflow.webp" width="100%" alt="Mobile chat and remote approval workflow" />
+</p>
+
 ---
 
 ## 🧩 工作原理
+
+<p align="center">
+  <img src="docs/assets/architecture.webp" width="100%" alt="Antigravity Gateway System Architecture" />
+</p>
+
+<details>
+<summary>文字版流程圖（Mermaid）</summary>
 
 ```mermaid
 flowchart LR
@@ -170,6 +189,8 @@ flowchart LR
     ACP <--> G
     USE -.-> G
 ```
+
+</details>
 
 每個已啟用的平台都匯入同一個路由器，因此所有平台共享相同的認證、審批、命令和工作階段處理。某個平台出故障時，其他平台照常執行。
 
@@ -593,6 +614,10 @@ curl http://127.0.0.1:18790/healthz
 - **不向聊天洩露。** 所有平台都會剝離 `file:///` IDE 路徑，出站 `MEDIA:` 拒絕 `.env*`、`.ssh` 和私鑰，健康檢查錯誤已遮蔽。
 - **持久狀態可靠。** 跨程序儲存鎖、`.bak` 回滾以及損壞檔案隔離。
 - **CI 檢查。** 每次推送都執行 CodeQL、相依套件稽核和 `pnpm audit:secrets`。
+
+<p align="center">
+  <img src="docs/assets/security-ops.webp" width="100%" alt="Security and automation overview" />
+</p>
 
 發現漏洞？請按 [SECURITY.md](SECURITY.md) 報告，不要公開提 issue。
 
