@@ -567,7 +567,7 @@ docker compose pull && docker compose up -d     # or: docker compose up -d --bui
 curl http://127.0.0.1:18790/healthz
 ```
 
-イメージ：`ghcr.io/relogys/antigravity-gateway`（`latest` と `vX.Y.Z`、`amd64` + `arm64`）。非 root で動作し、`.env` を読み取り専用で読み込み、状態は `./data` に保存し、公開するのは `127.0.0.1:18790` だけです。`agy` は同梱されていません：自分のバイナリと自分の認証情報をマウントするか、自分の `GEMINI_API_KEY` を設定してください。Linux では先に `mkdir -p data && sudo chown -R 1000:1000 data` を実行してください。詳しくは [Docker ガイド](docs/QUICKSTART.md#4-docker--容器部署)を参照。
+イメージ：`ghcr.io/relogys/antigravity-gateway`（`latest` と `vX.Y.Z`、`amd64` + `arm64`）。非 root で動作し、`.env` を読み取り専用で読み込み、状態は `./data` に保存し、公開するのは `127.0.0.1:18790` だけです。`agy` は同梱されていません：自分の `agy` バイナリとその設定ディレクトリをマウントし、コンテナ内で `agy` 自身にサインインと認証情報の読み込みをさせる（ゲートウェイは一切触れません）か、自分の `GEMINI_API_KEY` を設定してください。Linux では先に `mkdir -p data && sudo chown -R 1000:1000 data` を実行してください。詳しくは [Docker ガイド](docs/QUICKSTART.md#4-docker--容器部署)を参照。
 
 ### GitHub Actions から通知
 

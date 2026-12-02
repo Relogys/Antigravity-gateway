@@ -567,7 +567,7 @@ docker compose pull && docker compose up -d     # or: docker compose up -d --bui
 curl http://127.0.0.1:18790/healthz
 ```
 
-映像檔：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`）。以非 root 執行，唯讀掛載 `.env`，狀態儲存在 `./data`，只發佈 `127.0.0.1:18790`。映像檔不包含 `agy`：請掛載你自己的二進位檔和你自己的憑證，或設定你自己的 `GEMINI_API_KEY`。在 Linux 上請先執行 `mkdir -p data && sudo chown -R 1000:1000 data`。詳見 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
+映像檔：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`）。以非 root 執行，唯讀掛載 `.env`，狀態儲存在 `./data`，只發佈 `127.0.0.1:18790`。映像檔不包含 `agy`：請掛載你自己的 `agy` 二進位檔及其設定目錄，由 `agy` 在容器內自行登入並讀取憑證（閘道從不接觸），或設定你自己的 `GEMINI_API_KEY`。在 Linux 上請先執行 `mkdir -p data && sudo chown -R 1000:1000 data`。詳見 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
 
 ### 從 GitHub Actions 發通知
 
