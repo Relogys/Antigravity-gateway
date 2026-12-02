@@ -147,21 +147,26 @@ flowchart LR
         B["6 callback channels<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>127.0.0.1 by default</i>"]
     end
 
-    subgraph GW["🪐 Antigravity Gateway"]
-        H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · fault isolation"]
-        R["GatewayRouter + TurnExecutor<br/>auth & pairing · approvals<br/>busy queue / steer · commands"]
-        S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+    subgraph Local["🖥️ Your machine"]
+        subgraph GW["🪐 Antigravity Gateway"]
+            H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · fault isolation"]
+            R["GatewayRouter + TurnExecutor<br/>auth & pairing · approvals<br/>busy queue / steer · commands"]
+            S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+        end
+        ACP["agy acp · unmodified<br/>(ACP v1 over stdio)"]
+        USE["agy -p /usage<br/>(headless quota check)"]
     end
 
-    subgraph Agent["🤖 Your machine"]
-        ACP["agy acp<br/>(ACP v1 over stdio)"]
-    end
+    G["☁️ Google Antigravity<br/><i>agy signs itself in<br/>the gateway never touches tokens</i>"]
 
     A <--> H
     B <--> H
     H <--> R
     R <--> S
     R <-->|prompts · tool calls · media| ACP
+    R -.-> USE
+    ACP <--> G
+    USE -.-> G
 ```
 
 Each enabled channel feeds one shared router, so every platform gets the same auth, approvals, commands and session handling. If one channel fails, the others keep running.
@@ -354,7 +359,7 @@ Send `/help` in any chat for the full list. Add `-h` to most commands for usage.
 | :--- | :--- |
 | `/stop` | Cancel the active turn |
 | `/new [title]` · `/reset` | Start a fresh session (optionally titled) |
-| `/steer <prompt>` · `/s` | Interrupt and redirect the current turn |
+| `/steer <prompt>` · `/s` | Add guidance to the running turn without cancelling its tools |
 | `/queue [prompt\|list\|clear]` · `/q` | Queue a follow-up, list or clear the queue |
 | `/busy [queue\|interrupt\|steer]` | Choose what happens to messages sent mid-turn |
 | `/approve [once\|session\|always]` · `/deny [reason]` | Answer a pending tool permission (or tap the buttons on Telegram / Discord) |
@@ -537,7 +542,8 @@ With `"wait": true` you get `{ "ok": true, "messageId": "...", "replies": [...] 
 
 > [!WARNING]
 > This endpoint is for your own scripts and tools. Do not use it to offer the agent to other people (see [compliance](#compliance)).
-> </details>
+
+</details>
 
 ---
 
@@ -560,7 +566,7 @@ docker compose pull && docker compose up -d     # or: docker compose up -d --bui
 curl http://127.0.0.1:18790/healthz
 ```
 
-Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `arm64`). It runs as non-root, reads `.env` read-only, keeps state in `./data`, and publishes only `127.0.0.1:18790`. `agy` isn't bundled: mount your own binary and your own credentials, or set your own `GEMINI_API_KEY`. On Linux, run `mkdir -p data && sudo chown -R 1000:1000 data` first. Details in the [Docker guide](docs/QUICKSTART.md#4-docker--容器部署).
+Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `arm64`). It runs as non-root, reads `.env` read-only, keeps state in `./data`, and publishes only `127.0.0.1:18790`. `agy` isn't bundled: mount your own `agy` binary and its config directory so `agy` signs in and reads its own credentials inside the container (the gateway never touches them), or set your own `GEMINI_API_KEY`. On Linux, run `mkdir -p data && sudo chown -R 1000:1000 data` first. Details in the [Docker guide](docs/QUICKSTART.md#4-docker--容器部署).
 
 ### Notify from GitHub Actions
 
@@ -634,7 +640,7 @@ Optional hooks (`sendTyping`, `markRead`, `react`, `editMessage`, `deleteMessage
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 42 test files
+pnpm test           # vitest, 44 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```

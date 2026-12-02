@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Copy-paste deployment prompt for AI coding agents** in every README, plus GitHub alert callouts (`[!NOTE]`, `[!WARNING]`, `[!IMPORTANT]`) for the key compliance and safety notes. Release installer examples now pin `v0.4.3`.
 - **New `CONTRIBUTING.md`** with compliance rules for code, plus issue forms (bug, feature) and a pull request template with a compliance checklist. `docs/QUICKSTART.md` now notes that personal Google sign-ins are supported.
 - **Shorter README compliance header**: a `[!TIP]` on why the gateway is compliant and a `[!IMPORTANT]` with the three key rules; the full terms, data and responsibility details are folded into a collapsible section. A Moe-Counter visit counter (miku theme) sits at the bottom of each README.
+- **README fixes**: the architecture diagram now shows the gateway and `agy` both on your machine, the `agy` → Google Antigravity hop and the headless `agy -p /usage` call, with labels translated in each language; a stray `> </details>` that broke the Webhook / HTTP API section is fixed; `/steer` is described as in-turn guidance that does not cancel running tools; the test file count is updated; the Docker note now says `agy` reads its own credentials from its mounted config directory and the gateway never touches them.
 
 ## [0.4.3] - 2026-11-27
 

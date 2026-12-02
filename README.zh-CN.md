@@ -144,26 +144,31 @@
 
 ```mermaid
 flowchart LR
-    subgraph Chat["💬 Your chat apps"]
-        A["14 outbound channels<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>no inbound ports</i>"]
-        B["6 callback channels<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>127.0.0.1 by default</i>"]
+    subgraph Chat["💬 你的聊天软件"]
+        A["14 个主动连接渠道<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>无需开放入站端口</i>"]
+        B["6 个回调渠道<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>默认仅监听 127.0.0.1</i>"]
     end
 
-    subgraph GW["🪐 Antigravity Gateway"]
-        H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · fault isolation"]
-        R["GatewayRouter + TurnExecutor<br/>auth & pairing · approvals<br/>busy queue / steer · commands"]
-        S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+    subgraph Local["🖥️ 你的电脑"]
+        subgraph GW["🪐 Antigravity Gateway"]
+            H["MultiChannelHub<br/>&lt;channel&gt;::&lt;chatId&gt; · 故障隔离"]
+            R["GatewayRouter + TurnExecutor<br/>鉴权与配对 · 工具审批<br/>忙时排队 / 插话 · 命令"]
+            S["Store · Scheduler · Health<br/>state.json · /loop /remind · :18790"]
+        end
+        ACP["agy acp · 未经修改<br/>（ACP v1，stdio）"]
+        USE["agy -p /usage<br/>（无头模式查额度）"]
     end
 
-    subgraph Agent["🤖 Your machine"]
-        ACP["agy acp<br/>(ACP v1 over stdio)"]
-    end
+    G["☁️ Google Antigravity<br/><i>agy 自行登录<br/>网关从不接触令牌</i>"]
 
     A <--> H
     B <--> H
     H <--> R
     R <--> S
-    R <-->|prompts · tool calls · media| ACP
+    R <-->|提示词 · 工具调用 · 媒体| ACP
+    R -.-> USE
+    ACP <--> G
+    USE -.-> G
 ```
 
 每个已启用的平台都汇入同一个路由器，因此所有平台共享相同的认证、审批、命令和会话处理。某个平台出故障时，其他平台照常运行。
@@ -355,7 +360,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.3
 | :--- | :--- |
 | `/stop` | 取消当前任务 |
 | `/new [title]` · `/reset` | 开始新会话（可指定标题） |
-| `/steer <prompt>` · `/s` | 打断并改变当前任务方向 |
+| `/steer <prompt>` · `/s` | 向进行中的任务插话补充指令，不中断正在运行的工具 |
 | `/queue [prompt\|list\|clear]` · `/q` | 排队追加提示，或查看、清空队列 |
 | `/busy [queue\|interrupt\|steer]` | 设置任务进行中收到的消息如何处理 |
 | `/approve [once\|session\|always]` · `/deny [reason]` | 答复待处理的工具权限请求（Telegram / Discord 上也可点按钮） |
@@ -538,7 +543,8 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 
 > [!WARNING]
 > 此端点供你自己的脚本和工具使用。请勿用它向其他人提供 Agent 服务（见[合规](#compliance)）。
-> </details>
+
+</details>
 
 ---
 
@@ -561,7 +567,7 @@ docker compose pull && docker compose up -d     # or: docker compose up -d --bui
 curl http://127.0.0.1:18790/healthz
 ```
 
-镜像：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`）。以非 root 运行，只读挂载 `.env`，状态保存在 `./data`，只发布 `127.0.0.1:18790`。镜像不包含 `agy`：请挂载你自己的二进制和你自己的凭据，或设置你自己的 `GEMINI_API_KEY`。在 Linux 上请先运行 `mkdir -p data && sudo chown -R 1000:1000 data`。详见 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
+镜像：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`）。以非 root 运行，只读挂载 `.env`，状态保存在 `./data`，只发布 `127.0.0.1:18790`。镜像不包含 `agy`：请挂载你自己的 `agy` 二进制及其配置目录，由 `agy` 在容器内自行登录并读取凭据（网关从不接触），或设置你自己的 `GEMINI_API_KEY`。在 Linux 上请先运行 `mkdir -p data && sudo chown -R 1000:1000 data`。详见 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
 
 ### 从 GitHub Actions 发通知
 
@@ -635,7 +641,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 42 test files
+pnpm test           # vitest, 44 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
