@@ -43,6 +43,11 @@ function isRealMessageId(id: string | undefined): id is string {
   return typeof id === "string" && id.length > 0 && !/^(?:int|slash):/.test(id);
 }
 
+function describeSkippedAttachment(name: string, err: unknown): string {
+  const reason = err instanceof Error && /exceeds/i.test(err.message) ? "too large" : "download failed";
+  return `${name.replace(/[\r\n\]]/g, " ").slice(0, 100)} (${reason})`;
+}
+
 /* ------------------------------------------------------------------------ *
  * Minimal structural views of the discord.js objects this adapter touches,
  * so tests can inject lightweight fakes.
@@ -203,6 +208,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private readonly slashCommands: boolean;
   private readonly commandGuildIds: string[];
   private readonly acpPassthrough?: ReadonlySet<string>;
+  private advertisedCommands: string[] = [];
+  private commandsSynced = false;
+  private lastCommandKey?: string;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
     string,
@@ -359,12 +367,16 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       payloads[payloads.length - 1]!.components = components;
     }
 
+    // Agent output must never ping @everyone/@here, roles or users.
+    for (const payload of payloads) {
+      payload.allowedMentions = { parse: [] };
+    }
     if (isRealMessageId(msg.replyToMessageId)) {
       payloads[0]!.reply = {
         messageReference: msg.replyToMessageId,
         failIfNotExists: false,
       };
-      payloads[0]!.allowedMentions = { repliedUser: false };
+      payloads[0]!.allowedMentions = { parse: [], repliedUser: false };
     }
 
     let lastId: string | undefined;
@@ -415,8 +427,10 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       return;
     }
     const payload = this.slashCommands
-      ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough))
+      ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands))
       : [];
+    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
+    this.commandsSynced = true;
     if (this.commandGuildIds.length > 0) {
       for (const guildId of this.commandGuildIds) {
         await commands.set(payload, guildId);
@@ -425,6 +439,26 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       return;
     }
     await commands.set(payload);
+  }
+
+  /**
+   * Called when `agy acp` advertises its slash commands. Under the default
+   * `ACP_PASSTHROUGH_COMMANDS` (`*`) the router accepts these, so they are
+   * added to the picker too; an explicit allowlist ignores them. Re-registers
+   * only when the resulting command set actually changes.
+   */
+  async updateAdvertisedCommands(names: readonly string[]): Promise<void> {
+    this.advertisedCommands = [...names];
+    if (!this.slashCommands || !this.commandsSynced) {
+      return; // the clientReady sync will pick them up
+    }
+    const key = JSON.stringify(
+      buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands).map((c) => c.name),
+    );
+    if (key === this.lastCommandKey) {
+      return;
+    }
+    await this.syncNativeCommands().catch((err) => this.noteError(err));
   }
 
   private async handleInteraction(
@@ -610,6 +644,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     }
     const next =
       _options?.markdown === true ? stripIdeFileLinks(text) : text;
+    // Edits never trigger new mention notifications on Discord, so plain text is safe here.
     await message.edit(next.slice(0, DISCORD_EDIT_MAX_TEXT) || "…");
   }
 
@@ -648,7 +683,15 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     }
     text = text.trim();
 
-    const attachments = await this.collectAttachments(message);
+    const skipped: string[] = [];
+    const attachments = await this.collectAttachments(message, skipped);
+    if (skipped.length > 0) {
+      // Surface dropped files instead of silently losing them. This rides the
+      // normal inbound path, so authorization and group gating still apply and
+      // the agent can tell the sender what it could not read.
+      const note = `[Attachment not received: ${skipped.join("; ")}]`;
+      text = text ? `${text}\n\n${note}` : note;
+    }
     if (!text && attachments.length === 0) {
       return;
     }
@@ -677,9 +720,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     await this.emit(inbound);
   }
 
-  private async collectAttachments(message: DiscordMessageLike): Promise<InboundAttachment[]> {
+  private async collectAttachments(
+    message: DiscordMessageLike,
+    skipped: string[] = [],
+  ): Promise<InboundAttachment[]> {
     const out: InboundAttachment[] = [];
     for (const att of iterateAttachments(message.attachments)) {
+      const label = att.name || "attachment";
       if (this.useInboundMediaBridge && isInboundImage(att)) {
         try {
           if ((att.size ?? 0) > MAX_INBOUND_MEDIA_BYTES) {
@@ -703,6 +750,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
           } as InboundAttachment);
         } catch (err) {
           this.noteError(err);
+          skipped.push(describeSkippedAttachment(label, err));
         }
         continue;
       }
@@ -731,6 +779,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
         });
       } catch (err) {
         this.noteError(err);
+        skipped.push(describeSkippedAttachment(label, err));
       }
     }
     return out;

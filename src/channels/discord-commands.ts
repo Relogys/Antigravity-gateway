@@ -1,3 +1,4 @@
+import { DEFAULT_ACP_PASSTHROUGH_COMMANDS } from "../config.js";
 /**
  * Discord native application (slash) commands.
  *
@@ -176,14 +177,32 @@ function clip(text: string, max: number): string {
  * passthrough commands are explicitly enabled. Invalid names are skipped and
  * the list is capped at Discord's limit.
  */
+/**
+ * Names the router would actually pass through to `agy acp`, mirroring
+ * GatewayRouter: an unset config means the defaults plus advertised commands;
+ * `*` adds whatever `agy acp` advertised; an explicit list is exact.
+ */
+export function effectivePassthroughNames(
+  acpPassthrough: ReadonlySet<string> | undefined,
+  advertised: readonly string[] = [],
+): string[] {
+  const configured = acpPassthrough ?? new Set(["*", ...DEFAULT_ACP_PASSTHROUGH_COMMANDS]);
+  const names = [...configured].filter((n) => n !== "*");
+  if (configured.has("*")) {
+    names.push(...advertised.map((c) => c.trim().toLowerCase().replace(/^\/+/, "")));
+  }
+  return names;
+}
+
 export function buildDiscordCommandSpecs(
   acpPassthrough?: ReadonlySet<string>,
+  advertised: readonly string[] = [],
 ): DiscordNativeCommandSpec[] {
   const specs: DiscordNativeCommandSpec[] = [...DISCORD_GATEWAY_COMMANDS];
   const taken = new Set(specs.map((s) => s.name));
-  for (const raw of acpPassthrough ?? []) {
+  for (const raw of effectivePassthroughNames(acpPassthrough, advertised)) {
     const name = raw.toLowerCase();
-    if (name === "*" || taken.has(name) || !NAME_RE.test(name)) {
+    if (!name || taken.has(name) || !NAME_RE.test(name)) {
       continue;
     }
     taken.add(name);

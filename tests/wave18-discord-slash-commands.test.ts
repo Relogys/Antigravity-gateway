@@ -12,6 +12,7 @@ import {
   buildChoicePicker,
   buildDiscordCommandSpecs,
   commandButtonToText,
+  effectivePassthroughNames,
   needsChoicePicker,
   nativeCommandToText,
   toDiscordCommandPayload,
@@ -208,7 +209,7 @@ describe("Discord native command adapter", () => {
   it("does not reference or react to synthetic interaction ids", async () => {
     const { client, adapter } = await started(makeConfig());
     await adapter.sendMessage({ chatId: "222222222222222222", text: "ok", replyToMessageId: "slash:1" });
-    expect(client.channel.sent[0]).toEqual({ content: "ok" });
+    expect(client.channel.sent[0]).toEqual({ content: "ok", allowedMentions: { parse: [] } });
     await adapter.react("222222222222222222", "slash:1", "👍");
     expect(adapter.getStats().lastError).toBeUndefined();
     await adapter.sendMessage({
@@ -218,6 +219,7 @@ describe("Discord native command adapter", () => {
     });
     expect(client.channel.sent[1]).toMatchObject({
       reply: { messageReference: "666666666666666666" },
+      allowedMentions: { parse: [], repliedUser: false },
     });
     await adapter.stop();
   });
@@ -314,6 +316,93 @@ describe("Discord button pickers", () => {
     expect(forged.updates[0]).toMatchObject({ components: [] });
     expect(unknown.replies[0]).toMatchObject({ flags: 64 });
     expect(received).toHaveLength(0);
+    await adapter.stop();
+  });
+});
+
+describe("Discord picker follows the router's passthrough allowlist", () => {
+  it("includes advertised commands under * and the unset default", () => {
+    const star = buildDiscordCommandSpecs(new Set(["*", "swarm"]), ["/Frobnicate"]).map((c) => c.name);
+    expect(star).toContain("frobnicate");
+    expect(star).toContain("swarm");
+    const unset = effectivePassthroughNames(undefined, ["frobnicate"]);
+    expect(unset).toContain("frobnicate");
+    expect(unset.length).toBeGreaterThan(1); // defaults too
+  });
+
+  it("does not expose advertised commands under an explicit allowlist", () => {
+    const explicit = buildDiscordCommandSpecs(new Set(["swarm"]), ["frobnicate"]).map((c) => c.name);
+    expect(explicit).toContain("swarm");
+    expect(explicit).not.toContain("frobnicate");
+    expect(buildDiscordCommandSpecs(new Set(), ["frobnicate"]).map((c) => c.name)).not.toContain(
+      "frobnicate",
+    );
+  });
+
+  it("re-registers when agy advertises a new command, and only when the set changes", async () => {
+    const { client, adapter } = await started(makeConfig());
+    expect(client.sets).toHaveLength(1);
+    await adapter.updateAdvertisedCommands(["frobnicate"]);
+    expect(client.sets).toHaveLength(2);
+    expect((client.sets[1]!.commands as any[]).some((c) => c.name === "frobnicate")).toBe(true);
+    await adapter.updateAdvertisedCommands(["frobnicate"]);
+    expect(client.sets).toHaveLength(2);
+    await adapter.stop();
+  });
+
+  it("ignores advertised commands with an explicit allowlist", async () => {
+    const config = makeConfig();
+    config.acpPassthroughCommands = new Set(["swarm"]);
+    const { client, adapter } = await started(config);
+    await adapter.updateAdvertisedCommands(["frobnicate"]);
+    expect(client.sets).toHaveLength(1);
+    expect((client.sets[0]!.commands as any[]).some((c) => c.name === "frobnicate")).toBe(false);
+    await adapter.stop();
+  });
+});
+
+describe("Discord outbound mentions and dropped attachments", () => {
+  it("disables mention parsing on every outbound chunk", async () => {
+    const { client, adapter } = await started(makeConfig());
+    await adapter.sendMessage({ chatId: "222222222222222222", text: `@everyone ${"x".repeat(2100)}` });
+    expect(client.channel.sent.length).toBeGreaterThan(1);
+    for (const p of client.channel.sent) {
+      expect(p.allowedMentions).toEqual({ parse: [] });
+    }
+    await adapter.stop();
+  });
+
+  it("tells the agent when an attachment could not be read instead of dropping the message", async () => {
+    const client = new FakeClient();
+    const adapter = new DiscordChannelAdapter(makeConfig(), {
+      clientFactory: () => client,
+      download: async () => {
+        throw new Error("boom");
+      },
+      readyTimeoutMs: 500,
+    });
+    const received: InboundMessage[] = [];
+    await adapter.start((m) => void received.push(m));
+    await new Promise((r) => setTimeout(r, 10));
+    const atts = new Map([
+      ["a1", { id: "a1", url: "https://cdn.discordapp.com/x/report.pdf", name: "report.pdf", size: 10, contentType: "application/pdf" }],
+      ["a2", { id: "a2", url: "https://cdn.discordapp.com/x/huge.zip", name: "huge.zip", size: 10 ** 10, contentType: "application/zip" }],
+    ]);
+    client.emit("messageCreate", {
+      id: "888888888888888888",
+      channelId: "222222222222222222",
+      content: "",
+      author: { id: "333333333333333333", bot: false },
+      guild: null,
+      mentions: { has: () => false },
+      attachments: atts,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(received).toHaveLength(1);
+    expect(received[0]!.text).toBe(
+      "[Attachment not received: report.pdf (download failed); huge.zip (too large)]",
+    );
+    expect(received[0]!.attachments).toEqual([]);
     await adapter.stop();
   });
 });
