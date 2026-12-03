@@ -170,9 +170,9 @@ DISCORD_ALLOW_GUILDS=false
 
 > 中文提示：默认只响应私信；需要服务器频道时把 `DISCORD_ALLOW_GUILDS=true` 并谨慎配置权限。
 
-Native slash commands: on connect the gateway registers its commands (`/status`, `/model`, `/approve`, `/loop`, enabled ACP passthrough commands, ...) as Discord application commands, with descriptions and choice lists. The invocation is acknowledged with an ephemeral echo and handled exactly like the typed `/command`. Global registration can take up to an hour to appear; set `DISCORD_COMMAND_GUILD_IDS=<guild-id>[,...]` for instant per-server registration, or `DISCORD_SLASH_COMMANDS=false` to remove them. Typed `/commands` keep working either way.
+Native slash commands: on connect the gateway registers its commands (`/status`, `/model`, `/approve`, `/loop`, enabled ACP passthrough commands, ...) as Discord application commands, with descriptions and choice lists. Choice commands (`/busy`, `/approve`, `/verbose`, `/progress`, `/effort`, `/mode`, `/approvals`) run without an argument open an ephemeral button picker. The invocation is acknowledged with an ephemeral echo and handled exactly like the typed `/command`. Global registration can take up to an hour to appear; set `DISCORD_COMMAND_GUILD_IDS=<guild-id>[,...]` for instant per-server registration, or `DISCORD_SLASH_COMMANDS=false` to remove them. Typed `/commands` keep working either way.
 
-> 中文提示：网关启动后会自动注册 Discord 原生斜杠命令（命令菜单 + 参数提示），与手打 `/命令` 走同一套逻辑。全局注册最长约 1 小时生效，测试时可用 `DISCORD_COMMAND_GUILD_IDS` 按服务器即时注册。
+> 中文提示：网关启动后会自动注册 Discord 原生斜杠命令（命令菜单 + 参数提示），与手打 `/命令` 走同一套逻辑；有固定选项的命令不带参数时弹出按钮选择。全局注册最长约 1 小时生效，测试时可用 `DISCORD_COMMAND_GUILD_IDS` 按服务器即时注册。
 
 ### 4) Slack (Socket Mode, 0 public URL / 无需公网地址)
 

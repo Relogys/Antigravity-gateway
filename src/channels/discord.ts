@@ -14,6 +14,9 @@ import {
   nativeCommandToText,
   toDiscordCommandPayload,
   type DiscordCommandOptionsLike,
+  buildChoicePicker,
+  commandButtonToText,
+  needsChoicePicker,
 } from "./discord-commands.js";
 import { stripIdeFileLinks } from "./format.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "./media.js";
@@ -91,6 +94,7 @@ export interface DiscordButtonInteractionLike {
   commandName?: string;
   options?: DiscordCommandOptionsLike | null;
   deferUpdate?(): Promise<unknown>;
+  update?(options: Record<string, unknown>): Promise<unknown>;
   reply?(options: Record<string, unknown>): Promise<unknown>;
 }
 
@@ -450,15 +454,35 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     if (!interaction.user || interaction.user.bot) {
       return;
     }
-    const command = actionCallbackToCommand(interaction.customId ?? "");
-    if (!command) {
-      return;
-    }
-
-    if (typeof interaction.deferUpdate === "function") {
-      await interaction.deferUpdate().catch(() => {});
-    } else if (typeof interaction.reply === "function") {
-      await interaction.reply({ content: "Sent", flags: 64 }).catch(() => {});
+    const customId = interaction.customId ?? "";
+    const picked = commandButtonToText(customId);
+    let command: string | undefined;
+    if (picked) {
+      // Picker buttons live on an ephemeral message: close it in place so the
+      // choice cannot be clicked twice, then route like a typed command.
+      const content =
+        picked.kind === "command" ? `› ${picked.text}` : picked.kind === "cancel" ? "Cancelled" : "This button has expired.";
+      await this.ackComponent(interaction, { content, components: [], allowedMentions: { parse: [] } });
+      if (picked.kind !== "command") {
+        return;
+      }
+      command = picked.text;
+    } else {
+      command = actionCallbackToCommand(customId);
+      if (!command) {
+        // Unknown button: acknowledge so Discord does not show "interaction failed".
+        if (typeof interaction.reply === "function") {
+          await interaction
+            .reply({ content: "This button is no longer supported.", flags: EPHEMERAL_FLAG })
+            .catch((err) => this.noteError(err));
+        }
+        return;
+      }
+      if (typeof interaction.deferUpdate === "function") {
+        await interaction.deferUpdate().catch(() => {});
+      } else if (typeof interaction.reply === "function") {
+        await interaction.reply({ content: "Sent", flags: EPHEMERAL_FLAG }).catch(() => {});
+      }
     }
 
     const chatId = interaction.channelId;
@@ -480,6 +504,17 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     });
   }
 
+  private async ackComponent(
+    interaction: DiscordButtonInteractionLike,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof interaction.update === "function") {
+      await interaction.update(payload).catch((err) => this.noteError(err));
+    } else if (typeof interaction.deferUpdate === "function") {
+      await interaction.deferUpdate().catch(() => {});
+    }
+  }
+
   /**
    * A native slash command is acknowledged with an ephemeral echo (only the
    * invoker sees it, so unauthorized or ignored invocations leak nothing) and
@@ -496,6 +531,15 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     const chatId = interaction.channelId;
     if (!name || !chatId || !interaction.user || interaction.user.bot) {
       return;
+    }
+    if (needsChoicePicker(name, interaction.options)) {
+      const picker = buildChoicePicker(name);
+      if (picker && typeof interaction.reply === "function") {
+        await interaction
+          .reply({ ...picker, flags: EPHEMERAL_FLAG, allowedMentions: { parse: [] } })
+          .catch((err) => this.noteError(err));
+        return;
+      }
     }
     const text = nativeCommandToText(name, interaction.options);
     if (typeof interaction.reply === "function") {

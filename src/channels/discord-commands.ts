@@ -240,3 +240,93 @@ export function nativeCommandToText(
   const args = values.join(" ");
   return args ? `/${commandName} ${args}` : `/${commandName}`;
 }
+
+/* ------------------------------------------------------------------------ *
+ * Button pickers (Hermes-style): a choice command invoked without its
+ * argument answers with an ephemeral row of buttons instead of guessing.
+ * ------------------------------------------------------------------------ */
+
+export const DISCORD_COMMAND_BUTTON_PREFIX = "cmd:";
+const CURRENT_CHOICE = "_";
+const CANCEL_ID = "cmd:_cancel";
+
+function findChoiceSpec(name: string): DiscordNativeCommandSpec | undefined {
+  const spec = DISCORD_GATEWAY_COMMANDS.find((c) => c.name === name);
+  return spec?.option?.choices && spec.option.choices.length > 0 ? spec : undefined;
+}
+
+/** Whether a native invocation should open a button picker (choice command, no value given). */
+export function needsChoicePicker(
+  commandName: string,
+  options?: DiscordCommandOptionsLike | null,
+): boolean {
+  if (!findChoiceSpec(commandName)) {
+    return false;
+  }
+  return !(options?.data ?? []).some(
+    (o) => o.value !== undefined && o.value !== null && String(o.value).trim() !== "",
+  );
+}
+
+/**
+ * Ephemeral picker payload: one button per choice, plus "Current" (the bare
+ * command, which shows state) and "Cancel". Max 5 rows x 5 buttons.
+ */
+export function buildChoicePicker(
+  commandName: string,
+): { content: string; components: Array<Record<string, unknown>> } | undefined {
+  const spec = findChoiceSpec(commandName);
+  if (!spec || !spec.option?.choices) {
+    return undefined;
+  }
+  const buttons: Array<Record<string, unknown>> = spec.option.choices.map((choice) => ({
+    type: 2,
+    style: 1,
+    label: choice.slice(0, 80),
+    custom_id: `${DISCORD_COMMAND_BUTTON_PREFIX}${spec.name}:${choice}`.slice(0, 100),
+  }));
+  buttons.push(
+    { type: 2, style: 2, label: "Current", custom_id: `${DISCORD_COMMAND_BUTTON_PREFIX}${spec.name}:${CURRENT_CHOICE}` },
+    { type: 2, style: 4, label: "Cancel", custom_id: CANCEL_ID },
+  );
+  const components: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < buttons.length && components.length < 5; i += 5) {
+    components.push({ type: 1, components: buttons.slice(i, i + 5) });
+  }
+  return {
+    content: `/${spec.name}: choose ${spec.option.name}`,
+    components,
+  };
+}
+
+export type CommandButtonResult =
+  | { kind: "command"; text: string }
+  | { kind: "cancel" }
+  | { kind: "invalid" };
+
+/**
+ * Resolve a `cmd:<name>:<choice>` button id. Fails closed: only commands and
+ * choices declared in DISCORD_GATEWAY_COMMANDS are accepted, so a forged
+ * custom_id cannot smuggle arbitrary text into the router.
+ */
+export function commandButtonToText(customId: string): CommandButtonResult | undefined {
+  const id = customId.trim();
+  if (!id.toLowerCase().startsWith(DISCORD_COMMAND_BUTTON_PREFIX)) {
+    return undefined;
+  }
+  if (id === CANCEL_ID) {
+    return { kind: "cancel" };
+  }
+  const [name = "", choice = "", ...rest] = id.slice(DISCORD_COMMAND_BUTTON_PREFIX.length).split(":");
+  const spec = findChoiceSpec(name);
+  if (!spec || rest.length > 0) {
+    return { kind: "invalid" };
+  }
+  if (choice === CURRENT_CHOICE) {
+    return { kind: "command", text: `/${spec.name}` };
+  }
+  if (!spec.option?.choices?.includes(choice)) {
+    return { kind: "invalid" };
+  }
+  return { kind: "command", text: `/${spec.name} ${choice}` };
+}

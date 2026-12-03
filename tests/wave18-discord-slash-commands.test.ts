@@ -9,7 +9,10 @@ import type { InboundMessage } from "../src/types.js";
 import { DiscordChannelAdapter } from "../src/channels/discord.js";
 import {
   DISCORD_GATEWAY_COMMANDS,
+  buildChoicePicker,
   buildDiscordCommandSpecs,
+  commandButtonToText,
+  needsChoicePicker,
   nativeCommandToText,
   toDiscordCommandPayload,
 } from "../src/channels/discord-commands.js";
@@ -216,6 +219,101 @@ describe("Discord native command adapter", () => {
     expect(client.channel.sent[1]).toMatchObject({
       reply: { messageReference: "666666666666666666" },
     });
+    await adapter.stop();
+  });
+});
+
+function button(customId: string) {
+  const updates: Array<Record<string, unknown>> = [];
+  const replies: Array<Record<string, unknown>> = [];
+  return {
+    updates,
+    replies,
+    interaction: {
+      id: `3${Math.floor(Math.random() * 1e15)}`,
+      type: 3,
+      customId,
+      channelId: "222222222222222222",
+      guildId: null,
+      user: { id: "333333333333333333", bot: false },
+      message: { id: "777777777777777777" },
+      isChatInputCommand: () => false,
+      isButton: () => true,
+      update: async (o: Record<string, unknown>) => {
+        updates.push(o);
+      },
+      reply: async (o: Record<string, unknown>) => {
+        replies.push(o);
+      },
+    },
+  };
+}
+
+describe("Discord button pickers", () => {
+  it("opens a picker only for choice commands invoked without a value", () => {
+    expect(needsChoicePicker("busy")).toBe(true);
+    expect(needsChoicePicker("busy", { data: [{ name: "policy", value: "queue" }] })).toBe(false);
+    expect(needsChoicePicker("status")).toBe(false);
+    expect(needsChoicePicker("model")).toBe(false);
+  });
+
+  it("builds valid button rows with Current and Cancel", () => {
+    for (const spec of DISCORD_GATEWAY_COMMANDS.filter((c) => c.option?.choices)) {
+      const picker = buildChoicePicker(spec.name)!;
+      expect(picker.components.length).toBeLessThanOrEqual(5);
+      const buttons = picker.components.flatMap((r: any) => r.components);
+      expect(buttons).toHaveLength(spec.option!.choices!.length + 2);
+      for (const row of picker.components as any[]) {
+        expect(row.components.length).toBeLessThanOrEqual(5);
+      }
+      for (const b of buttons) {
+        expect(b.custom_id.length).toBeLessThanOrEqual(100);
+        expect(commandButtonToText(b.custom_id)?.kind).not.toBe("invalid");
+      }
+    }
+  });
+
+  it("resolves button ids fail-closed", () => {
+    expect(commandButtonToText("cmd:busy:queue")).toEqual({ kind: "command", text: "/busy queue" });
+    expect(commandButtonToText("cmd:verbose:_")).toEqual({ kind: "command", text: "/verbose" });
+    expect(commandButtonToText("cmd:_cancel")).toEqual({ kind: "cancel" });
+    expect(commandButtonToText("cmd:busy:rm -rf")).toEqual({ kind: "invalid" });
+    expect(commandButtonToText("cmd:shell:ls")).toEqual({ kind: "invalid" });
+    expect(commandButtonToText("cmd:busy:queue:x")).toEqual({ kind: "invalid" });
+    expect(commandButtonToText("perm:once")).toBeUndefined();
+  });
+
+  it("replies with an ephemeral picker and routes the clicked choice", async () => {
+    const { client, adapter, received } = await started(makeConfig());
+    const { interaction, replies } = slash("busy");
+    client.emit("interactionCreate", interaction);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received).toHaveLength(0);
+    expect(replies[0]).toMatchObject({ flags: 64 });
+    expect((replies[0]!.components as any[])[0].components[1].custom_id).toBe("cmd:busy:queue");
+
+    const click = button("cmd:busy:queue");
+    client.emit("interactionCreate", click.interaction);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(click.updates[0]).toMatchObject({ content: "› /busy queue", components: [] });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({ text: "/busy queue", senderId: "333333333333333333" });
+    await adapter.stop();
+  });
+
+  it("closes the picker on cancel and acks unknown buttons without routing", async () => {
+    const { client, adapter, received } = await started(makeConfig());
+    const cancel = button("cmd:_cancel");
+    client.emit("interactionCreate", cancel.interaction);
+    const forged = button("cmd:busy:evil");
+    client.emit("interactionCreate", forged.interaction);
+    const unknown = button("foo:bar");
+    client.emit("interactionCreate", unknown.interaction);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(cancel.updates[0]).toMatchObject({ content: "Cancelled", components: [] });
+    expect(forged.updates[0]).toMatchObject({ components: [] });
+    expect(unknown.replies[0]).toMatchObject({ flags: 64 });
+    expect(received).toHaveLength(0);
     await adapter.stop();
   });
 });
