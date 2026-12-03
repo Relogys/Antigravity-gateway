@@ -10,7 +10,7 @@
 
 ### Drive your local Google Antigravity agent from any chat app.
 
-One self-hosted process bridges your own **`agy acp`** to **20 messaging platforms** (iMessage, Telegram, Discord, Slack, Feishu, DingTalk, QQ, WeCom, Matrix and more), with tool approvals, live progress, sessions and schedules. Most channels need **no public domain, port forwarding or reverse proxy**.
+One self-hosted process bridges your own **`agy acp`** to **21 messaging platforms** (iMessage, Telegram, Discord, Slack, Feishu, DingTalk, QQ, WeChat, WeCom, Matrix and more), with tool approvals, live progress, sessions and schedules. Most channels need **no public domain, port forwarding or reverse proxy**.
 
 <p>
   <a href="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml"><img src="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -110,7 +110,7 @@ The **[Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/
 
 ### Chat platform terms
 
-Each platform you connect has its own terms, developer policies, bot and automation rules, rate limits and content rules, and you must follow all of them. That includes Apple (iMessage) and Photon, Telegram, Discord, Slack, Feishu/Lark, DingTalk, QQ, WeCom, LINE, WhatsApp (Meta), Microsoft Teams, Google Chat, Matrix homeservers, Mattermost, Zulip, Rocket.Chat, Signal and IRC networks.
+Each platform you connect has its own terms, developer policies, bot and automation rules, rate limits and content rules, and you must follow all of them. That includes Apple (iMessage) and Photon, Telegram, Discord, Slack, Feishu/Lark, DingTalk, QQ, WeChat (Weixin, via Tencent's iLink Bot API), WeCom, LINE, WhatsApp (Meta), Microsoft Teams, Google Chat, Matrix homeservers, Mattermost, Zulip, Rocket.Chat, Signal and IRC networks.
 
 ### Responsibility and warranty
 
@@ -162,7 +162,7 @@ Each platform you connect has its own terms, developer policies, bot and automat
 ```mermaid
 flowchart LR
     subgraph Chat["💬 Your chat apps"]
-        A["14 outbound channels<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>no inbound ports</i>"]
+        A["15 outbound channels<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>no inbound ports</i>"]
         B["6 callback channels<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>127.0.0.1 by default</i>"]
     end
 
@@ -217,6 +217,7 @@ A channel turns on automatically once its credentials are in `.env`. Run any com
 | 💬 **Zulip** | `zulip` | Real-time events long polling | No |
 | 🚀 **Rocket.Chat** | `rocketchat` | DDP WebSocket + REST | No |
 | 🔒 **Signal** (signal-cli-rest-api) | `signal` | WebSocket, polling fallback | No |
+| 💚 **WeChat (personal)** via Tencent iLink Bot API, DMs only (not WeCom) | `weixin` | iLink `getupdates` long polling + AES-128-ECB CDN media | No |
 | 🔗 **Generic Webhook / HTTP API** | `webhook` | `POST /v1/messages`, SSE `/v1/events` | Loopback `:18791` |
 | 🏢 **WeCom** (self-built app) | `wecom` | Encrypted callback + REST push | Loopback `:18792` |
 | 🟢 **LINE** | `line` | Messaging API webhook | Loopback `:18793` |
@@ -224,7 +225,10 @@ A channel turns on automatically once its credentials are in `.env`. Run any com
 | 🟣 **Microsoft Teams** | `teams` | Bot Framework / outgoing webhook | Loopback `:18795` |
 | 🔵 **Google Chat** | `googlechat` | Chat app events / incoming webhook | Loopback `:18796` |
 
-Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). The other 15 are dependency-free adapters built on Node's own `fetch`, `WebSocket`, `net`/`tls` and `crypto`.
+Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). The other 16 are dependency-free adapters built on Node's own `fetch`, `WebSocket`, `net`/`tls` and `crypto`.
+
+> [!NOTE]
+> `weixin` is **personal WeChat**, connected through Tencent's iLink Bot API (the same backend as Tencent's official `openclaw-weixin` plugin). Run `pnpm cli weixin-login` and scan the QR code with WeChat. It handles **direct messages only**: an iLink bot account does not receive ordinary group messages. For a company WeChat (企业微信) app, use `wecom` instead.
 
 > [!TIP]
 > New to this? **Telegram is the quickest start**: one bot token, no public domain. Setup for every platform is in **[docs/QUICKSTART.md](docs/QUICKSTART.md)**.
@@ -426,6 +430,7 @@ pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
 pnpm cli send --channel telegram --to <chatId> "Hi"
+pnpm cli weixin-login [--save]    # personal WeChat QR login (prints or saves WEIXIN_*)
 
 pnpm cli pair list | clear
 pnpm cli pair approve <CODE>
@@ -499,6 +504,7 @@ Empty allowlists everywhere mean **deny all**; DMs get a pairing code instead.
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`, **or** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`, **or** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | any of `GOOGLECHAT_WEBHOOK_URL`, `GOOGLECHAT_ACCESS_TOKEN`, `GOOGLECHAT_VERIFICATION_TOKEN` | `GOOGLECHAT_AUDIENCE` (recommended), `GOOGLECHAT_WEBHOOK_*` |
+| `weixin` | `WEIXIN_BOT_TOKEN` (from `pnpm cli weixin-login`) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 Every channel also accepts `<CHANNEL>_ALLOWED_USERS`, merged with `ALLOWED_SENDERS` and paired senders.
@@ -665,7 +671,7 @@ Optional hooks (`sendTyping`, `markRead`, `react`, `editMessage`, `deleteMessage
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 44 test files
+pnpm test           # vitest, 51 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
@@ -678,7 +684,7 @@ CI runs on Ubuntu (Node 22 and 24), macOS (Apple Silicon, Node 24), Windows (Nod
 ```
 src/
 ├── acp/           # agy acp client, sessions, permissions, quota
-├── channels/      # 20 adapters + hub, registry, formatting, media
+├── channels/      # 21 adapters + hub, registry, formatting, media
 ├── gateway/       # router, turn executor, burst coalescing, progress, scheduler, store
 │   └── commands/  # session, system, loop and Photon slash commands
 ├── photon/        # iMessage adapter, formatting, staleness probe

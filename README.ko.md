@@ -10,7 +10,7 @@
 
 ### 어떤 채팅 앱에서든 내 컴퓨터의 Google Antigravity 에이전트를 조작하세요.
 
-셀프 호스팅 프로세스 하나로 내 **`agy acp`** 를 **20개 메시징 플랫폼**(iMessage, Telegram, Discord, Slack, Feishu, DingTalk, QQ, WeCom, Matrix 등)에 연결합니다. 도구 승인, 실시간 진행 상황, 세션, 예약 실행을 지원하며, 대부분의 채널은 **공개 도메인, 포트 포워딩, 리버스 프록시가 필요 없습니다**.
+셀프 호스팅 프로세스 하나로 내 **`agy acp`** 를 **21개 메시징 플랫폼**(iMessage, Telegram, Discord, Slack, Feishu, DingTalk, QQ, WeChat, WeCom, Matrix 등)에 연결합니다. 도구 승인, 실시간 진행 상황, 세션, 예약 실행을 지원하며, 대부분의 채널은 **공개 도메인, 포트 포워딩, 리버스 프록시가 필요 없습니다**.
 
 <p>
   <a href="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml"><img src="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -112,7 +112,7 @@
 
 ### 채팅 플랫폼 약관
 
-연결하는 각 플랫폼에는 자체 서비스 약관, 개발자 정책, 봇 및 자동화 규칙, 속도 제한, 콘텐츠 규칙이 있으며 모두 지켜야 합니다. 여기에는 Apple(iMessage)과 Photon, Telegram, Discord, Slack, Feishu/Lark, DingTalk, QQ, WeCom, LINE, WhatsApp(Meta), Microsoft Teams, Google Chat, Matrix 홈서버, Mattermost, Zulip, Rocket.Chat, Signal, IRC 네트워크가 포함됩니다.
+연결하는 각 플랫폼에는 자체 서비스 약관, 개발자 정책, 봇 및 자동화 규칙, 속도 제한, 콘텐츠 규칙이 있으며 모두 지켜야 합니다. 여기에는 Apple(iMessage)과 Photon, Telegram, Discord, Slack, Feishu/Lark, DingTalk, QQ, WeChat(Tencent iLink Bot API를 통한 개인 WeChat), WeCom, LINE, WhatsApp(Meta), Microsoft Teams, Google Chat, Matrix 홈서버, Mattermost, Zulip, Rocket.Chat, Signal, IRC 네트워크가 포함됩니다.
 
 ### 책임 및 보증
 
@@ -164,7 +164,7 @@
 ```mermaid
 flowchart LR
     subgraph Chat["💬 채팅 앱"]
-        A["14개 아웃바운드 연결 채널<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>인바운드 포트 불필요</i>"]
+        A["15개 아웃바운드 연결 채널<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>인바운드 포트 불필요</i>"]
         B["6개 콜백 채널<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>기본값 127.0.0.1</i>"]
     end
 
@@ -218,6 +218,7 @@ flowchart LR
 | 💬 **Zulip** | `zulip` | 실시간 이벤트 롱 폴링 | 아니요 |
 | 🚀 **Rocket.Chat** | `rocketchat` | DDP WebSocket + REST | 아니요 |
 | 🔒 **Signal**(signal-cli-rest-api) | `signal` | WebSocket, 폴링으로 대체 | 아니요 |
+| 💚 **WeChat(개인)**, Tencent iLink Bot API 경유, DM 전용(WeCom 아님) | `weixin` | iLink `getupdates` 롱 폴링 + AES-128-ECB 암호화 CDN 미디어 | 아니요 |
 | 🔗 **범용 Webhook / HTTP API** | `webhook` | `POST /v1/messages`, SSE `/v1/events` | 루프백 `:18791` |
 | 🏢 **WeCom**(자체 구축 앱) | `wecom` | 암호화 콜백 + REST 푸시 | 루프백 `:18792` |
 | 🟢 **LINE** | `line` | Messaging API webhook | 루프백 `:18793` |
@@ -225,7 +226,10 @@ flowchart LR
 | 🟣 **Microsoft Teams** | `teams` | Bot Framework / 발신 webhook | 루프백 `:18795` |
 | 🔵 **Google Chat** | `googlechat` | Chat 앱 이벤트 / 수신 webhook | 루프백 `:18796` |
 
-SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). 나머지 15개는 Node 기본 `fetch`, `WebSocket`, `net`/`tls`, `crypto`로 만든 의존성 없는 어댑터입니다.
+SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). 나머지 16개는 Node 기본 `fetch`, `WebSocket`, `net`/`tls`, `crypto`로 만든 의존성 없는 어댑터입니다.
+
+> [!NOTE]
+> `weixin`은 **개인 WeChat**이며, Tencent iLink Bot API(Tencent 공식 `openclaw-weixin` 플러그인과 같은 백엔드)로 연결합니다. `pnpm cli weixin-login`을 실행하고 WeChat으로 QR 코드를 스캔하세요. **DM만 지원**합니다. iLink 봇 계정은 일반 그룹 메시지를 받지 못합니다. 기업용 WeCom(企业微信) 앱에는 `wecom`을 사용하세요.
 
 > [!TIP]
 > 처음이라면 **Telegram이 가장 빠릅니다**: 봇 토큰 하나면 되고 공개 도메인이 필요 없습니다. 모든 플랫폼의 설정 방법은 **[docs/QUICKSTART.md](docs/QUICKSTART.md)** 에 있습니다.
@@ -427,6 +431,7 @@ pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
 pnpm cli send --channel telegram --to <chatId> "Hi"
+pnpm cli weixin-login [--save]    # 개인 WeChat QR 로그인(WEIXIN_* 출력 또는 저장)
 
 pnpm cli pair list | clear
 pnpm cli pair approve <CODE>
@@ -500,6 +505,7 @@ LOG_FORMAT=text                # text | json
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`, **또는** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`, **또는** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | `GOOGLECHAT_WEBHOOK_URL`, `GOOGLECHAT_ACCESS_TOKEN`, `GOOGLECHAT_VERIFICATION_TOKEN` 중 하나 | `GOOGLECHAT_AUDIENCE`(권장), `GOOGLECHAT_WEBHOOK_*` |
+| `weixin` | `WEIXIN_BOT_TOKEN`(`pnpm cli weixin-login`으로 발급) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 모든 채널은 `<CHANNEL>_ALLOWED_USERS`도 받으며, 이는 `ALLOWED_SENDERS` 및 페어링된 발신자와 합쳐집니다.
@@ -666,7 +672,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 44 test files
+pnpm test           # vitest, 51 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
@@ -679,7 +685,7 @@ CI는 Ubuntu(Node 22, 24), macOS(Apple Silicon, Node 24), Windows(Node 24)와 Do
 ```
 src/
 ├── acp/           # agy acp client, sessions, permissions, quota
-├── channels/      # 20 adapters + hub, registry, formatting, media
+├── channels/      # 21 adapters + hub, registry, formatting, media
 ├── gateway/       # router, turn executor, burst coalescing, progress, scheduler, store
 │   └── commands/  # session, system, loop and Photon slash commands
 ├── photon/        # iMessage adapter, formatting, staleness probe

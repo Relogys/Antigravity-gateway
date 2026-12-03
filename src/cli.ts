@@ -170,6 +170,8 @@ Usage:
   pnpm cli pair clear             Clear all pending pairing requests
   pnpm cli send --channel <name> --to <chatId> <text>
                                   Send a one-off message through a configured channel
+  pnpm cli weixin-login [--save]  Personal WeChat QR login (Tencent iLink Bot API); prints the
+                                  WEIXIN_* credentials, or writes them to ./.env with --save
 `);
 }
 
@@ -391,6 +393,7 @@ const CHANNEL_HINTS: Record<ChannelName, string> = {
   signal: "set SIGNAL_API_URL + SIGNAL_ACCOUNT",
   teams: "set TEAMS_WEBHOOK_SECRET or TEAMS_APP_ID + TEAMS_APP_PASSWORD or TEAMS_INCOMING_WEBHOOK_URL",
   googlechat: "set GOOGLECHAT_WEBHOOK_URL or GOOGLECHAT_ACCESS_TOKEN or GOOGLECHAT_VERIFICATION_TOKEN",
+  weixin: "run 'pnpm cli weixin-login', then set WEIXIN_BOT_TOKEN + WEIXIN_ACCOUNT_ID",
 };
 
 function channelHint(name: ChannelName): string {
@@ -444,6 +447,8 @@ function describeChannel(name: ChannelName, cfg?: GatewayConfig): string {
       return `${cfg.teams?.webhookHost}:${cfg.teams?.webhookPort}${cfg.teams?.webhookPath} allowedUsers=${cfg.teams?.allowedUsers.size}`;
     case "googlechat":
       return `${cfg.googlechat?.webhookHost}:${cfg.googlechat?.webhookPort}${cfg.googlechat?.webhookPath} allowedUsers=${cfg.googlechat?.allowedUsers.size}`;
+    case "weixin":
+      return `account=${cfg.weixin?.accountId ? "set" : "unset"} allowedUsers=${cfg.weixin?.allowedUsers.size} (iLink long-poll, DMs only)`;
   }
 }
 
@@ -1209,6 +1214,60 @@ function runLogsCommand(args: string[], dataDir: string, logDir?: string): numbe
   return 0;
 }
 
+/** `weixin-login`: QR self-bind against the iLink Bot API, then print or save WEIXIN_* env. */
+async function runWeixinLoginCommand(args: string[]): Promise<number> {
+  const save = args.includes("--save");
+  const { runWeixinQrLogin, WEIXIN_DEFAULT_BASE_URL } = await import("./channels/weixin.js");
+  const readline = await import("node:readline/promises");
+  console.log("Personal WeChat login via the Tencent iLink Bot API (same backend as Tencent's openclaw-weixin).");
+  console.log("This is NOT WeCom. Direct messages only.\n");
+  let result: Awaited<ReturnType<typeof runWeixinQrLogin>>;
+  try {
+    result = await runWeixinQrLogin({
+      channelVersion: process.env.WEIXIN_CHANNEL_VERSION?.trim() || undefined,
+      promptVerifyCode: async () => {
+        const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+        try {
+          return await rl.question("Enter the digits shown in WeChat: ");
+        } finally {
+          rl.close();
+        }
+      },
+    });
+  } catch (err) {
+    console.error(`WeChat login failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+    return 1;
+  }
+  const updates: Record<string, string> = {
+    WEIXIN_BOT_TOKEN: result.botToken,
+    WEIXIN_ACCOUNT_ID: result.accountId,
+  };
+  if (result.baseUrl && result.baseUrl.replace(/\/+$/, "") !== WEIXIN_DEFAULT_BASE_URL) {
+    updates.WEIXIN_BASE_URL = result.baseUrl;
+  }
+  if (result.userId && !process.env.WEIXIN_ALLOWED_USERS?.trim()) {
+    updates.WEIXIN_ALLOWED_USERS = result.userId;
+  }
+  console.log("\nWeChat connected.");
+  if (save) {
+    const envPath = path.resolve(process.cwd(), ".env");
+    const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
+    const { serializeEnvUpdates } = await import("./wizard.js");
+    fs.writeFileSync(envPath, serializeEnvUpdates(existing, updates), { mode: 0o600 });
+    console.log(`Saved ${Object.keys(updates).join(", ")} to ${envPath}. Restart the gateway to enable 'weixin'.`);
+  } else {
+    console.log("Add these lines to your .env (keep WEIXIN_BOT_TOKEN secret), then restart the gateway:\n");
+    for (const [key, value] of Object.entries(updates)) {
+      console.log(`${key}=${value}`);
+    }
+    console.log("\n(Or re-run with --save to write them to ./.env.)");
+  }
+  if (updates.WEIXIN_ALLOWED_USERS) {
+    console.log("WEIXIN_ALLOWED_USERS is set to the WeChat account that scanned the code.");
+  }
+  return 0;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] ?? "help").toLowerCase();
@@ -1240,6 +1299,9 @@ async function main(): Promise<void> {
       break;
     case "send":
       exitCode = await runSendCommand(args.slice(1));
+      break;
+    case "weixin-login":
+      exitCode = await runWeixinLoginCommand(args.slice(1));
       break;
     case "start":
       exitCode = await runStartCommand(args.slice(1), info.dataDir, info.logDir);

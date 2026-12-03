@@ -33,6 +33,7 @@ export const CHANNEL_NAMES = [
   "signal",
   "teams",
   "googlechat",
+  "weixin",
 ] as const;
 
 export type ChannelName = (typeof CHANNEL_NAMES)[number];
@@ -445,6 +446,13 @@ const envSchema = z.object({
   QQBOT_SANDBOX: optionalString,
   QQBOT_ALLOWED_USERS: optionalString,
 
+  WEIXIN_BOT_TOKEN: optionalString,
+  WEIXIN_ACCOUNT_ID: optionalString,
+  WEIXIN_BASE_URL: optionalString,
+  WEIXIN_CDN_BASE_URL: optionalString,
+  WEIXIN_CHANNEL_VERSION: optionalString,
+  WEIXIN_ALLOWED_USERS: optionalString,
+
   MATRIX_HOMESERVER_URL: optionalString,
   MATRIX_ACCESS_TOKEN: optionalString,
   MATRIX_USER_ID: optionalString,
@@ -603,6 +611,18 @@ export interface QQBotConfig {
   appId: string;
   clientSecret: string;
   sandbox: boolean;
+  allowedUsers: Set<string>;
+}
+
+/** Personal WeChat via the Tencent iLink Bot API (same protocol as openclaw-weixin). DMs only. */
+export interface WeixinConfig {
+  botToken: string;
+  /** `ilink_bot_id` from the QR login; used to drop self-echoes and to key persisted state. */
+  accountId?: string;
+  baseUrl: string;
+  cdnBaseUrl: string;
+  /** openclaw-weixin plugin version declared in `base_info.channel_version`. */
+  channelVersion: string;
   allowedUsers: Set<string>;
 }
 
@@ -795,6 +815,7 @@ export interface GatewayConfig {
   signal?: SignalConfig;
   teams?: TeamsConfig;
   googlechat?: GoogleChatConfig;
+  weixin?: WeixinConfig;
 }
 
 export interface LoadConfigOptions {
@@ -856,6 +877,8 @@ export function getChannelAllowedUsers(
       return config.teams?.allowedUsers ?? new Set();
     case "googlechat":
       return config.googlechat?.allowedUsers ?? new Set();
+    case "weixin":
+      return config.weixin?.allowedUsers ?? new Set();
     default:
       return new Set();
   }
@@ -929,6 +952,7 @@ export function loadConfig(
   const wecomSecret = cleanEnv(parsed.WECOM_SECRET);
   const qqbotAppId = cleanEnv(parsed.QQBOT_APP_ID);
   const qqbotClientSecret = cleanEnv(parsed.QQBOT_CLIENT_SECRET);
+  const weixinBotToken = cleanEnv(parsed.WEIXIN_BOT_TOKEN);
   const matrixHomeserverUrl = cleanEnv(parsed.MATRIX_HOMESERVER_URL);
   const matrixAccessToken = cleanEnv(parsed.MATRIX_ACCESS_TOKEN);
   const mattermostBaseUrl = cleanEnv(parsed.MATTERMOST_BASE_URL);
@@ -1240,6 +1264,19 @@ export function loadConfig(
           webhookPort: parsed.GOOGLECHAT_WEBHOOK_PORT,
           webhookPath: cleanEnv(parsed.GOOGLECHAT_WEBHOOK_PATH) ?? "/googlechat/events",
           allowedUsers: parseAllowedUsers(parsed.GOOGLECHAT_ALLOWED_USERS),
+        }
+      : undefined,
+    weixin: weixinBotToken
+      ? {
+          botToken: weixinBotToken,
+          accountId: cleanEnv(parsed.WEIXIN_ACCOUNT_ID),
+          baseUrl: (cleanEnv(parsed.WEIXIN_BASE_URL) ?? "https://ilinkai.weixin.qq.com").replace(/\/+$/, ""),
+          cdnBaseUrl: (cleanEnv(parsed.WEIXIN_CDN_BASE_URL) ?? "https://novac2c.cdn.weixin.qq.com/c2c").replace(
+            /\/+$/,
+            "",
+          ),
+          channelVersion: cleanEnv(parsed.WEIXIN_CHANNEL_VERSION) ?? "2.4.10",
+          allowedUsers: parseAllowedUsers(parsed.WEIXIN_ALLOWED_USERS),
         }
       : undefined,
   };

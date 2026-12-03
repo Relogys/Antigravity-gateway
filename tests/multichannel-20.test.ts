@@ -41,6 +41,7 @@ const ALLOWED_USER_BY_CHANNEL: Record<(typeof NON_PHOTON_CHANNELS)[number], stri
   signal: "sg-quebec",
   teams: "tm-romeo",
   googlechat: "gc-sierra",
+  weixin: "wx-tango@im.wechat",
 };
 
 /** Representative raw chat ids, deliberately full of colons and punctuation. */
@@ -65,9 +66,10 @@ const RAW_CHAT_ID_BY_CHANNEL: Record<(typeof CHANNEL_NAMES)[number], string> = {
   signal: "group:abc=",
   teams: "19:abc@thread.v2",
   googlechat: "spaces/AAA",
+  weixin: "o9cq80abc@im.wechat",
 };
 
-/** Minimal dummy environment that enables all 20 channels (no real secrets). */
+/** Minimal dummy environment that enables all 21 channels (no real secrets). */
 function fullEnv(): Record<string, string> {
   return {
     SPECTRUM_PROJECT_ID: "test-spectrum-project-id",
@@ -145,6 +147,10 @@ function fullEnv(): Record<string, string> {
 
     GOOGLECHAT_WEBHOOK_URL: "https://chat.googleapis.com/v1/spaces/test/messages",
     GOOGLECHAT_ALLOWED_USERS: ALLOWED_USER_BY_CHANNEL.googlechat,
+
+    WEIXIN_BOT_TOKEN: "test-weixin-bot-token",
+    WEIXIN_ACCOUNT_ID: "test-bot@im.bot",
+    WEIXIN_ALLOWED_USERS: ALLOWED_USER_BY_CHANNEL.weixin,
   };
 }
 
@@ -212,9 +218,9 @@ function makeInbound(
 }
 
 describe("canonical channel names", () => {
-  it("lists exactly 20 unique, prefix-safe channel names", () => {
-    expect(CHANNEL_NAMES).toHaveLength(20);
-    expect(new Set(CHANNEL_NAMES).size).toBe(20);
+  it("lists exactly 21 unique, prefix-safe channel names", () => {
+    expect(CHANNEL_NAMES).toHaveLength(21);
+    expect(new Set(CHANNEL_NAMES).size).toBe(21);
     expect(CHANNEL_NAMES.every((name) => /^[a-z][a-z0-9_-]*$/.test(name))).toBe(true);
     expect(CHANNEL_NAMES).toEqual(
       expect.arrayContaining(["whatsapp", "zulip", "rocketchat", "signal", "teams", "googlechat"]),
@@ -222,12 +228,12 @@ describe("canonical channel names", () => {
   });
 });
 
-describe("config enables all 20 channels", () => {
+describe("config enables all 21 channels", () => {
   it("enables every channel when valid dummy credentials are present", () => {
     const config = loadDummyConfig();
     const enabled = getEnabledChannelNames(config);
 
-    expect(enabled).toHaveLength(20);
+    expect(enabled).toHaveLength(21);
     expect(enabled).toEqual([...CHANNEL_NAMES]);
     for (const name of CHANNEL_NAMES) {
       expect(enabled).toContain(name);
@@ -261,6 +267,7 @@ describe("config enables all 20 channels", () => {
       "signal",
       "teams",
       "googlechat",
+      "weixin",
     ]);
   });
 
@@ -291,12 +298,12 @@ describe("config enables all 20 channels", () => {
 });
 
 describe("createEnabledAdapters", () => {
-  it("instantiates all 20 adapters with zero errors and matching names", async () => {
+  it("instantiates all 21 adapters with zero errors and matching names", async () => {
     const config = loadDummyConfig();
     const { adapters, errors } = await createEnabledAdapters(config);
 
     expect(errors).toEqual({});
-    expect(adapters).toHaveLength(20);
+    expect(adapters).toHaveLength(21);
     expect(adapters.map((adapter) => adapter.name)).toEqual([...CHANNEL_NAMES]);
     for (const adapter of adapters) {
       expect(adapter.isConnected()).toBe(false);
@@ -320,10 +327,10 @@ describe("createEnabledAdapters", () => {
 });
 
 describe("per-channel allowlist isolation", () => {
-  it("keeps each non-photon allowlist separate across all 19 channels", () => {
+  it("keeps each non-photon allowlist separate across all 20 channels", () => {
     const config = loadDummyConfig();
 
-    expect(NON_PHOTON_CHANNELS).toHaveLength(19);
+    expect(NON_PHOTON_CHANNELS).toHaveLength(20);
     for (const channel of NON_PHOTON_CHANNELS) {
       const users = [...getChannelAllowedUsers(config, channel)];
       expect(users, channel).toEqual([ALLOWED_USER_BY_CHANNEL[channel]]);

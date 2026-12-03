@@ -1,6 +1,6 @@
 # 🚀 3-Minute Quick Start & Platform Setup Guide
 
-> Turn your local **Google Antigravity CLI (`agy acp`)** into an always-on assistant on **20 chat platforms** — no public domain, no port forwarding, no reverse proxy for most channels.
+> Turn your local **Google Antigravity CLI (`agy acp`)** into an always-on assistant on **21 chat platforms** — no public domain, no port forwarding, no reverse proxy for most channels.
 >
 > 中文提示：本指南面向第一次使用的同学，照抄命令即可。多数平台 3 分钟内就能跑通，所有密钥只写入本地 `.env`，永不提交到 Git。
 
@@ -68,7 +68,7 @@ pnpm cli start
 | :--- | :--- | :--- |
 | 1 | `pnpm setup` (`pnpm cli init`) | Writes `.env`, picks a channel, sets your allowlist. |
 | 2 | `pnpm build` | Compiles `src/` to `dist/` (required by `pnpm cli start`). |
-| 3 | `pnpm cli doctor` | Prints `[OK]` / `[WARN]` / `[FAIL]` for Node, `agy`, all 20 channels, allowlist, health port, and PID lock. Exits non-zero on failures. |
+| 3 | `pnpm cli doctor` | Prints `[OK]` / `[WARN]` / `[FAIL]` for Node, `agy`, all 21 channels, allowlist, health port, and PID lock. Exits non-zero on failures. |
 | 4 | `pnpm cli start` | Launches the gateway detached, writes `data/gateway.pid`, logs to `logs/gateway.log`. |
 
 ### Your first conversation / 第一次对话
@@ -244,7 +244,37 @@ ONEBOT_ACCESS_TOKEN=<ws-token-if-configured>
 
 > 中文提示：OneBot 适配器是 **客户端**，由网关主动连接你的 NapCat / LLOneBot / Lagrange，因此同样无需公网域名。QQ 官方机器人请改用 `QQBOT_APP_ID` + `QQBOT_CLIENT_SECRET`。
 
-### 8) More platforms / 更多平台（简要指引）
+### 8) Personal WeChat / 个人微信 (`weixin`, Tencent iLink Bot API)
+
+This connects a **personal WeChat** account through Tencent's **iLink Bot API**, the same backend used by Tencent's official `openclaw-weixin` plugin. It is **not** WeCom (企业微信, see `wecom`). The gateway long-polls `ilinkai.weixin.qq.com`, so no public domain or inbound port is needed.
+
+1. Run the QR login and scan the printed QR link with WeChat (微信 → 扫一扫), then confirm on your phone. If WeChat shows a PIN, type it into the terminal.
+
+   ```bash
+   pnpm cli weixin-login          # prints WEIXIN_* lines to paste into .env
+   pnpm cli weixin-login --save   # or writes them into ./.env (mode 0600)
+   ```
+
+   The login prints the QR content as a URL. If your terminal cannot show a QR image, open the URL on another screen or render it with a QR tool (for example `npx qrcode-terminal '<url>'`).
+2. Restart the gateway. The sync cursor and each contact's `context_token` are kept under `<DATA_DIR>/weixin/`, so a restart resumes where it stopped.
+
+Minimal `.env`:
+
+```env
+WEIXIN_BOT_TOKEN=<bot_token from weixin-login>
+WEIXIN_ACCOUNT_ID=<ilink_bot_id from weixin-login>
+WEIXIN_ALLOWED_USERS=<your ilink_user_id, e.g. xxx@im.wechat>
+```
+
+Optional: `WEIXIN_BASE_URL` (when the login returns a different API host), `WEIXIN_CDN_BASE_URL` (default `https://novac2c.cdn.weixin.qq.com/c2c`), `WEIXIN_CHANNEL_VERSION` (openclaw-weixin protocol version to declare, default `2.4.10`).
+
+What works: text in both directions (long replies are split into ~2000-character messages), `/commands` typed as text, a typing indicator, inbound images, files, videos and voice (voice uses WeChat's own transcript when present), and outbound images, videos and files through the encrypted CDN. Attachments that are too large (over 20 MB) or fail to download are reported to the agent as `[Attachment not received: <name> (too large | download failed)]`.
+
+Limits: **direct messages only** (an iLink bot account does not receive ordinary group messages), no buttons or native slash menus (WeChat has none for bots), and the bot can only reply to someone who has messaged it, because every reply must carry that contact's latest `context_token`. If the logs show `session expired (errcode -14)`, the adapter pauses for an hour; run `pnpm cli weixin-login` again if it keeps happening.
+
+> 中文提示：`weixin` 是**个人微信**（腾讯 iLink Bot API，与官方 `openclaw-weixin` 插件同一协议），不是企业微信。只支持**私聊**，收不到普通群消息；机器人只能回复给先给它发过消息的人。扫码登录后把输出的 `WEIXIN_*` 写进 `.env` 并重启即可，无需公网地址。
+
+### 9) More platforms / 更多平台（简要指引）
 
 | Platform | Where to get credentials | Minimal `.env` | Public endpoint? |
 | :--- | :--- | :--- | :--- |
@@ -256,7 +286,7 @@ ONEBOT_ACCESS_TOKEN=<ws-token-if-configured>
 
 More platforms are documented in the main [README channel table](../README.md#supported-channels--支持通道一览): WeCom (企业微信), LINE, Google Chat, IRC, Zulip, Rocket.Chat, Mattermost, and QQ Official Bot. Each is enabled purely by setting its credentials.
 
-> 中文提示：除 WhatsApp / Teams / WeCom / LINE / Google Chat 这类回调式平台外，其余 14 个通道都是**主动外连**，天然穿透 NAT，无需公网地址。
+> 中文提示：除 WhatsApp / Teams / WeCom / LINE / Google Chat 这类回调式平台外，其余 15 个通道都是**主动外连**，天然穿透 NAT，无需公网地址。
 
 ### Validate your configuration / 校验配置
 
