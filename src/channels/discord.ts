@@ -9,6 +9,12 @@ import type {
   OutboundMessage,
 } from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
+import {
+  buildDiscordCommandSpecs,
+  nativeCommandToText,
+  toDiscordCommandPayload,
+  type DiscordCommandOptionsLike,
+} from "./discord-commands.js";
 import { stripIdeFileLinks } from "./format.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "./media.js";
 import {
@@ -27,6 +33,12 @@ const DISCORD_EDIT_MAX_TEXT = 2000;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const MAX_CACHED_MESSAGES = 500;
 const READY_WAIT_MS = 15_000;
+const EPHEMERAL_FLAG = 64;
+
+/** Ids the adapter mints for interactions (`int:` buttons, `slash:` commands) are not Discord message ids. */
+function isRealMessageId(id: string | undefined): id is string {
+  return typeof id === "string" && id.length > 0 && !/^(?:int|slash):/.test(id);
+}
 
 /* ------------------------------------------------------------------------ *
  * Minimal structural views of the discord.js objects this adapter touches,
@@ -75,6 +87,9 @@ export interface DiscordButtonInteractionLike {
   user?: { id: string; bot?: boolean };
   message?: { id?: string };
   isButton?(): boolean;
+  isChatInputCommand?(): boolean;
+  commandName?: string;
+  options?: DiscordCommandOptionsLike | null;
   deferUpdate?(): Promise<unknown>;
   reply?(options: Record<string, unknown>): Promise<unknown>;
 }
@@ -96,6 +111,9 @@ export interface DiscordClientLike {
   login(token: string): Promise<unknown>;
   destroy(): Promise<void> | void;
   isReady?(): boolean;
+  application?: {
+    commands: { set(commands: unknown[], guildId?: string): Promise<unknown> };
+  } | null;
 }
 
 export type DiscordClientFactory = (config: {
@@ -178,6 +196,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private readonly mediaDir: string;
   private readonly useInboundMediaBridge: boolean;
   private readonly readyTimeoutMs: number;
+  private readonly slashCommands: boolean;
+  private readonly commandGuildIds: string[];
+  private readonly acpPassthrough?: ReadonlySet<string>;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
     string,
@@ -201,6 +222,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     // An injected downloader is a test seam; production uses the media bridge.
     this.useInboundMediaBridge = options.download === undefined;
     this.readyTimeoutMs = options.readyTimeoutMs ?? READY_WAIT_MS;
+    this.slashCommands = config.discord.slashCommands ?? true;
+    this.commandGuildIds = config.discord.commandGuildIds ?? [];
+    this.acpPassthrough = config.acpPassthroughCommands;
   }
 
   async start(onMessage: InboundHandler): Promise<void> {
@@ -228,6 +252,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       timer.unref?.();
       client.once("clientReady", () => {
         this.setConnected(true);
+        void this.syncNativeCommands(client).catch((err) => this.noteError(err));
         finish();
       });
     });
@@ -330,7 +355,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       payloads[payloads.length - 1]!.components = components;
     }
 
-    if (msg.replyToMessageId) {
+    if (isRealMessageId(msg.replyToMessageId)) {
       payloads[0]!.reply = {
         messageReference: msg.replyToMessageId,
         failIfNotExists: false,
@@ -374,10 +399,42 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     return rows;
   }
 
+  /**
+   * Register (or, when disabled, clear) the native slash commands. Global
+   * registration can take up to an hour to propagate; per-guild registration
+   * via DISCORD_COMMAND_GUILD_IDS is instant and clears the global set so the
+   * picker does not list every command twice.
+   */
+  async syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+    const commands = client?.application?.commands;
+    if (!commands || typeof commands.set !== "function") {
+      return;
+    }
+    const payload = this.slashCommands
+      ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough))
+      : [];
+    if (this.commandGuildIds.length > 0) {
+      for (const guildId of this.commandGuildIds) {
+        await commands.set(payload, guildId);
+      }
+      await commands.set([]);
+      return;
+    }
+    await commands.set(payload);
+  }
+
   private async handleInteraction(
     interaction: DiscordButtonInteractionLike,
   ): Promise<void> {
     if (!interaction || !interaction.id) {
+      return;
+    }
+    const isSlash =
+      typeof interaction.isChatInputCommand === "function"
+        ? interaction.isChatInputCommand()
+        : interaction.type === 2 && typeof interaction.commandName === "string";
+    if (isSlash) {
+      await this.handleSlashInteraction(interaction);
       return;
     }
     const isBtn =
@@ -423,6 +480,47 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     });
   }
 
+  /**
+   * A native slash command is acknowledged with an ephemeral echo (only the
+   * invoker sees it, so unauthorized or ignored invocations leak nothing) and
+   * then routed as the equivalent `/name args` text. Gateway replies arrive as
+   * normal channel messages.
+   */
+  private async handleSlashInteraction(
+    interaction: DiscordButtonInteractionLike,
+  ): Promise<void> {
+    if (this.dedupe.seen(`slash:${interaction.id}`)) {
+      return;
+    }
+    const name = interaction.commandName?.trim().toLowerCase();
+    const chatId = interaction.channelId;
+    if (!name || !chatId || !interaction.user || interaction.user.bot) {
+      return;
+    }
+    const text = nativeCommandToText(name, interaction.options);
+    if (typeof interaction.reply === "function") {
+      await interaction
+        .reply({
+          content: `› ${text}`.slice(0, DISCORD_EDIT_MAX_TEXT),
+          flags: EPHEMERAL_FLAG,
+          allowedMentions: { parse: [] },
+        })
+        .catch((err) => this.noteError(err));
+    }
+    await this.emit({
+      id: `slash:${interaction.id}`,
+      channel: this.name,
+      chatId,
+      senderId: interaction.user.id,
+      isGroup: Boolean(interaction.guildId),
+      text,
+      attachments: [],
+      timestamp: Date.now(),
+      mentionsBot: true,
+      raw: interaction,
+    });
+  }
+
   async sendTyping(chatId: string, active: boolean): Promise<void> {
     if (!active) {
       return;
@@ -436,6 +534,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   }
 
   async react(chatId: string, messageId: string, emoji: string): Promise<void> {
+    if (!isRealMessageId(messageId)) {
+      return;
+    }
     try {
       const cached = this.recentMessages.get(messageId);
       const message = cached?.message ?? (await this.fetchMessage(chatId, messageId));

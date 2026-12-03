@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Discord native slash commands**: the Discord adapter now registers the gateway's commands (and enabled ACP passthrough commands) as application commands on connect, with descriptions, argument hints and choice lists (`/busy`, `/approve`, `/verbose`, `/progress`, `/effort`, `/mode`, `/approvals`). An invocation is acknowledged with an ephemeral echo and routed as the equivalent typed `/command`, so authorization, group gating and command handling are unchanged. New env: `DISCORD_SLASH_COMMANDS` (default `true`; `false` removes the registered commands) and `DISCORD_COMMAND_GUILD_IDS` (instant per-guild registration; clears the global set to avoid duplicates). The bot invite needs the `applications.commands` scope.
+
+### Fixed
+
+- Discord no longer sends a reply reference or reaction for synthetic interaction ids (`int:` button clicks, `slash:` commands), which Discord rejects as invalid snowflakes.
+
 ## [0.4.4] - 2026-12-02
 
 ### Native ACP Compaction, Slash Passthrough, Rich Chat UX & Windows Hidden Service

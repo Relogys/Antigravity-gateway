@@ -1,0 +1,244 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { GatewayConfig } from "../src/config.js";
+import { loadConfig } from "../src/config.js";
+import type { InboundMessage } from "../src/types.js";
+import { DiscordChannelAdapter } from "../src/channels/discord.js";
+import {
+  DISCORD_GATEWAY_COMMANDS,
+  buildDiscordCommandSpecs,
+  nativeCommandToText,
+  toDiscordCommandPayload,
+} from "../src/channels/discord-commands.js";
+
+let tmp: string;
+
+beforeEach(async () => {
+  tmp = await mkdtemp(path.join(os.tmpdir(), "agw-discord-slash-"));
+});
+
+afterEach(async () => {
+  await rm(tmp, { recursive: true, force: true });
+});
+
+function makeConfig(discord: Partial<NonNullable<GatewayConfig["discord"]>> = {}): GatewayConfig {
+  return {
+    allowedSenders: new Set(),
+    allowGroups: true,
+    groupMentionPatterns: [],
+    agyBin: "agy",
+    defaultCwd: tmp,
+    approvalMode: "auto",
+    healthEnabled: false,
+    healthHost: "127.0.0.1",
+    healthPort: 0,
+    quotaWarnThreshold: 0.1,
+    dataDir: tmp,
+    logLevel: "error",
+    acpPassthroughCommands: new Set(["*", "swarm", "plan"]),
+    discord: { botToken: "tok", allowedUsers: new Set(), allowGuilds: true, ...discord },
+  } as GatewayConfig;
+}
+
+class FakeChannel {
+  sent: Array<Record<string, unknown>> = [];
+  async send(options: Record<string, unknown>) {
+    this.sent.push(options);
+    return { id: "900000000000000001" };
+  }
+}
+
+class FakeClient extends EventEmitter {
+  user = { id: "111111111111111111" };
+  channel = new FakeChannel();
+  channels = { fetch: async () => this.channel };
+  sets: Array<{ commands: unknown[]; guildId?: string }> = [];
+  application = {
+    commands: {
+      set: async (commands: unknown[], guildId?: string) => {
+        this.sets.push({ commands, guildId });
+        return commands;
+      },
+    },
+  };
+  async login() {
+    queueMicrotask(() => this.emit("clientReady"));
+  }
+  async destroy() {}
+  isReady() {
+    return false;
+  }
+}
+
+async function started(config: GatewayConfig) {
+  const client = new FakeClient();
+  const adapter = new DiscordChannelAdapter(config, {
+    clientFactory: () => client,
+    download: async () => Buffer.from(""),
+    readyTimeoutMs: 500,
+  });
+  const received: InboundMessage[] = [];
+  await adapter.start((m) => void received.push(m));
+  await new Promise((r) => setTimeout(r, 10));
+  return { client, adapter, received };
+}
+
+function slash(
+  commandName: string,
+  options: Array<{ name: string; value: unknown }> = [],
+  extra: Record<string, unknown> = {},
+) {
+  const replies: Array<Record<string, unknown>> = [];
+  return {
+    replies,
+    interaction: {
+      id: `2${Math.floor(Math.random() * 1e15)}`,
+      type: 2,
+      commandName,
+      options: { data: options },
+      channelId: "222222222222222222",
+      guildId: null,
+      user: { id: "333333333333333333", bot: false },
+      isChatInputCommand: () => true,
+      isButton: () => false,
+      reply: async (o: Record<string, unknown>) => {
+        replies.push(o);
+      },
+      ...extra,
+    },
+  };
+}
+
+describe("Discord native command specs", () => {
+  it("produces valid Discord command payloads", () => {
+    const payload = toDiscordCommandPayload(buildDiscordCommandSpecs(new Set(["*", "swarm"])));
+    const names = payload.map((c) => c.name as string);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toContain("status");
+    expect(names).toContain("swarm");
+    expect(names).not.toContain("*");
+    expect(names).not.toContain("q"); // aliases stay text-only
+    for (const cmd of payload) {
+      expect(cmd.name).toMatch(/^[a-z0-9_-]{1,32}$/);
+      expect((cmd.description as string).length).toBeLessThanOrEqual(100);
+      for (const opt of (cmd.options as Array<Record<string, unknown>>) ?? []) {
+        expect(opt.type).toBe(3);
+        expect((opt.description as string).length).toBeLessThanOrEqual(100);
+      }
+    }
+    const busy = payload.find((c) => c.name === "busy")!;
+    expect((busy.options as any)[0].choices.map((c: any) => c.value)).toEqual([
+      "steer",
+      "queue",
+      "interrupt",
+    ]);
+  });
+
+  it("covers every canonical gateway command once", () => {
+    const names = DISCORD_GATEWAY_COMMANDS.map((c) => c.name);
+    expect(names).toEqual(expect.arrayContaining(["help", "stop", "new", "approve", "deny", "loop", "cwd"]));
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("maps a native invocation back to router text", () => {
+    expect(nativeCommandToText("status")).toBe("/status");
+    expect(nativeCommandToText("model", { data: [{ name: "slug", value: " gemini-x " }] })).toBe(
+      "/model gemini-x",
+    );
+    expect(nativeCommandToText("new", { data: [{ name: "title", value: "" }] })).toBe("/new");
+  });
+});
+
+describe("Discord native command adapter", () => {
+  it("registers commands globally on ready", async () => {
+    const { client, adapter } = await started(makeConfig());
+    expect(client.sets).toHaveLength(1);
+    expect(client.sets[0]!.guildId).toBeUndefined();
+    expect((client.sets[0]!.commands as any[]).some((c) => c.name === "plan")).toBe(true);
+    await adapter.stop();
+  });
+
+  it("registers per guild and clears the global set when guild ids are given", async () => {
+    const { client, adapter } = await started(
+      makeConfig({ commandGuildIds: ["444444444444444444", "555555555555555555"] }),
+    );
+    expect(client.sets.map((s) => s.guildId)).toEqual([
+      "444444444444444444",
+      "555555555555555555",
+      undefined,
+    ]);
+    expect(client.sets[2]!.commands).toEqual([]);
+    await adapter.stop();
+  });
+
+  it("clears registered commands when disabled", async () => {
+    const { client, adapter } = await started(makeConfig({ slashCommands: false }));
+    expect(client.sets).toEqual([{ commands: [], guildId: undefined }]);
+    await adapter.stop();
+  });
+
+  it("acks ephemerally and emits the equivalent text command", async () => {
+    const { client, adapter, received } = await started(makeConfig());
+    const { interaction, replies } = slash("approve", [{ name: "scope", value: "session" }]);
+    client.emit("interactionCreate", interaction);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatchObject({ content: "› /approve session", flags: 64 });
+    expect(received).toHaveLength(1);
+    expect(received[0]).toMatchObject({
+      text: "/approve session",
+      chatId: "222222222222222222",
+      senderId: "333333333333333333",
+      isGroup: false,
+      mentionsBot: true,
+    });
+    // Duplicate delivery is ignored.
+    client.emit("interactionCreate", interaction);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(received).toHaveLength(1);
+    await adapter.stop();
+  });
+
+  it("does not reference or react to synthetic interaction ids", async () => {
+    const { client, adapter } = await started(makeConfig());
+    await adapter.sendMessage({ chatId: "222222222222222222", text: "ok", replyToMessageId: "slash:1" });
+    expect(client.channel.sent[0]).toEqual({ content: "ok" });
+    await adapter.react("222222222222222222", "slash:1", "👍");
+    expect(adapter.getStats().lastError).toBeUndefined();
+    await adapter.sendMessage({
+      chatId: "222222222222222222",
+      text: "re",
+      replyToMessageId: "666666666666666666",
+    });
+    expect(client.channel.sent[1]).toMatchObject({
+      reply: { messageReference: "666666666666666666" },
+    });
+    await adapter.stop();
+  });
+});
+
+describe("Discord slash command config", () => {
+  it("parses DISCORD_SLASH_COMMANDS and DISCORD_COMMAND_GUILD_IDS", () => {
+    const on = loadConfig(
+      { DISCORD_BOT_TOKEN: "t", DATA_DIR: tmp, DEFAULT_CWD: tmp },
+      { loadDotenv: false },
+    );
+    expect(on.discord?.slashCommands).toBe(true);
+    expect(on.discord?.commandGuildIds).toEqual([]);
+    const off = loadConfig(
+      {
+        DISCORD_BOT_TOKEN: "t",
+        DATA_DIR: tmp,
+        DEFAULT_CWD: tmp,
+        DISCORD_SLASH_COMMANDS: "false",
+        DISCORD_COMMAND_GUILD_IDS: "444444444444444444, bad, 555555555555555555",
+      },
+      { loadDotenv: false },
+    );
+    expect(off.discord?.slashCommands).toBe(false);
+    expect(off.discord?.commandGuildIds).toEqual(["444444444444444444", "555555555555555555"]);
+  });
+});
