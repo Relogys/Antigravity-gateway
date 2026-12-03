@@ -150,6 +150,16 @@ async function main(): Promise<void> {
         await router?.notifyPermission(chatId, perm);
       },
     });
+    // Keep Discord's native slash picker in sync with commands `agy acp` advertises.
+    backend.onAvailableCommandsChanged((names) => {
+      for (const adapter of adapters) {
+        const sync = (adapter as { updateAdvertisedCommands?: (n: string[]) => Promise<void> })
+          .updateAdvertisedCommands;
+        if (typeof sync === "function") {
+          void sync.call(adapter, names).catch(() => {});
+        }
+      }
+    });
     scheduler = new LoopScheduler({ store, channel });
     router = new GatewayRouter({
       config,

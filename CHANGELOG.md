@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Discord native slash commands**: the Discord adapter now registers the gateway's commands (and enabled ACP passthrough commands) as application commands on connect, with descriptions, argument hints and choice lists (`/busy`, `/approve`, `/verbose`, `/progress`, `/effort`, `/mode`, `/approvals`). An invocation is acknowledged with an ephemeral echo and routed as the equivalent typed `/command`, so authorization, group gating and command handling are unchanged. The picker follows the router's effective passthrough allowlist: under the default `ACP_PASSTHROUGH_COMMANDS` (`*`) commands advertised by `agy acp` (`available_commands_update`) are registered as they arrive, while an explicit allowlist exposes only the listed names. Guilds that received commands are remembered in `<DATA_DIR>/discord-command-guilds.json`, so removing a guild id, switching to global registration, or setting `DISCORD_SLASH_COMMANDS=false` clears the old guild commands. New env: `DISCORD_SLASH_COMMANDS` (default `true`; `false` removes the registered commands) and `DISCORD_COMMAND_GUILD_IDS` (instant per-guild registration; clears the global set to avoid duplicates). The bot invite needs the `applications.commands` scope.
+- **Discord button pickers for choice commands**: invoking `/busy`, `/approve`, `/verbose`, `/progress`, `/effort`, `/mode` or `/approvals` from the picker without an argument replies with an ephemeral row of buttons (each choice, plus `Current` and `Cancel`); a click closes the picker in place and routes the equivalent `/command choice` through the normal authorization path. Button ids are validated against the declared commands and choices (fail closed), and unknown buttons are now acknowledged instead of showing Discord's "interaction failed".
+
+### Fixed
+
+- **Discord outbound messages no longer ping**: every message the gateway sends sets `allowedMentions: { parse: [] }`, so `@everyone`, `@here`, role or user mentions in agent output are rendered but never notify.
+- **Discord attachments that cannot be read are no longer dropped silently**: a failed download or an oversize file adds `[Attachment not received: <name> (too large | download failed)]` to the inbound text, so attachment-only messages still reach the agent (through the normal authorization and group gating) and it can tell the sender.
+- Discord no longer sends a reply reference or reaction for synthetic interaction ids (`int:` button clicks, `slash:` commands), which Discord rejects as invalid snowflakes.
+
 ## [0.4.4] - 2026-12-02
 
 ### Native ACP Compaction, Slash Passthrough, Rich Chat UX & Windows Hidden Service

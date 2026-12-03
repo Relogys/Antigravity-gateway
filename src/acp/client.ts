@@ -219,6 +219,7 @@ export class AgyAcpClient {
   private cachedConfigOptions: SessionConfigOption[] = [];
   private cachedModelCatalog: ModelCatalogEntry[] = [];
   private cachedAvailableCommands: string[] = [];
+  private readonly availableCommandsListeners = new Set<(names: string[]) => void>();
   private catalogPromise: Promise<ModelCatalogEntry[]> | null = null;
 
   constructor(private readonly options: AgyAcpClientOptions) {}
@@ -254,6 +255,12 @@ export class AgyAcpClient {
   /** Slash command names advertised by `agy acp` via `available_commands_update` (lowercased, no leading `/`). */
   getAvailableCommands(): string[] {
     return [...this.cachedAvailableCommands];
+  }
+
+  /** Subscribe to `available_commands_update`; returns an unsubscribe function. */
+  onAvailableCommandsChanged(listener: (names: string[]) => void): () => void {
+    this.availableCommandsListeners.add(listener);
+    return () => this.availableCommandsListeners.delete(listener);
   }
 
   /** Shallow copy of the live model catalog hydrated from the most recent session metadata. */
@@ -483,6 +490,13 @@ export class AgyAcpClient {
       this.cachedAvailableCommands = (update.availableCommands ?? [])
         .map((command) => command.name.trim().toLowerCase().replace(/^\/+/, ""))
         .filter((name) => name.length > 0);
+      for (const listener of this.availableCommandsListeners) {
+        try {
+          listener([...this.cachedAvailableCommands]);
+        } catch {
+          // A listener must never break ACP update handling.
+        }
+      }
       return;
     }
 

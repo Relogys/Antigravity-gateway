@@ -56,6 +56,7 @@ export interface AgyAcpClientLike {
   getAvailableEfforts(): string[];
   getAvailableModes(): string[];
   getAvailableCommands?(): string[];
+  onAvailableCommandsChanged?(listener: (names: string[]) => void): () => void;
   getModelCatalog?(): ModelCatalogEntry[];
   ensureCatalogLoaded?(cwd: string): Promise<ModelCatalogEntry[]>;
   getSessionUsage?(sessionId: string): SessionContextUsage | undefined;
@@ -476,6 +477,11 @@ export class AgyAgentBackend implements AgentBackend {
   /** Slash command names advertised by the ACP agent (lowercased, no leading `/`). */
   getAvailableCommands(): string[] {
     return this.client.getAvailableCommands?.() ?? [];
+  }
+
+  /** Forward ACP `available_commands_update` changes (e.g. to refresh Discord's slash picker). */
+  onAvailableCommandsChanged(listener: (names: string[]) => void): () => void {
+    return this.client.onAvailableCommandsChanged?.(listener) ?? (() => {});
   }
 
   async getModelCatalog(): Promise<ModelCatalogEntry[]> {

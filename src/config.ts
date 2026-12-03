@@ -393,6 +393,8 @@ const envSchema = z.object({
   DISCORD_BOT_TOKEN: optionalString,
   DISCORD_ALLOWED_USERS: optionalString,
   DISCORD_ALLOW_GUILDS: optionalString,
+  DISCORD_SLASH_COMMANDS: optionalString,
+  DISCORD_COMMAND_GUILD_IDS: optionalString,
 
   SLACK_BOT_TOKEN: optionalString,
   SLACK_APP_TOKEN: optionalString,
@@ -538,6 +540,10 @@ export interface DiscordConfig {
   botToken: string;
   allowedUsers: Set<string>;
   allowGuilds: boolean;
+  /** Register native Discord application (slash) commands. Default true. */
+  slashCommands?: boolean;
+  /** Register slash commands per guild (instant) instead of globally. */
+  commandGuildIds?: string[];
 }
 
 export interface SlackConfig {
@@ -1036,6 +1042,11 @@ export function loadConfig(
           botToken: discordToken,
           allowedUsers: parseAllowedUsers(parsed.DISCORD_ALLOWED_USERS),
           allowGuilds: parseBoolEnv(parsed.DISCORD_ALLOW_GUILDS, false),
+          slashCommands: parseBoolEnv(parsed.DISCORD_SLASH_COMMANDS, true),
+          commandGuildIds: (parsed.DISCORD_COMMAND_GUILD_IDS ?? "")
+            .split(/[,;\s]+/)
+            .map((id) => id.trim())
+            .filter((id) => /^\d{5,25}$/.test(id)),
         }
       : undefined,
     slack:

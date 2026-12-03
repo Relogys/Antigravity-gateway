@@ -1,3 +1,4 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -9,6 +10,15 @@ import type {
   OutboundMessage,
 } from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
+import {
+  buildDiscordCommandSpecs,
+  nativeCommandToText,
+  toDiscordCommandPayload,
+  type DiscordCommandOptionsLike,
+  buildChoicePicker,
+  commandButtonToText,
+  needsChoicePicker,
+} from "./discord-commands.js";
 import { stripIdeFileLinks } from "./format.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "./media.js";
 import {
@@ -27,6 +37,17 @@ const DISCORD_EDIT_MAX_TEXT = 2000;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const MAX_CACHED_MESSAGES = 500;
 const READY_WAIT_MS = 15_000;
+const EPHEMERAL_FLAG = 64;
+
+/** Ids the adapter mints for interactions (`int:` buttons, `slash:` commands) are not Discord message ids. */
+function isRealMessageId(id: string | undefined): id is string {
+  return typeof id === "string" && id.length > 0 && !/^(?:int|slash):/.test(id);
+}
+
+function describeSkippedAttachment(name: string, err: unknown): string {
+  const reason = err instanceof Error && /exceeds/i.test(err.message) ? "too large" : "download failed";
+  return `${name.replace(/[\r\n\]]/g, " ").slice(0, 100)} (${reason})`;
+}
 
 /* ------------------------------------------------------------------------ *
  * Minimal structural views of the discord.js objects this adapter touches,
@@ -75,7 +96,11 @@ export interface DiscordButtonInteractionLike {
   user?: { id: string; bot?: boolean };
   message?: { id?: string };
   isButton?(): boolean;
+  isChatInputCommand?(): boolean;
+  commandName?: string;
+  options?: DiscordCommandOptionsLike | null;
   deferUpdate?(): Promise<unknown>;
+  update?(options: Record<string, unknown>): Promise<unknown>;
   reply?(options: Record<string, unknown>): Promise<unknown>;
 }
 
@@ -96,6 +121,9 @@ export interface DiscordClientLike {
   login(token: string): Promise<unknown>;
   destroy(): Promise<void> | void;
   isReady?(): boolean;
+  application?: {
+    commands: { set(commands: unknown[], guildId?: string): Promise<unknown> };
+  } | null;
 }
 
 export type DiscordClientFactory = (config: {
@@ -109,6 +137,8 @@ export interface DiscordAdapterOptions {
   mediaDir?: string;
   /** Max wait for the gateway "ready" event after login (ms). */
   readyTimeoutMs?: number;
+  /** Where the guild ids that received slash commands are remembered (default: `<dataDir>/discord-command-guilds.json`). */
+  commandScopeFile?: string;
 }
 
 async function defaultClientFactory(): Promise<DiscordClientLike> {
@@ -178,6 +208,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private readonly mediaDir: string;
   private readonly useInboundMediaBridge: boolean;
   private readonly readyTimeoutMs: number;
+  private readonly slashCommands: boolean;
+  private readonly commandGuildIds: string[];
+  private readonly acpPassthrough?: ReadonlySet<string>;
+  private advertisedCommands: string[] = [];
+  private readonly commandScopeFile: string;
+  private commandsSynced = false;
+  private lastCommandKey?: string;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
     string,
@@ -198,9 +235,14 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.download = options.download ?? downloadToBuffer;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.commandScopeFile =
+      options.commandScopeFile ?? path.join(config.dataDir, "discord-command-guilds.json");
     // An injected downloader is a test seam; production uses the media bridge.
     this.useInboundMediaBridge = options.download === undefined;
     this.readyTimeoutMs = options.readyTimeoutMs ?? READY_WAIT_MS;
+    this.slashCommands = config.discord.slashCommands ?? true;
+    this.commandGuildIds = config.discord.commandGuildIds ?? [];
+    this.acpPassthrough = config.acpPassthroughCommands;
   }
 
   async start(onMessage: InboundHandler): Promise<void> {
@@ -228,6 +270,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       timer.unref?.();
       client.once("clientReady", () => {
         this.setConnected(true);
+        void this.syncNativeCommands(client).catch((err) => this.noteError(err));
         finish();
       });
     });
@@ -330,12 +373,16 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       payloads[payloads.length - 1]!.components = components;
     }
 
-    if (msg.replyToMessageId) {
+    // Agent output must never ping @everyone/@here, roles or users.
+    for (const payload of payloads) {
+      payload.allowedMentions = { parse: [] };
+    }
+    if (isRealMessageId(msg.replyToMessageId)) {
       payloads[0]!.reply = {
         messageReference: msg.replyToMessageId,
         failIfNotExists: false,
       };
-      payloads[0]!.allowedMentions = { repliedUser: false };
+      payloads[0]!.allowedMentions = { parse: [], repliedUser: false };
     }
 
     let lastId: string | undefined;
@@ -374,10 +421,94 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     return rows;
   }
 
+  /**
+   * Register (or, when disabled, clear) the native slash commands. Global
+   * registration can take up to an hour to propagate; per-guild registration
+   * via DISCORD_COMMAND_GUILD_IDS is instant and clears the global set so the
+   * picker does not list every command twice.
+   */
+  async syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+    const commands = client?.application?.commands;
+    if (!commands || typeof commands.set !== "function") {
+      return;
+    }
+    const payload = this.slashCommands
+      ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands))
+      : [];
+    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
+    this.commandsSynced = true;
+
+    // Guilds that got commands on an earlier run. Clearing them when the guild
+    // list shrinks, moves to global, or slash commands are disabled keeps the
+    // documented DISCORD_SLASH_COMMANDS=false guarantee and avoids duplicates.
+    const previous = await this.readCommandGuilds();
+    const target = this.slashCommands ? this.commandGuildIds : [];
+    for (const guildId of previous) {
+      if (!target.includes(guildId)) {
+        await commands.set([], guildId);
+      }
+    }
+    if (target.length > 0) {
+      for (const guildId of target) {
+        await commands.set(payload, guildId);
+      }
+      await commands.set([]);
+    } else {
+      await commands.set(payload);
+    }
+    await this.writeCommandGuilds(target);
+  }
+
+  private async readCommandGuilds(): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(await readFile(this.commandScopeFile, "utf8")) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((g): g is string => typeof g === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeCommandGuilds(guildIds: readonly string[]): Promise<void> {
+    try {
+      await mkdir(path.dirname(this.commandScopeFile), { recursive: true });
+      await writeFile(this.commandScopeFile, JSON.stringify([...guildIds]), "utf8");
+    } catch (err) {
+      this.noteError(err);
+    }
+  }
+
+  /**
+   * Called when `agy acp` advertises its slash commands. Under the default
+   * `ACP_PASSTHROUGH_COMMANDS` (`*`) the router accepts these, so they are
+   * added to the picker too; an explicit allowlist ignores them. Re-registers
+   * only when the resulting command set actually changes.
+   */
+  async updateAdvertisedCommands(names: readonly string[]): Promise<void> {
+    this.advertisedCommands = [...names];
+    if (!this.slashCommands || !this.commandsSynced) {
+      return; // the clientReady sync will pick them up
+    }
+    const key = JSON.stringify(
+      buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands).map((c) => c.name),
+    );
+    if (key === this.lastCommandKey) {
+      return;
+    }
+    await this.syncNativeCommands().catch((err) => this.noteError(err));
+  }
+
   private async handleInteraction(
     interaction: DiscordButtonInteractionLike,
   ): Promise<void> {
     if (!interaction || !interaction.id) {
+      return;
+    }
+    const isSlash =
+      typeof interaction.isChatInputCommand === "function"
+        ? interaction.isChatInputCommand()
+        : interaction.type === 2 && typeof interaction.commandName === "string";
+    if (isSlash) {
+      await this.handleSlashInteraction(interaction);
       return;
     }
     const isBtn =
@@ -393,15 +524,35 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     if (!interaction.user || interaction.user.bot) {
       return;
     }
-    const command = actionCallbackToCommand(interaction.customId ?? "");
-    if (!command) {
-      return;
-    }
-
-    if (typeof interaction.deferUpdate === "function") {
-      await interaction.deferUpdate().catch(() => {});
-    } else if (typeof interaction.reply === "function") {
-      await interaction.reply({ content: "Sent", flags: 64 }).catch(() => {});
+    const customId = interaction.customId ?? "";
+    const picked = commandButtonToText(customId);
+    let command: string | undefined;
+    if (picked) {
+      // Picker buttons live on an ephemeral message: close it in place so the
+      // choice cannot be clicked twice, then route like a typed command.
+      const content =
+        picked.kind === "command" ? `› ${picked.text}` : picked.kind === "cancel" ? "Cancelled" : "This button has expired.";
+      await this.ackComponent(interaction, { content, components: [], allowedMentions: { parse: [] } });
+      if (picked.kind !== "command") {
+        return;
+      }
+      command = picked.text;
+    } else {
+      command = actionCallbackToCommand(customId);
+      if (!command) {
+        // Unknown button: acknowledge so Discord does not show "interaction failed".
+        if (typeof interaction.reply === "function") {
+          await interaction
+            .reply({ content: "This button is no longer supported.", flags: EPHEMERAL_FLAG })
+            .catch((err) => this.noteError(err));
+        }
+        return;
+      }
+      if (typeof interaction.deferUpdate === "function") {
+        await interaction.deferUpdate().catch(() => {});
+      } else if (typeof interaction.reply === "function") {
+        await interaction.reply({ content: "Sent", flags: EPHEMERAL_FLAG }).catch(() => {});
+      }
     }
 
     const chatId = interaction.channelId;
@@ -423,6 +574,67 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     });
   }
 
+  private async ackComponent(
+    interaction: DiscordButtonInteractionLike,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    if (typeof interaction.update === "function") {
+      await interaction.update(payload).catch((err) => this.noteError(err));
+    } else if (typeof interaction.deferUpdate === "function") {
+      await interaction.deferUpdate().catch(() => {});
+    }
+  }
+
+  /**
+   * A native slash command is acknowledged with an ephemeral echo (only the
+   * invoker sees it, so unauthorized or ignored invocations leak nothing) and
+   * then routed as the equivalent `/name args` text. Gateway replies arrive as
+   * normal channel messages.
+   */
+  private async handleSlashInteraction(
+    interaction: DiscordButtonInteractionLike,
+  ): Promise<void> {
+    if (this.dedupe.seen(`slash:${interaction.id}`)) {
+      return;
+    }
+    const name = interaction.commandName?.trim().toLowerCase();
+    const chatId = interaction.channelId;
+    if (!name || !chatId || !interaction.user || interaction.user.bot) {
+      return;
+    }
+    if (needsChoicePicker(name, interaction.options)) {
+      const picker = buildChoicePicker(name);
+      if (picker && typeof interaction.reply === "function") {
+        await interaction
+          .reply({ ...picker, flags: EPHEMERAL_FLAG, allowedMentions: { parse: [] } })
+          .catch((err) => this.noteError(err));
+        return;
+      }
+    }
+    const text = nativeCommandToText(name, interaction.options);
+    if (typeof interaction.reply === "function") {
+      await interaction
+        .reply({
+          content: `› ${text}`.slice(0, DISCORD_EDIT_MAX_TEXT),
+          flags: EPHEMERAL_FLAG,
+          allowedMentions: { parse: [] },
+        })
+        .catch((err) => this.noteError(err));
+    }
+    await this.emit({
+      id: `slash:${interaction.id}`,
+      channel: this.name,
+      chatId,
+      senderId: interaction.user.id,
+      isGroup: Boolean(interaction.guildId),
+      text,
+      attachments: [],
+      timestamp: Date.now(),
+      mentionsBot: true,
+      raw: interaction,
+    });
+  }
+
   async sendTyping(chatId: string, active: boolean): Promise<void> {
     if (!active) {
       return;
@@ -436,6 +648,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   }
 
   async react(chatId: string, messageId: string, emoji: string): Promise<void> {
+    if (!isRealMessageId(messageId)) {
+      return;
+    }
     try {
       const cached = this.recentMessages.get(messageId);
       const message = cached?.message ?? (await this.fetchMessage(chatId, messageId));
@@ -465,6 +680,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     }
     const next =
       _options?.markdown === true ? stripIdeFileLinks(text) : text;
+    // Edits never trigger new mention notifications on Discord, so plain text is safe here.
     await message.edit(next.slice(0, DISCORD_EDIT_MAX_TEXT) || "…");
   }
 
@@ -503,7 +719,15 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     }
     text = text.trim();
 
-    const attachments = await this.collectAttachments(message);
+    const skipped: string[] = [];
+    const attachments = await this.collectAttachments(message, skipped);
+    if (skipped.length > 0) {
+      // Surface dropped files instead of silently losing them. This rides the
+      // normal inbound path, so authorization and group gating still apply and
+      // the agent can tell the sender what it could not read.
+      const note = `[Attachment not received: ${skipped.join("; ")}]`;
+      text = text ? `${text}\n\n${note}` : note;
+    }
     if (!text && attachments.length === 0) {
       return;
     }
@@ -532,9 +756,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     await this.emit(inbound);
   }
 
-  private async collectAttachments(message: DiscordMessageLike): Promise<InboundAttachment[]> {
+  private async collectAttachments(
+    message: DiscordMessageLike,
+    skipped: string[] = [],
+  ): Promise<InboundAttachment[]> {
     const out: InboundAttachment[] = [];
     for (const att of iterateAttachments(message.attachments)) {
+      const label = att.name || "attachment";
       if (this.useInboundMediaBridge && isInboundImage(att)) {
         try {
           if ((att.size ?? 0) > MAX_INBOUND_MEDIA_BYTES) {
@@ -558,6 +786,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
           } as InboundAttachment);
         } catch (err) {
           this.noteError(err);
+          skipped.push(describeSkippedAttachment(label, err));
         }
         continue;
       }
@@ -586,6 +815,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
         });
       } catch (err) {
         this.noteError(err);
+        skipped.push(describeSkippedAttachment(label, err));
       }
     }
     return out;
