@@ -178,6 +178,48 @@ describe("Discord native command adapter", () => {
     await adapter.stop();
   });
 
+  it("clears old guild commands when switching from guild to global registration", async () => {
+    const guilds = ["444444444444444444", "555555555555555555"];
+    const first = await started(makeConfig({ commandGuildIds: guilds }));
+    await first.adapter.stop();
+    const { client, adapter } = await started(makeConfig());
+    expect(client.sets.map((s) => [s.guildId, (s.commands as unknown[]).length === 0])).toEqual([
+      ["444444444444444444", true],
+      ["555555555555555555", true],
+      [undefined, false],
+    ]);
+    await adapter.stop();
+    // Already cleaned: the next restart only touches the global scope.
+    const again = await started(makeConfig());
+    expect(again.client.sets.map((s) => s.guildId)).toEqual([undefined]);
+    await again.adapter.stop();
+  });
+
+  it("clears old guild commands when disabled after guild ids are removed", async () => {
+    const first = await started(makeConfig({ commandGuildIds: ["444444444444444444"] }));
+    await first.adapter.stop();
+    const { client, adapter } = await started(makeConfig({ slashCommands: false }));
+    expect(client.sets).toEqual([
+      { commands: [], guildId: "444444444444444444" },
+      { commands: [], guildId: undefined },
+    ]);
+    await adapter.stop();
+  });
+
+  it("drops only the guilds removed from the list", async () => {
+    const first = await started(
+      makeConfig({ commandGuildIds: ["444444444444444444", "555555555555555555"] }),
+    );
+    await first.adapter.stop();
+    const { client, adapter } = await started(makeConfig({ commandGuildIds: ["555555555555555555"] }));
+    expect(client.sets.map((s) => [s.guildId, (s.commands as unknown[]).length === 0])).toEqual([
+      ["444444444444444444", true],
+      ["555555555555555555", false],
+      [undefined, true],
+    ]);
+    await adapter.stop();
+  });
+
   it("clears registered commands when disabled", async () => {
     const { client, adapter } = await started(makeConfig({ slashCommands: false }));
     expect(client.sets).toEqual([{ commands: [], guildId: undefined }]);

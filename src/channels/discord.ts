@@ -1,3 +1,4 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -136,6 +137,8 @@ export interface DiscordAdapterOptions {
   mediaDir?: string;
   /** Max wait for the gateway "ready" event after login (ms). */
   readyTimeoutMs?: number;
+  /** Where the guild ids that received slash commands are remembered (default: `<dataDir>/discord-command-guilds.json`). */
+  commandScopeFile?: string;
 }
 
 async function defaultClientFactory(): Promise<DiscordClientLike> {
@@ -209,6 +212,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private readonly commandGuildIds: string[];
   private readonly acpPassthrough?: ReadonlySet<string>;
   private advertisedCommands: string[] = [];
+  private readonly commandScopeFile: string;
   private commandsSynced = false;
   private lastCommandKey?: string;
   private readonly dedupe = new BoundedDedupeCache();
@@ -231,6 +235,8 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.download = options.download ?? downloadToBuffer;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.commandScopeFile =
+      options.commandScopeFile ?? path.join(config.dataDir, "discord-command-guilds.json");
     // An injected downloader is a test seam; production uses the media bridge.
     this.useInboundMediaBridge = options.download === undefined;
     this.readyTimeoutMs = options.readyTimeoutMs ?? READY_WAIT_MS;
@@ -431,14 +437,44 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       : [];
     this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
     this.commandsSynced = true;
-    if (this.commandGuildIds.length > 0) {
-      for (const guildId of this.commandGuildIds) {
+
+    // Guilds that got commands on an earlier run. Clearing them when the guild
+    // list shrinks, moves to global, or slash commands are disabled keeps the
+    // documented DISCORD_SLASH_COMMANDS=false guarantee and avoids duplicates.
+    const previous = await this.readCommandGuilds();
+    const target = this.slashCommands ? this.commandGuildIds : [];
+    for (const guildId of previous) {
+      if (!target.includes(guildId)) {
+        await commands.set([], guildId);
+      }
+    }
+    if (target.length > 0) {
+      for (const guildId of target) {
         await commands.set(payload, guildId);
       }
       await commands.set([]);
-      return;
+    } else {
+      await commands.set(payload);
     }
-    await commands.set(payload);
+    await this.writeCommandGuilds(target);
+  }
+
+  private async readCommandGuilds(): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(await readFile(this.commandScopeFile, "utf8")) as unknown;
+      return Array.isArray(parsed) ? parsed.filter((g): g is string => typeof g === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private async writeCommandGuilds(guildIds: readonly string[]): Promise<void> {
+    try {
+      await mkdir(path.dirname(this.commandScopeFile), { recursive: true });
+      await writeFile(this.commandScopeFile, JSON.stringify([...guildIds]), "utf8");
+    } catch (err) {
+      this.noteError(err);
+    }
   }
 
   /**
