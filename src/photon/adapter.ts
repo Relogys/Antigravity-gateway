@@ -2,11 +2,14 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { mkdir } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { MAX_INBOUND_MEDIA_BYTES } from "../channels/media.js";
 import {
-  MAX_INBOUND_MEDIA_BYTES,
-  readBinaryResponseWithinLimit,
-} from "../channels/media.js";
-import { isPrivateOrLoopbackHost, isPrivateOrReservedIp, resolveInboundMediaDir, saveInboundMedia } from "../channels/utils.js";
+  isPrivateOrLoopbackHost,
+  isPrivateOrReservedIp,
+  readResponseWithinLimit,
+  resolveInboundMediaDir,
+  saveInboundMedia,
+} from "../channels/utils.js";
 import {
   type Content,
   type ContentInput,
@@ -236,7 +239,7 @@ export async function fetchSafeBackgroundImage(
         );
       }
 
-      const buffer = await readBinaryResponseWithinLimit(res, maxBytes, controller);
+      const buffer = await readResponseWithinLimit(res, maxBytes, controller);
       if (buffer.byteLength === 0) {
         throw new Error("Background image URL returned an empty body.");
       }

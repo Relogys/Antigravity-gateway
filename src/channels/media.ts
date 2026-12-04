@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { sanitizeFilename } from "./utils.js";
+import { readResponseWithinLimit, sanitizeFilename } from "./utils.js";
 
 /** Hard cap for a single inbound media download (15 MiB). */
 export const MAX_INBOUND_MEDIA_BYTES = 15 * 1024 * 1024;
@@ -97,54 +97,6 @@ function deriveName(filenameHint: string | undefined, parsedUrl: URL, ext: strin
 }
 
 /**
- * Stream a binary Fetch `Response` into a Buffer, aborting once `maxBytes` is
- * exceeded. Decodes bytes verbatim (no text decoding) so binary payloads such as
- * PNG/JPEG survive intact.
- */
-export async function readBinaryResponseWithinLimit(
-  res: Response,
-  maxBytes: number,
-  abortController?: AbortController,
-): Promise<Buffer> {
-  if (!res.body) {
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.byteLength > maxBytes) {
-      throw new Error(`Media download exceeds ${maxBytes} bytes`);
-    }
-    return buf;
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Buffer[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (value) {
-        total += value.byteLength;
-        if (total > maxBytes) {
-          abortController?.abort();
-          await reader.cancel().catch(() => {});
-          throw new Error(`Media download exceeds ${maxBytes} bytes`);
-        }
-        // Copy the bytes so a reused backing buffer cannot corrupt earlier chunks.
-        chunks.push(Buffer.from(value));
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // already released / cancelled
-    }
-  }
-  return Buffer.concat(chunks, total);
-}
-
-/**
  * Download an inbound media URL to `<mediaDir>/<timestamp>-<uuid>-<name>`.
  * Validates the URL scheme, streams with a byte cap and timeout, infers a safe
  * extension, and returns the persisted path plus metadata.
@@ -176,7 +128,7 @@ export async function downloadInboundMedia(
       throw new Error(`Media download exceeds ${maxBytes} bytes`);
     }
 
-    const buffer = await readBinaryResponseWithinLimit(res, maxBytes, controller);
+    const buffer = await readResponseWithinLimit(res, maxBytes, controller);
 
     const contentType = normalizeMimeType(res.headers.get("content-type"));
     const mimeType =
