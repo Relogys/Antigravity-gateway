@@ -13,6 +13,7 @@ import type {
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
+  QueuedPrompt,
   ResolvedChannelCapabilities,
   SessionInfo,
   ToolProgressMode,
@@ -54,7 +55,7 @@ export interface TurnExecutorHost {
   getSessionGeneration(chatId: string): number;
   consumeStopDrain(chatId: string): boolean;
   consumeUserCancel(chatId: string): boolean;
-  shiftChatQueue(chatId: string): string | undefined;
+  shiftChatQueue(chatId: string): QueuedPrompt | undefined;
   reactionsEnabled(channelName: string): boolean;
   resolveDefaultCwd(chatId: string): string;
   resolveChannelGroup(chatId: string): string;
@@ -167,17 +168,16 @@ export class TurnExecutor {
           break;
         }
         const nextPrompt = this.host.shiftChatQueue(chatId);
-        if (!nextPrompt) {
+        if (!nextPrompt || (!nextPrompt.text.trim() && nextPrompt.attachments.length === 0)) {
           break;
         }
-        currentMsg = {
-          ...currentMsg,
-          text: nextPrompt,
-          attachments: [],
-        };
-        currentText = nextPrompt;
-        currentAttachments = [];
+        currentMsg = nextPrompt.msg;
+        currentText = isNativeSlashPrompt(nextPrompt.text)
+          ? nextPrompt.text
+          : this.host.withReplyQuote(nextPrompt.msg, nextPrompt.text);
+        currentAttachments = nextPrompt.attachments;
         currentOptions = {};
+        this.host.rememberLastPrompt(chatId, nextPrompt.text);
       }
     } finally {
       if (!isLoop) {

@@ -12,6 +12,7 @@ import type {
   InboundAttachment,
   ModelCatalogEntry,
   PendingPermission,
+  QueuedPrompt,
   SessionContextUsage,
   SessionInfo,
   TurnActivityPhase,
@@ -381,7 +382,7 @@ interface ChatSessionState {
   info: SessionInfo;
   busyMode: BusyMode;
   activeTurn: boolean;
-  queuedPrompts: string[];
+  queuedPrompts: QueuedPrompt[];
   turnChain: Promise<void>;
   /**
    * C1: every operation that reads then writes `info.sessionId` runs on this
@@ -504,17 +505,17 @@ export class AgyAgentBackend implements AgentBackend {
     state.info.updatedAt = Date.now();
   }
 
-  getQueue(chatId: string): string[] {
+  getQueue(chatId: string): QueuedPrompt[] {
     return [...(this.chats.get(chatId)?.queuedPrompts ?? [])];
   }
 
-  enqueuePrompt(chatId: string, text: string): number {
+  enqueuePrompt(chatId: string, prompt: QueuedPrompt): number {
     const state = this.getOrCreateChatState(chatId);
-    state.queuedPrompts.push(text);
+    state.queuedPrompts.push(prompt);
     return state.queuedPrompts.length;
   }
 
-  shiftQueuedPrompt(chatId: string): string | undefined {
+  shiftQueuedPrompt(chatId: string): QueuedPrompt | undefined {
     return this.chats.get(chatId)?.queuedPrompts.shift();
   }
 

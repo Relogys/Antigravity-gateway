@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Queued messages retain their sender, quote, reply target, and attachments, including image-only messages.
 - **Discord outbound messages no longer ping**: every message the gateway sends sets `allowedMentions: { parse: [] }`, so `@everyone`, `@here`, role or user mentions in agent output are rendered but never notify.
 - **Discord attachments that cannot be read are no longer dropped silently**: a failed download or an oversize file adds `[Attachment not received: <name> (too large | download failed)]` to the inbound text, so attachment-only messages still reach the agent (through the normal authorization and group gating) and it can tell the sender.
 - `OUTBOUND_MEDIA_ALLOW_TYPES` with an unrecognized category (a typo such as `imgae`) is now rejected at config load instead of silently widening back to "all categories"; the setting narrows a permission, so it fails closed.
