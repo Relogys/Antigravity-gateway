@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import type http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
@@ -293,6 +293,27 @@ export async function saveInboundMedia(
   const target = path.resolve(dir, safeName);
   await writeFile(target, data);
   return target;
+}
+
+export const INBOUND_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Sweep the media root and its immediate channel directories without following links. */
+export async function pruneInboundMedia(mediaDir: string, maxAgeMs = INBOUND_MEDIA_TTL_MS): Promise<void> {
+  const cutoff = Date.now() - maxAgeMs;
+  const ignoreMissing = (err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+  };
+  async function sweep(dir: string, includeChannelDirs: boolean): Promise<void> {
+    if (!(await lstat(dir).catch(ignoreMissing))?.isDirectory()) return;
+    for (const entry of (await readdir(dir, { withFileTypes: true }).catch(ignoreMissing)) ?? []) {
+      const target = path.join(dir, entry.name);
+      if (includeChannelDirs && entry.isDirectory()) await sweep(target, false);
+      if (!entry.isFile()) continue;
+      const file = await lstat(target).catch(ignoreMissing);
+      if (file?.isFile() && file.mtimeMs < cutoff) await rm(target, { force: true }).catch(ignoreMissing);
+    }
+  }
+  await sweep(mediaDir, true);
 }
 
 export interface DownloadOptions {

@@ -5,6 +5,7 @@ import { AgyAgentBackend } from "./acp/sessions.js";
 import { createConversationSyncFromEnv } from "./acp/conversation-sync.js";
 import { MultiChannelHub } from "./channels/hub.js";
 import { createEnabledAdapters } from "./channels/registry.js";
+import { INBOUND_MEDIA_TTL_MS, pruneInboundMedia } from "./channels/utils.js";
 import { getEnabledChannelNames, loadConfig } from "./config.js";
 import { GatewayRouter } from "./gateway/router.js";
 import { LoopScheduler } from "./gateway/scheduler.js";
@@ -65,6 +66,13 @@ async function main(): Promise<void> {
   const burstDebounceMs = config.ingressDebounceMs;
   const cleanShutdownPath = path.join(config.dataDir, CLEAN_SHUTDOWN_SENTINEL);
   const pidPath = await acquirePidLock(config.dataDir);
+  const mediaDir = path.join(config.dataDir, "media");
+  const pruneMedia = () => {
+    void pruneInboundMedia(mediaDir).catch((err: Error) => {
+      console.warn(`[gateway] Inbound media cleanup failed: ${redactSecrets(err.message)}`);
+    });
+  };
+  const mediaPruneTimer = setInterval(pruneMedia, INBOUND_MEDIA_TTL_MS).unref();
 
   let router: GatewayRouter | undefined;
   let healthServer: HealthServer | undefined;
@@ -78,6 +86,7 @@ async function main(): Promise<void> {
       return;
     }
     shuttingDown = true;
+    clearInterval(mediaPruneTimer);
     console.log(`[gateway] Received ${signal}; shutting down...`);
 
     if (signal === "SIGINT" || signal === "SIGTERM") {
@@ -101,6 +110,7 @@ async function main(): Promise<void> {
   });
 
   try {
+    pruneMedia();
     const store = new GatewayStore(config.dataDir);
     await store.load();
 

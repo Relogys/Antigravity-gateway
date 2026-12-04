@@ -1,11 +1,12 @@
 import { createHmac } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GatewayConfig, MatrixConfig, TelegramConfig, WhatsAppConfig } from "../src/config.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "../src/channels/media.js";
+import { pruneInboundMedia } from "../src/channels/utils.js";
 import { TelegramChannelAdapter } from "../src/channels/telegram.js";
 import { WhatsAppChannelAdapter } from "../src/channels/whatsapp.js";
 import { MatrixChannelAdapter } from "../src/channels/matrix.js";
@@ -202,6 +203,76 @@ describe("downloadInboundMedia", () => {
 
   it("exposes a 15 MiB default cap", () => {
     expect(MAX_INBOUND_MEDIA_BYTES).toBe(15 * 1024 * 1024);
+  });
+});
+
+async function exists(target: string): Promise<boolean> {
+  try {
+    await access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------- pruneInboundMedia */
+
+describe("pruneInboundMedia", () => {
+  const OLD_MS = 48 * 60 * 60 * 1000;
+  const FRESH_MS = 60 * 60 * 1000;
+
+  it("removes expired regular files at the root and in channel subdirectories, keeping fresh ones", async () => {
+    const mediaDir = path.join(tmp, "media");
+    const channelDir = path.join(mediaDir, "telegram");
+    await mkdir(channelDir, { recursive: true });
+
+    const old = new Date(Date.now() - OLD_MS);
+    const fresh = new Date(Date.now() - FRESH_MS);
+    const rootOld = path.join(mediaDir, "old.png");
+    const rootFresh = path.join(mediaDir, "fresh.png");
+    const channelOld = path.join(channelDir, "old.png");
+    const channelFresh = path.join(channelDir, "fresh.png");
+    await writeFile(rootOld, "old");
+    await writeFile(rootFresh, "fresh");
+    await writeFile(channelOld, "old");
+    await writeFile(channelFresh, "fresh");
+    await utimes(rootOld, old, old);
+    await utimes(rootFresh, fresh, fresh);
+    await utimes(channelOld, old, old);
+    await utimes(channelFresh, fresh, fresh);
+
+    await pruneInboundMedia(mediaDir);
+
+    expect(await exists(rootOld)).toBe(false);
+    expect(await exists(rootFresh)).toBe(true);
+    expect(await exists(channelOld)).toBe(false);
+    expect(await exists(channelFresh)).toBe(true);
+  });
+
+  it("resolves cleanly when the media directory does not exist yet", async () => {
+    await expect(
+      pruneInboundMedia(path.join(tmp, "missing-media")),
+    ).resolves.toBeUndefined();
+  });
+
+  it("does not follow linked roots or channel directories out of the cache", async () => {
+    const outside = path.join(tmp, "outside");
+    const mediaDir = path.join(tmp, "media");
+    await mkdir(outside);
+    await mkdir(mediaDir);
+    const keep = path.join(outside, "keep.png");
+    await writeFile(keep, "keep");
+    const old = new Date(Date.now() - OLD_MS);
+    await utimes(keep, old, old);
+
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedRoot = path.join(tmp, "media-link");
+    await symlink(outside, linkedRoot, linkType);
+    await symlink(outside, path.join(mediaDir, "telegram"), linkType);
+    await pruneInboundMedia(linkedRoot);
+    await pruneInboundMedia(mediaDir);
+
+    expect(await readFile(keep, "utf8")).toBe("keep");
   });
 });
 
