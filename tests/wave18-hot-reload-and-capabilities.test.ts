@@ -447,6 +447,63 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
     const diff = diffConfigs(a, b);
     expect(diff.restartRequiredFields).toContain("telegram");
   });
+
+  it("never claims startup-frozen settings were hot-applied by /reload", async () => {
+    const dir = await makeTempDir();
+    const dotenvPath = path.join(dir, ".env");
+    const baseEnv: Record<string, string | undefined> = {
+      DATA_DIR: path.join(dir, "data"),
+    };
+    await fs.writeFile(
+      dotenvPath,
+      [
+        "APPROVAL_MODE=auto",
+        "GROUP_MENTION_PATTERNS=@agy",
+        "ACP_PASSTHROUGH_COMMANDS=all",
+        "LOG_LEVEL=info",
+        "LOG_FORMAT=text",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const config = loadConfig(buildReloadEnv(baseEnv, dotenvPath), { loadDotenv: false });
+    expect(config.approvalMode).toBe("auto");
+    const reloader = new ConfigReloader({ config, dotenvPath, baseEnv });
+
+    // Tightening approval mode must not be reported as an effective hot update:
+    // the running `agy acp` process was already spawned with
+    // --dangerously-skip-permissions. The other four are fixed in adapters,
+    // registration payloads, the logger, or Photon connection options.
+    await fs.writeFile(
+      dotenvPath,
+      [
+        "APPROVAL_MODE=interactive",
+        "GROUP_MENTION_PATTERNS=@bot",
+        "ACP_PASSTHROUGH_COMMANDS=none",
+        "LOG_LEVEL=debug",
+        "LOG_FORMAT=json",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const result = await reloader.reload();
+    expect(result.ok).toBe(true);
+    expect(result.updatedFields).not.toContain("approvalMode");
+    expect(result.restartRequiredFields).toEqual(
+      expect.arrayContaining([
+        "approvalMode",
+        "groupMentionPatterns",
+        "acpPassthroughCommands",
+        "logLevel",
+        "logFormat",
+      ]),
+    );
+    expect(config.approvalMode).toBe("auto");
+    expect(config.groupMentionPatterns).toEqual(["@agy"]);
+    expect(config.acpPassthroughCommands?.has("*")).toBe(true);
+    expect(config.logLevel).toBe("info");
+    expect(config.logFormat).toBe("text");
+  });
 });
 
 describe("Wave 18 — Auto-Declared Channel Capabilities & Configurable Outbound Media Policy", () => {

@@ -65,9 +65,6 @@ export const HOT_RELOAD_FIELDS: readonly string[] = [
   "allowedSenders",
   "adminSenders",
   "allowGroups",
-  "groupMentionPatterns",
-  "acpPassthroughCommands",
-  "approvalMode",
   "defaultBusyMode",
   "defaultModel",
   "defaultEffort",
@@ -86,11 +83,9 @@ export const HOT_RELOAD_FIELDS: readonly string[] = [
   "streamIntermediateReplies",
   "turnMaxRetries",
   "quotaWarnThreshold",
-  "logLevel",
-  "logFormat",
 ];
 
-/** Settings frozen into adapters/servers at startup; a change needs a restart. */
+/** Settings frozen into adapters/servers/process args at startup; a change needs a restart. */
 export const RESTART_REQUIRED_FIELDS: readonly string[] = [
   "agyBin",
   "agyPassthroughEnv",
@@ -102,6 +97,16 @@ export const RESTART_REQUIRED_FIELDS: readonly string[] = [
   "healthPort",
   "healthToken",
   "autoBootstrapChannelSession",
+  // Frozen into the `agy acp` spawn args (`--dangerously-skip-permissions` /
+  // `--sandbox`); mutating config cannot change how the running process was
+  // launched, so claiming a hot update would be a security lie.
+  "approvalMode",
+  // Copied into adapter-private fields / registration payloads at construction.
+  "groupMentionPatterns",
+  "acpPassthroughCommands",
+  // Fixed in the logger and the Photon connection options at startup.
+  "logLevel",
+  "logFormat",
 ];
 
 /** Per-channel keys that can be hot-applied on ALREADY-ENABLED channels. */

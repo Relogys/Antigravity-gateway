@@ -470,10 +470,8 @@ describe("AgyAgentBackend", () => {
       text: "second",
     });
 
-    // Give turn 1 microtasks time to enter promptHandler
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // The session-preparation queue adds a microtask hop before prompt.
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
     expect(events).toEqual(["start:1:first"]);
     expect(backend.isBusy("chat-serial")).toBe(true);
 
@@ -557,8 +555,7 @@ describe("AgyAgentBackend", () => {
       cwd: "/tmp/workspace",
       text: "long task",
     });
-    await Promise.resolve();
-    await Promise.resolve();
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
     expect(await backend.cancelTurn("chat-a")).toBe(true);
     expect(client.calls).toContainEqual({

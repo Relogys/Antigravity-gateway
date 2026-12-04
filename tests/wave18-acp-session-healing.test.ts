@@ -700,6 +700,81 @@ describe("Session mutation serialization and config apply status (C1/C2)", () =>
     expect(backend.getSessionInfo("chat-stale")?.sessionId).toBe("");
   });
 
+  it("C1: turn preparation waits behind a replacement instead of overwriting it", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+    await backend.sendTurn({ chatId: "chat-turn-c1", cwd: root, text: "boot" });
+
+    const hold = deferred();
+    let held = false;
+    client.setConfigGate = (_sid, configId) => {
+      if (configId === "mode" && !held) {
+        held = true;
+        return hold.promise;
+      }
+      return undefined;
+    };
+    // A slow live config RPC holds the mutation queue. Turn preparation must
+    // run behind it, not alongside it: a /resume queued first wins, and the
+    // turn prompts with that replacement instead of creating a second session.
+    const applying = backend.setMode("chat-turn-c1", "plan");
+    for (let i = 0; i < 100 && !held; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(held).toBe(true);
+    const replacing = backend.attachSession("chat-turn-c1", "replacement-1", root);
+    const turn = backend.sendTurn({ chatId: "chat-turn-c1", cwd: root, text: "hello" });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(client.calls.filter((c) => c.method === "newSession")).toHaveLength(1);
+
+    hold.resolve();
+    await applying;
+    await replacing;
+    const result = await turn;
+    expect(result.sessionId).toBe("replacement-1");
+    expect(client.calls.filter((c) => c.method === "newSession")).toHaveLength(1);
+    expect(client.calls.filter((c) => c.method === "prompt").map((c) => c.args[0])).toEqual([
+      "fresh-1",
+      "replacement-1",
+    ]);
+  });
+
+  it("C1: stale prompt recovery reuses a replacement instead of building on a dead id", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+    let promptCalls = 0;
+    const hold = deferred();
+    client.promptHandler = async (sid, input) => {
+      promptCalls += 1;
+      if (promptCalls === 1) {
+        await hold.promise;
+        throw { code: -32002, message: "Session not found: fresh-1" };
+      }
+      return { sessionId: sid, text: `ok:${sid}:${input.text}`, stopReason: "end_turn" };
+    };
+
+    const turn = backend.sendTurn({ chatId: "chat-recovery-c1", cwd: root, text: "hello" });
+    for (let i = 0; i < 100 && promptCalls < 1; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // The /resume lands while the first prompt is still in flight. The stale
+    // error refers to fresh-1, not this replacement, so recovery must simply
+    // retry on the replacement instead of replacing it again.
+    const replacing = backend.attachSession("chat-recovery-c1", "replacement-2", root);
+    await replacing;
+    hold.resolve();
+    const result = await turn;
+
+    expect(result.sessionId).toBe("replacement-2");
+    expect(client.calls.filter((c) => c.method === "newSession")).toHaveLength(1);
+    expect(client.calls.filter((c) => c.method === "prompt").map((c) => c.args[0])).toEqual([
+      "fresh-1",
+      "replacement-2",
+    ]);
+  });
+
   it("C2: no live session reports saved", async () => {
     const root = createTempDir();
     const client = new HealingMockAcpClient();

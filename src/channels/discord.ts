@@ -296,9 +296,15 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     /** Drop all listeners from a client we have decided not to use. */
     const invalidate = () => {
       startupInvalidated = true;
-      const removable = client as { removeAllListeners?: () => void };
+      const removable = client as {
+        removeAllListeners?: () => void;
+        on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+      };
       try {
         removable.removeAllListeners?.();
+        // discord.js emits `error` on a discarded client; an EventEmitter with
+        // no `error` listener throws. Keep a no-op sink after cleanup.
+        removable.on?.("error", () => {});
       } catch {
         // Some client implementations do not expose EventEmitter methods.
       }

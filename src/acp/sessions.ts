@@ -384,12 +384,12 @@ interface ChatSessionState {
   queuedPrompts: string[];
   turnChain: Promise<void>;
   /**
-   * C1: every operation that reads then writes `info.sessionId`, or sends a
-   * config RPC targeted at a session id, runs on this queue. That covers
-   * `attachSession`, `resetSession`, and all config commands: a replacement
-   * can never land while an RPC is in flight, so there is no captured-id race
-   * to guard, no re-apply loop, and no "was my snapshot still live?" question.
-   * Turns keep their own `turnChain` (busy/steer semantics depend on it).
+   * C1: every operation that reads then writes `info.sessionId` runs on this
+   * queue — `attachSession`, `resetSession`, all config commands, each turn's
+   * session preparation / per-turn config application, and stale-session
+   * healing. A replacement can never land while an RPC is in flight, so there
+   * is no captured-id comparison or re-apply loop. Only the prompt itself
+   * stays off the queue, so a long turn does not block `/model`.
    */
   mutationChain: Promise<void>;
 }
@@ -751,6 +751,9 @@ export class AgyAgentBackend implements AgentBackend {
       if (!isStaleSessionError(err)) {
         throw err;
       }
+      // C1 guarantees the session id cannot change during the RPC above, so a
+      // stale error always refers to the live session: clearing and recreating
+      // it here is safe. No snapshot comparison is needed.
       const deadId = state.info.sessionId;
       console.warn(
         `[acp] Session ${deadId.slice(0, 12)} stale during config update (${conciseReason(err)}); creating a fresh session.`,
@@ -773,37 +776,44 @@ export class AgyAgentBackend implements AgentBackend {
     abortSignal: AbortSignal,
   ): Promise<AgentTurnResult> {
     const cwd = normalizeAcpCwd(input.cwd || state.info.cwd || this.config.defaultCwd);
-    if (input.approvalMode) {
-      state.info.approvalMode = input.approvalMode;
-    }
-
     let createdFreshSession = false;
-    if (input.sessionId && input.sessionId !== state.info.sessionId) {
-      try {
-        await this.client.loadSession(input.sessionId, cwd);
-        state.info.sessionId = input.sessionId;
-        state.info.cwd = cwd;
-      } catch (err) {
-        if (!isStaleSessionError(err)) {
-          throw err;
+    // C1: every session-id read/modify/write (including the self-heal paths)
+    // runs on the same queue as config commands. The prompt itself stays off
+    // the queue so a long turn does not block `/model`.
+    await enqueue(state, async () => {
+      if (input.approvalMode) {
+        state.info.approvalMode = input.approvalMode;
+      }
+
+      if (input.sessionId && input.sessionId !== state.info.sessionId) {
+        try {
+          await this.client.loadSession(input.sessionId, cwd);
+          state.info.sessionId = input.sessionId;
+          state.info.cwd = cwd;
+        } catch (err) {
+          if (!isStaleSessionError(err)) {
+            throw err;
+          }
+          console.warn(
+            `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
+          );
+          state.info.sessionId = "";
+          await this.createAndConfigureSession(state, cwd);
+          createdFreshSession = true;
         }
-        // Saved ACP session was pruned or expired across restart: self-heal into a fresh session.
-        console.warn(
-          `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
-        );
+      } else if (!state.info.sessionId || !isSameAcpCwd(state.info.cwd, cwd)) {
         state.info.sessionId = "";
         await this.createAndConfigureSession(state, cwd);
         createdFreshSession = true;
       }
-    } else if (!state.info.sessionId || !isSameAcpCwd(state.info.cwd, cwd)) {
-      state.info.sessionId = "";
-      await this.createAndConfigureSession(state, cwd);
-      createdFreshSession = true;
-    }
 
-    if (input.model || input.effort) {
-      await this.applyTurnConfigWithSelfHeal(state, input, cwd, createdFreshSession);
-    }
+      // Per-turn model/effort application also reads and writes the session id
+      // (including its stale-session self-heal), so it belongs in the same
+      // critical section rather than racing a concurrent /resume.
+      if (input.model || input.effort) {
+        await this.applyTurnConfigWithSelfHeal(state, input, cwd, createdFreshSession);
+      }
+    });
 
     const permissionHandler: AcpPermissionHandler = async (req) => {
       const reqInfo = {
@@ -885,8 +895,12 @@ export class AgyAgentBackend implements AgentBackend {
     let attempt = 0;
     let recoveredStaleSession = false;
     for (;;) {
+      // The prompt itself is outside the mutation queue. Capture the id it
+      // actually uses so recovery can distinguish it from a replacement that
+      // landed while the prompt was in flight.
+      const promptSessionId = state.info.sessionId;
       try {
-        const result = await this.client.prompt(state.info.sessionId, {
+        const result = await this.client.prompt(promptSessionId, {
           text: input.text,
           attachments: input.attachments,
           callbacks: wrappedCallbacks,
@@ -907,21 +921,20 @@ export class AgyAgentBackend implements AgentBackend {
           // Active in-memory session was evicted/pruned upstream before any output streamed:
           // recreate the session once and retry seamlessly instead of wedging the chat.
           recoveredStaleSession = true;
-          const deadId = state.info.sessionId;
+          const deadId = promptSessionId;
           console.warn(
             `[acp] Active session ${deadId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
           );
           await enqueue(state, async () => {
-            // A config command may have queued behind this turn's mutation;
-            // only clear if the dead id is still the live one. A `/stop` may
-            // have arrived while we waited for our turn: do not recreate a
-            // session for a prompt that must never be sent.
-            if (abortSignal.aborted) {
+            // A config command may have queued behind this turn's mutation.
+            // If it already replaced the dead id, retry on that live session
+            // instead of creating (and leaking) a second replacement. A
+            // `/stop` may also have arrived while we waited for our turn: do
+            // not recreate a session for a prompt that must never be sent.
+            if (abortSignal.aborted || state.info.sessionId !== deadId) {
               return;
             }
-            if (state.info.sessionId === deadId) {
-              state.info.sessionId = "";
-            }
+            state.info.sessionId = "";
             await this.createAndConfigureSession(state, cwd);
           });
           // Cancellation can also land while the queued recovery is running.

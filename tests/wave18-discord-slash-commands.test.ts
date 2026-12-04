@@ -346,6 +346,26 @@ describe("Discord native command adapter", () => {
     expect(adapter.getStats().lastError).toMatch(/login timed out/);
   });
 
+  it("C3: a discarded client keeps an error sink so a late error cannot crash startup", async () => {
+    const client = new FakeClient();
+    client.hangLogin = true;
+    const adapter = new DiscordChannelAdapter(makeConfig(), {
+      clientFactory: () => client,
+      download: async () => Buffer.from(""),
+      readyTimeoutMs: 80,
+    });
+    await adapter.start(() => {});
+
+    // Startup listeners are gone, but an EventEmitter with no `error`
+    // listener throws on emit. A late socket error must be swallowed by the
+    // no-op sink left on the discarded client.
+    expect(client.listenerCount("messageCreate")).toBe(0);
+    expect(client.listenerCount("clientReady")).toBe(0);
+    expect(client.listenerCount("error")).toBe(1);
+    expect(() => client.emit("error", new Error("late socket failure"))).not.toThrow();
+    expect(adapter.isConnected()).toBe(false);
+  });
+
   it("C3: a never-settling login returns within the startup budget", async () => {
     const client = new FakeClient();
     client.hangLogin = true;
