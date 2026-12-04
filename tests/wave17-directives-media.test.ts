@@ -345,7 +345,7 @@ describe("extractOutboundMedia allowlist expansion", () => {
 });
 
 describe("buildDefaultMediaAllowDirs", () => {
-  it("includes the media dir and both brain dirs by default", () => {
+  it("includes both media dirs and both brain dirs by default", () => {
     const dataDir = path.join(os.tmpdir(), "wave17-data");
     const dirs = buildDefaultMediaAllowDirs(dataDir);
     expect(dirs).toContain(path.resolve(path.join(dataDir, "media")));
@@ -355,7 +355,8 @@ describe("buildDefaultMediaAllowDirs", () => {
     expect(dirs).toContain(
       path.resolve(os.homedir(), ".gemini", "antigravity-cli", "brain"),
     );
-    expect(dirs).toHaveLength(3);
+    expect(dirs).toContain(path.resolve(dataDir, "inbound-media"));
+    expect(dirs).toHaveLength(4);
   });
 
   it("omits brain dirs when allowBrain is false and dedupes extras", () => {
@@ -368,6 +369,7 @@ describe("buildDefaultMediaAllowDirs", () => {
     );
     expect(dirs).toEqual([
       path.resolve(path.join(dataDir, "media")),
+      path.resolve(dataDir, "inbound-media"),
       path.resolve(extra),
     ]);
   });

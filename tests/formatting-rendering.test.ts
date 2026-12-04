@@ -608,8 +608,13 @@ describe("Slack outbound cleanup", () => {
 
 class FakeIrcSocket extends EventEmitter implements IrcSocketLike {
   written: string[] = [];
+  private welcomed = false;
   write(data: string): boolean {
     this.written.push(data);
+    if (!this.welcomed && data.startsWith("USER ")) {
+      this.welcomed = true;
+      queueMicrotask(() => this.feed(":server 001 agy :Welcome\r\n"));
+    }
     return true;
   }
   end(): void {

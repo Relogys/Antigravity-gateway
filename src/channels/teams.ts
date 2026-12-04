@@ -1,7 +1,12 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type { GatewayConfig, TeamsConfig } from "../config.js";
-import type { ChannelAdapter, InboundMessage, OutboundMessage } from "../types.js";
+import type {
+  ChannelAdapter,
+  ChannelCapabilities,
+  InboundMessage,
+  OutboundMessage,
+} from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import {
   BoundedDedupeCache,
@@ -89,6 +94,7 @@ class HttpError extends Error {
 
 export class TeamsChannelAdapter extends BaseChannelAdapter {
   readonly name = "teams";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly teamsConfig: TeamsConfig;
   private readonly fetchImpl: typeof fetch;
@@ -407,7 +413,6 @@ export class TeamsChannelAdapter extends BaseChannelAdapter {
     const serviceUrl = this.serviceUrls.get(msg.chatId);
 
     if (serviceUrl && cfg.appId && cfg.appPassword) {
-      const token = await this.getAccessToken();
       let lastMessageId: string | undefined;
       for (const [index, chunk] of chunks.entries()) {
         const activity: Record<string, unknown> = { type: "message", text: chunk };
@@ -418,7 +423,7 @@ export class TeamsChannelAdapter extends BaseChannelAdapter {
           activity.textFormat = "markdown";
         }
         lastMessageId =
-          (await this.postActivity(serviceUrl, msg.chatId, token, activity)) ?? lastMessageId;
+          (await this.postActivity(serviceUrl, msg.chatId, activity)) ?? lastMessageId;
       }
       this.noteOutbound();
       return lastMessageId ? { messageId: lastMessageId } : undefined;
@@ -442,35 +447,42 @@ export class TeamsChannelAdapter extends BaseChannelAdapter {
   private async postActivity(
     serviceUrl: string,
     chatId: string,
-    token: string,
     activity: Record<string, unknown>,
   ): Promise<string | undefined> {
     const url = `${serviceUrl}/v3/conversations/${encodeURIComponent(chatId)}/activities`;
-    let res: Response;
-    try {
-      res = await this.fetchImpl(url, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(activity),
-        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-      });
-    } catch (err) {
-      this.noteError(err);
-      throw err;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await this.getAccessToken();
+      let res: Response;
+      try {
+        res = await this.fetchImpl(url, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(activity),
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+        });
+      } catch (err) {
+        this.noteError(err);
+        throw err;
+      }
+      if (res.status === 401 && attempt === 0) {
+        this.tokenCache = undefined;
+        continue;
+      }
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        const err = new Error(
+          `Teams Bot Framework responded HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`,
+        );
+        this.noteError(err);
+        throw err;
+      }
+      const body = (await res.json().catch(() => undefined)) as { id?: unknown } | undefined;
+      return typeof body?.id === "string" ? body.id : undefined;
     }
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      const err = new Error(
-        `Teams Bot Framework responded HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`,
-      );
-      this.noteError(err);
-      throw err;
-    }
-    const body = (await res.json().catch(() => undefined)) as { id?: unknown } | undefined;
-    return typeof body?.id === "string" ? body.id : undefined;
+    throw new Error("Teams Bot Framework send failed after token refresh");
   }
 
   private async postIncomingWebhook(url: string, text: string): Promise<void> {

@@ -297,6 +297,10 @@ export async function saveInboundMedia(
 
 export const INBOUND_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
 
+export function resolveInboundMediaDir(dataDir: string): string {
+  return path.resolve(dataDir, "inbound-media");
+}
+
 /** Sweep the media root and its immediate channel directories without following links. */
 export async function pruneInboundMedia(mediaDir: string, maxAgeMs = INBOUND_MEDIA_TTL_MS): Promise<void> {
   const cutoff = Date.now() - maxAgeMs;
@@ -561,21 +565,64 @@ export function configureHttpServerTimeouts(
   }
 }
 
-/** Start listening on an HTTP server and resolve with its bound port. */
+/**
+ * Ports that WHATWG `fetch` (undici) refuses to connect to with a `bad port`
+ * TypeError, independent of whether anything is listening there. They are
+ * protocols a web page must never be allowed to reach (SIP 5060, X11 6000,
+ * IRC 6665-6669, ...). A gateway webhook bound to one of them still accepts
+ * real traffic from the platform, but in-process clients using `fetch` (and
+ * the channel's own tests) cannot reach it. `listenHttpServer` avoids them
+ * when the OS picks the port.
+ *
+ * Mirrors undici's `badPorts` list.
+ */
+export const FETCH_BLOCKED_PORTS: ReadonlySet<number> = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723,
+  2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6679, 6697, 10080,
+]);
+
+/** How many unlucky ephemeral picks `listenHttpServer` will discard before giving up. */
+const MAX_EPHEMERAL_RETRIES = 10;
+
+/**
+ * Start listening on an HTTP server and resolve with its bound port.
+ *
+ * When `port` is 0 the OS picks an ephemeral port. That pick lands on a
+ * `FETCH_BLOCKED_PORTS` entry roughly once in 600 allocations, which would
+ * give the gateway a webhook its own in-process `fetch` clients can never
+ * reach; those attempts are retried instead of accepted. An explicit `port`
+ * is always honoured as given.
+ */
 export async function listenHttpServer(
   server: http.Server,
   port: number,
   host: string,
+  /** Test seam: decides whether a bound ephemeral port must be retried. */
+  shouldRetryPort: (port: number) => boolean = (bound) =>
+    FETCH_BLOCKED_PORTS.has(bound),
 ): Promise<number> {
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error) => reject(err);
-    server.once("error", onError);
-    server.listen(port, host, () => {
-      server.off("error", onError);
-      resolve();
+  for (let attempt = 1; ; attempt += 1) {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => reject(err);
+      server.once("error", onError);
+      server.listen(port, host, () => {
+        server.off("error", onError);
+        resolve();
+      });
     });
-  });
-  return (server.address() as AddressInfo).port;
+    const bound = (server.address() as AddressInfo).port;
+    // Bounded so a pathological environment cannot spin forever; an explicit
+    // port is never retried, so it always returns on the first attempt.
+    if (port !== 0 || attempt >= MAX_EPHEMERAL_RETRIES || !shouldRetryPort(bound)) {
+      return bound;
+    }
+    // Unlucky ephemeral pick: release it and let the OS choose again.
+    await closeHttpServer(server);
+  }
 }
 
 /** Close an HTTP server and terminate keep-alive sockets immediately. */

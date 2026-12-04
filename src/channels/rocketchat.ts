@@ -1,5 +1,10 @@
 import type { GatewayConfig, RocketChatConfig } from "../config.js";
-import type { ChannelAdapter, InboundMessage, OutboundMessage } from "../types.js";
+import type {
+  ChannelAdapter,
+  ChannelCapabilities,
+  InboundMessage,
+  OutboundMessage,
+} from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import {
   BoundedDedupeCache,
@@ -81,6 +86,7 @@ function resolveWebSocketCtor(): RocketChatWebSocketCtor {
  */
 export class RocketChatChannelAdapter extends BaseChannelAdapter {
   readonly name = "rocketchat";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly cfg: RocketChatConfig;
   private readonly fetchImpl: typeof fetch;
@@ -258,12 +264,16 @@ export class RocketChatChannelAdapter extends BaseChannelAdapter {
   }
 
   private async handleFrame(ws: RocketChatWebSocketLike, data: unknown): Promise<void> {
-    const raw =
-      typeof data === "string"
-        ? data
-        : data instanceof ArrayBuffer
-          ? Buffer.from(data).toString("utf8")
-          : "";
+    let raw = "";
+    if (typeof data === "string") {
+      raw = data;
+    } else if (data instanceof ArrayBuffer) {
+      raw = Buffer.from(data).toString("utf8");
+    } else if (ArrayBuffer.isView(data)) {
+      raw = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8");
+    } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+      raw = await data.text();
+    }
     if (!raw) {
       return;
     }
@@ -307,11 +317,16 @@ export class RocketChatChannelAdapter extends BaseChannelAdapter {
       }
       this.setConnected(true);
       this.sendFrame(ws, {
-        msg: "method",
-        method: "stream-room-messages",
+        msg: "sub",
         id: "sub-1",
+        name: "stream-room-messages",
         params: ["__my_messages__", false],
       });
+      return;
+    }
+    if (frame.msg === "nosub") {
+      const detail = frame.reason ?? (frame.error ? JSON.stringify(frame.error) : "subscription rejected");
+      this.noteError(`Rocket.Chat subscription error: ${detail}`);
       return;
     }
     if (frame.msg === "changed" && frame.collection === "stream-room-messages") {

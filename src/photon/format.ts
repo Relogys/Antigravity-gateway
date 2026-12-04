@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stripIdeFileLinks } from "../channels/format.js";
-import { normalizeSenderId } from "../config.js";
+import { resolveInboundMediaDir } from "../channels/utils.js";
+import { normalizeSenderId, type GatewayConfig } from "../config.js";
+import type { OutboundMediaCategory } from "../types.js";
 
 /** iOS Messages folds long bubbles behind a `>` chevron past this size. */
 export const DEFAULT_PHOTON_MAX_CHUNK_CHARS = 1600;
@@ -347,15 +349,15 @@ function isWithinAnyRealRoot(candidate: string, roots: readonly string[]): boole
 
 /**
  * Default directories the gateway may send media from: the gateway media
- * folder, the agent brain folders (unless `allowBrain === false`), and any
- * extra roots supplied by configuration. Duplicates are removed.
+ * folder, the inbound media cache, the agent brain folders (unless
+ * `allowBrain === false`), and any extra configured roots. Duplicates are removed.
  */
 export function buildDefaultMediaAllowDirs(
   dataDir: string,
   extraDirs?: readonly string[],
   allowBrain?: boolean,
 ): string[] {
-  const roots: string[] = [path.resolve(path.join(dataDir, "media"))];
+  const roots = [path.resolve(dataDir, "media"), resolveInboundMediaDir(dataDir)];
   if (allowBrain !== false) {
     roots.push(path.resolve(path.join(os.homedir(), ".gemini", "antigravity", "brain")));
     roots.push(
@@ -382,28 +384,233 @@ export function buildDefaultMediaAllowDirs(
 }
 
 /**
+ * Built-in safe extensions per outbound media category. Anything outside this
+ * map (`.ts`, `.js`, `.json`, `.db`, `.sh`, `.exe`, ...) is blocked unless the
+ * operator opts in explicitly via `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` or `*`.
+ */
+export const DEFAULT_MEDIA_EXTENSIONS: Readonly<
+  Record<OutboundMediaCategory, readonly string[]>
+> = {
+  image: [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".avif", ".tif", ".tiff"],
+  audio: [".mp3", ".wav", ".ogg", ".opus", ".aac", ".flac", ".m4a"],
+  voice: [".m4a", ".ogg", ".opus", ".amr"],
+  video: [".mp4", ".mov", ".webm", ".m4v", ".mkv"],
+  file: [
+    ".pdf",
+    ".txt",
+    ".md",
+    ".csv",
+    ".tsv",
+    ".rtf",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".zip",
+    ".tar",
+    ".gz",
+  ],
+};
+
+export interface OutboundMediaPolicy {
+  /** Categories both the channel and configuration allow (`[]` = media disabled). */
+  readonly allowedCategories: readonly OutboundMediaCategory[];
+  /** Explicit extension allowlist; `["*"]` accepts any extension. */
+  readonly allowedExtensions?: readonly string[];
+  /**
+   * Extensions the channel renders as a voice bubble rather than a plain audio
+   * file. They are only sent when `voice` itself is allowed, since the bubble is
+   * a different outbound form from an audio attachment.
+   */
+  readonly voiceExtensions?: readonly string[];
+}
+
+/** Intersect channel-declared categories with `OUTBOUND_MEDIA_ALLOW_TYPES`. */
+export function getEffectiveOutboundMediaCategories(
+  channelCategories: readonly OutboundMediaCategory[],
+  config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
+): OutboundMediaCategory[] {
+  if (channelCategories.length === 0) {
+    return [];
+  }
+  const configured = config.outboundMediaAllowTypes;
+  if (!configured) {
+    return [...channelCategories];
+  }
+  return channelCategories.filter((category) => configured.includes(category));
+}
+
+/** Build a policy row from resolved channel capabilities plus live config. */
+export function buildOutboundMediaPolicy(
+  capabilities: {
+    readonly outboundMedia: readonly OutboundMediaCategory[];
+    readonly voiceExtensions?: readonly string[];
+  },
+  config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
+): OutboundMediaPolicy {
+  return {
+    allowedCategories: getEffectiveOutboundMediaCategories(
+      capabilities.outboundMedia,
+      config,
+    ),
+    allowedExtensions: config.outboundMediaAllowExtensions,
+    voiceExtensions: capabilities.voiceExtensions,
+  };
+}
+
+/**
+ * The outbound form a file takes on a channel. For passive files this is the
+ * extension's category; Photon additionally turns `.m4a`/`.caf` into a voice
+ * bubble, so the decision is made on what is actually sent rather than on
+ * which categories happen to share an extension.
+ */
+export interface OutboundMediaTarget {
+  /** Effective output kind; `other` is any extension no category claims. */
+  readonly category: OutboundMediaCategory | "other";
+  /** Multiple categories claim this extension (e.g. `.m4a` in audio and voice). */
+  readonly ambiguous: boolean;
+}
+
+function categoriesForExtension(ext: string): OutboundMediaCategory[] {
+  const matches: OutboundMediaCategory[] = [];
+  for (const [category, extensions] of Object.entries(DEFAULT_MEDIA_EXTENSIONS) as [
+    OutboundMediaCategory,
+    readonly string[],
+  ][]) {
+    if (extensions.includes(ext)) {
+      matches.push(category);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Resolve the effective output kind for `filePath`.
+ *
+ * An extension listed under several categories is only unambiguous when every
+ * category that claims it can express it the same way. `audio` and `voice`
+ * share `.m4a`/`.ogg`/`.opus`, and channels that render voice bubbles (Photon
+ * does for `.m4a`/`.caf`) put the file in a different attachment form than a
+ * plain audio file, so those are reported as `ambiguous` and the caller must
+ * require every claiming category to be permitted.
+ */
+export function resolveOutboundMediaTarget(
+  filePath: string,
+  policy?: Pick<OutboundMediaPolicy, "voiceExtensions">,
+): OutboundMediaTarget {
+  const ext = path.extname(path.resolve(expandHomeDir(filePath))).toLowerCase();
+  const categories = categoriesForExtension(ext);
+  // A channel that renders this extension as a voice bubble makes the output
+  // form `voice` regardless of which other category also claims it. This also
+  // covers a voice extension no category table lists (`.caf`).
+  if (policy?.voiceExtensions?.includes(ext)) {
+    return { category: "voice", ambiguous: false };
+  }
+  if (categories.length === 0) {
+    return { category: "other", ambiguous: false };
+  }
+  return { category: categories[0]!, ambiguous: categories.length > 1 };
+}
+
+/**
+ * Decide whether an outbound media file may be attached under `policy`.
+ * Sensitive paths (`.env`, `.ssh`, keys, credentials, transcripts) are always
+ * rejected first, even with `*`. Without a policy the check is permissive
+ * (legacy behaviour; sensitive-path screening still happens during extraction).
+ */
+export function isAllowedOutboundMediaExtension(
+  filePath: string,
+  policy?: OutboundMediaPolicy,
+): { allowed: boolean; reason?: string } {
+  const resolved = path.resolve(expandHomeDir(filePath));
+  if (isSensitiveMediaPath(resolved)) {
+    return { allowed: false, reason: "sensitive_path" };
+  }
+  if (!policy) {
+    return { allowed: true };
+  }
+  if (policy.allowedCategories.length === 0) {
+    return { allowed: false, reason: "channel_unsupported" };
+  }
+
+  const ext = path.extname(resolved).toLowerCase();
+  const configured = policy.allowedExtensions;
+  const wildcard = configured?.includes("*") === true;
+  if (configured && !wildcard && !configured.includes(ext)) {
+    return { allowed: false, reason: "extension_not_allowed" };
+  }
+
+  // Category compatibility always applies: an extension override may widen
+  // *which* files of an allowed category go out, never which categories are
+  // allowed. An extension no category claims (`.ts`, `.json`, `.db`) counts as
+  // `file`, so `OUTBOUND_MEDIA_ALLOW_TYPES=image` still blocks it under `*`.
+  // Without `*` and without an explicit listing, such extensions stay blocked.
+  //
+  // The check follows the *effective* output form. An extension several
+  // categories share (`.m4a` is both `audio` and `voice`) must satisfy all of
+  // them, and an extension the channel renders as a voice bubble is `voice`
+  // outright — otherwise `OUTBOUND_MEDIA_ALLOW_TYPES=audio` would still emit a
+  // voice message.
+  const target = resolveOutboundMediaTarget(resolved, policy);
+  if (target.category !== "other") {
+    const permitted = target.ambiguous
+      ? categoriesForExtension(ext).every((category) =>
+          policy.allowedCategories.includes(category),
+        )
+      : policy.allowedCategories.includes(target.category);
+    return permitted
+      ? { allowed: true }
+      : { allowed: false, reason: "category_not_allowed" };
+  }
+  if (!configured) {
+    return { allowed: false, reason: "unsafe_extension" };
+  }
+  return policy.allowedCategories.includes("file")
+    ? { allowed: true }
+    : { allowed: false, reason: "category_not_allowed" };
+}
+
+/**
  * Extract `MEDIA:<path>` directives from outbound agent text while blocking
  * sensitive secret paths (`.env`, `.ssh`, private keys, transcripts) and paths
- * outside the allowed roots.
+ * outside the allowed roots. When `policy` is supplied, the file type must also
+ * be permitted by the channel + configuration media policy.
  *
  * Leading `~/` and `~\` targets expand against the user home directory. When
  * `allowedRoot` and/or `extraAllowedRoots` are provided, a target must live
  * inside at least one of them; existing targets are additionally verified via
- * `realpath` so symlinks cannot escape the allowed roots.
+ * `realpath` so symlinks cannot escape the allowed roots. Every directive is
+ * stripped from `cleanText` whether or not it was accepted; blocked directives
+ * increment `blockedCount` and add a sanitized reason (never the raw path).
  */
 export function extractOutboundMedia(
   text: string,
   allowedRoot?: string,
   extraAllowedRoots?: readonly string[],
-): { cleanText: string; mediaPaths: string[] } {
+  policy?: OutboundMediaPolicy,
+): {
+  cleanText: string;
+  mediaPaths: string[];
+  blockedCount: number;
+  blockedReasons: string[];
+} {
   if (!text) {
-    return { cleanText: "", mediaPaths: [] };
+    return { cleanText: "", mediaPaths: [], blockedCount: 0, blockedReasons: [] };
   }
 
   const mediaPaths: string[] = [];
   const seen = new Set<string>();
+  const blockedReasons = new Set<string>();
+  let blockedCount = 0;
   const baseDir = allowedRoot ? path.resolve(allowedRoot) : process.cwd();
   const allowedRoots = collectAllowedRoots(allowedRoot, extraAllowedRoots);
+  const block = (reason: string): string => {
+    blockedCount += 1;
+    blockedReasons.add(reason);
+    return "";
+  };
 
   const stripped = text.replace(
     MEDIA_DIRECTIVE_RE,
@@ -419,14 +626,14 @@ export function extractOutboundMedia(
         : path.resolve(baseDir, expanded);
 
       if (isSensitiveMediaPath(resolved)) {
-        return "";
+        return block("sensitive_path");
       }
 
       if (
         allowedRoots.length > 0 &&
         !allowedRoots.some((root) => isWithinRoot(resolved, root))
       ) {
-        return "";
+        return block("outside_allowed_roots");
       }
 
       if (fs.existsSync(resolved)) {
@@ -437,10 +644,17 @@ export function extractOutboundMedia(
           real = resolved;
         }
         if (isSensitiveMediaPath(real)) {
-          return "";
+          return block("sensitive_path");
         }
         if (allowedRoots.length > 0 && !isWithinAnyRealRoot(real, allowedRoots)) {
-          return "";
+          return block("outside_allowed_roots");
+        }
+      }
+
+      if (policy) {
+        const verdict = isAllowedOutboundMediaExtension(resolved, policy);
+        if (!verdict.allowed) {
+          return block(verdict.reason ?? "extension_not_allowed");
         }
       }
 
@@ -460,5 +674,10 @@ export function extractOutboundMedia(
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  return { cleanText, mediaPaths };
+  return {
+    cleanText,
+    mediaPaths,
+    blockedCount,
+    blockedReasons: [...blockedReasons],
+  };
 }

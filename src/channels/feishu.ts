@@ -3,6 +3,7 @@ import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -16,6 +17,7 @@ import {
   isMentioned,
   MAX_INLINE_MEDIA_BYTES,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -178,6 +180,7 @@ function looksLikeImage(att: OutboundAttachment): boolean {
 
 export class FeishuChannelAdapter extends BaseChannelAdapter {
   readonly name = "feishu";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "file"] };
 
   private readonly dedupe = new BoundedDedupeCache();
   private client?: FeishuClientLike;
@@ -191,7 +194,7 @@ export class FeishuChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.botOpenId = options.botOpenId;
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
   }
 
   async start(onMessage: InboundHandler): Promise<void> {

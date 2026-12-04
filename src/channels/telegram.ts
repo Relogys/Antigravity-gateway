@@ -4,6 +4,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
@@ -25,6 +26,7 @@ import {
   saveInboundMedia,
   sleepWithAbort,
   type DownloadOptions,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const TELEGRAM_API = "https://api.telegram.org";
@@ -147,6 +149,7 @@ function isPhotoAttachment(att: OutboundAttachment): boolean {
 
 export class TelegramChannelAdapter extends BaseChannelAdapter {
   readonly name = "telegram";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "file"] };
 
   private readonly token: string;
   private readonly pollTimeoutSec: number;
@@ -175,7 +178,7 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     this.groupMentionPatterns = config.groupMentionPatterns ?? [];
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.download = options.download ?? downloadToBuffer;
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     // An injected downloader is a test seam; production uses the media bridge.
     this.useInboundMediaBridge = options.download === undefined;
     this.apiBase = options.apiBase ?? TELEGRAM_API;

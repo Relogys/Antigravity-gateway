@@ -5,8 +5,9 @@ import { AgyAgentBackend } from "./acp/sessions.js";
 import { createConversationSyncFromEnv } from "./acp/conversation-sync.js";
 import { MultiChannelHub } from "./channels/hub.js";
 import { createEnabledAdapters } from "./channels/registry.js";
-import { INBOUND_MEDIA_TTL_MS, pruneInboundMedia } from "./channels/utils.js";
+import { INBOUND_MEDIA_TTL_MS, pruneInboundMedia, resolveInboundMediaDir } from "./channels/utils.js";
 import { getEnabledChannelNames, loadConfig } from "./config.js";
+import { ConfigReloader, type ConfigReloadResult } from "./config-reload.js";
 import { GatewayRouter } from "./gateway/router.js";
 import { LoopScheduler } from "./gateway/scheduler.js";
 import { GatewayStore } from "./gateway/store.js";
@@ -62,11 +63,14 @@ async function releasePidLock(pidPath: string | null): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const config = loadConfig();
-  const burstDebounceMs = config.ingressDebounceMs;
+  // Snapshot the pre-dotenv environment so `/reload` can reset settings that
+  // were removed or commented out of `.env` back to their base values.
+  const baseEnv = { ...process.env };
+  const dotenvPath = path.resolve(process.cwd(), ".env");
+  const config = loadConfig(process.env, { dotenvPath });
   const cleanShutdownPath = path.join(config.dataDir, CLEAN_SHUTDOWN_SENTINEL);
   const pidPath = await acquirePidLock(config.dataDir);
-  const mediaDir = path.join(config.dataDir, "media");
+  const mediaDir = resolveInboundMediaDir(config.dataDir);
   const pruneMedia = () => {
     void pruneInboundMedia(mediaDir).catch((err: Error) => {
       console.warn(`[gateway] Inbound media cleanup failed: ${redactSecrets(err.message)}`);
@@ -79,6 +83,7 @@ async function main(): Promise<void> {
   let scheduler: LoopScheduler | undefined;
   let channel: MultiChannelHub | undefined;
   let backend: AgyAgentBackend | undefined;
+  let reloader: ConfigReloader | undefined;
   let shuttingDown = false;
 
   const shutdown = async (signal: string) => {
@@ -96,6 +101,7 @@ async function main(): Promise<void> {
         .catch(() => {});
     }
     scheduler?.stop();
+    reloader?.stopWatching();
     await channel?.stop().catch(() => {});
     await backend?.stop().catch(() => {});
     await healthServer?.stop().catch(() => {});
@@ -171,13 +177,51 @@ async function main(): Promise<void> {
       }
     });
     scheduler = new LoopScheduler({ store, channel });
+    reloader = new ConfigReloader({
+      config,
+      dotenvPath,
+      baseEnv,
+      log: (message) => console.log(message),
+      onReload: (result: ConfigReloadResult) => {
+        const homeChatId = store.getHomeChatId();
+        const hasNews =
+          !result.ok ||
+          result.updatedFields.length > 0 ||
+          result.restartRequiredFields.length > 0;
+        console.log(
+          result.ok
+            ? `[config] Watcher reload finished (updated=${result.updatedFields.length}, restart-required=${result.restartRequiredFields.length})`
+            : "[config] Watcher reload failed; previous config retained",
+        );
+        if (!homeChatId || !hasNews) {
+          return;
+        }
+        const lines = result.ok
+          ? [
+              result.updatedFields.length > 0
+                ? `♻️ Config auto-reloaded. Updated: ${result.updatedFields.join(", ")}.`
+                : "♻️ Config auto-reload ran (no hot-reloadable changes).",
+              ...(result.restartRequiredFields.length > 0
+                ? [
+                    `⚠️ Restart gateway to apply: ${result.restartRequiredFields.join(", ")}.`,
+                  ]
+                : []),
+            ]
+          : [
+              `⚠️ Config auto-reload failed (previous config retained): ${result.error ?? "unknown error"}`,
+            ];
+        void channel
+          ?.sendMessage({ chatId: homeChatId, text: lines.join("\n"), markdown: true })
+          .catch(() => {});
+      },
+    });
     router = new GatewayRouter({
       config,
       channel,
       backend,
       store,
       scheduler,
-      burstDebounceMs,
+      reloadConfig: () => reloader!.reload(),
       conversationSync: createConversationSyncFromEnv(),
     });
 
@@ -192,6 +236,9 @@ async function main(): Promise<void> {
     await backend.start();
     scheduler.start();
     await channel.start((msg) => router!.handleInbound(msg));
+    if (config.configWatchEnv) {
+      reloader.startWatching();
+    }
     router.markReady();
 
     // Startup succeeded: clear any stale sentinel and tell the home chat we recovered.

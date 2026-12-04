@@ -6,7 +6,7 @@ import {
   MAX_INBOUND_MEDIA_BYTES,
   readBinaryResponseWithinLimit,
 } from "../channels/media.js";
-import { isPrivateOrLoopbackHost, isPrivateOrReservedIp } from "../channels/utils.js";
+import { isPrivateOrLoopbackHost, isPrivateOrReservedIp, resolveInboundMediaDir } from "../channels/utils.js";
 import {
   type Content,
   type ContentInput,
@@ -31,6 +31,7 @@ import { normalizeSenderId, type GatewayConfig, type PhotonConfig } from "../con
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundAttachment,
@@ -352,6 +353,13 @@ interface ExtractedInboundContent {
 
 export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabilities {
   readonly name = "photon";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+    // `isAudioVoiceAttachment` sends these as a voice bubble, not as a plain
+    // audio file, so they must not pass an audio-only media policy.
+    voiceExtensions: [".m4a", ".caf"],
+    messageEffects: true,
+  };
 
   private readonly config: GatewayConfig;
   private readonly photon: PhotonConfig;
@@ -414,7 +422,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       options.initialProbeSpaceId ?? process.env.PHOTON_PROBE_SPACE_ID;
     this.initialProbeSpaceId = seededSpace?.trim() || undefined;
     this.lastHeartbeatAt = Date.now();
-    this.mediaDir = path.join(config.dataDir, "media");
+    this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.backgroundFetchDeps = options.backgroundFetchDeps;
   }
 
@@ -538,13 +546,17 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       this.loopPromise = undefined;
     }
 
-    this.spacesByChatId.clear();
-    this.messagesById.clear();
+    this.clearConnectionCaches();
     this.lastServiceByChatId.clear();
     this.lastUrlAtByChatId.clear();
     this.lastTypingAtByChatId.clear();
-    this.activeReactionsByMessageId.clear();
     this.lastOutboundMessageIdByChatId.clear();
+  }
+
+  private clearConnectionCaches(): void {
+    this.spacesByChatId.clear();
+    this.messagesById.clear();
+    this.activeReactionsByMessageId.clear();
   }
 
   /**
@@ -554,6 +566,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   private async resetConnection(reason: string): Promise<void> {
     this.lastError = reason;
     this.connected = false;
+    this.clearConnectionCaches();
     const currentApp = this.app;
     this.app = undefined;
     if (currentApp) {
@@ -659,6 +672,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
           : rawMessage;
       } finally {
         this.connected = false;
+        this.clearConnectionCaches();
         const currentApp = this.app;
         this.app = undefined;
         if (currentApp) {

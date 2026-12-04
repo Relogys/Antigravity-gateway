@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { normalizeAcpCwd } from "../acp/paths.js";
 import { normalizeStoreSenderKey } from "../config.js";
 import type { BoundChannelRecord, LoopJob, SessionInfo } from "../types.js";
 
@@ -293,10 +294,34 @@ export class GatewayStore {
         entry.expiresAt > now,
     );
 
+    const sessions: Record<string, SessionInfo> = {};
+    if (parsed.sessions && typeof parsed.sessions === "object") {
+      for (const [chatId, session] of Object.entries(parsed.sessions)) {
+        if (!session || typeof session !== "object") {
+          continue;
+        }
+        sessions[chatId] = {
+          ...session,
+          cwd:
+            typeof session.cwd === "string" && session.cwd
+              ? normalizeAcpCwd(session.cwd)
+              : session.cwd,
+        };
+      }
+    }
+
+    const workspaces: Record<string, string> = {};
+    if (parsed.workspaces && typeof parsed.workspaces === "object") {
+      for (const [alias, dirPath] of Object.entries(parsed.workspaces)) {
+        if (typeof dirPath === "string" && dirPath.trim()) {
+          workspaces[alias] = normalizeAcpCwd(dirPath);
+        }
+      }
+    }
+
     return {
       version: CURRENT_STATE_VERSION,
-      sessions:
-        parsed.sessions && typeof parsed.sessions === "object" ? { ...parsed.sessions } : {},
+      sessions,
       approvedSenders: [...approved],
       pendingPairings: pending,
       pairingFailedAttempts:
@@ -319,6 +344,7 @@ export class GatewayStore {
               ),
             )
           : {},
+      workspaces,
     };
   }
 
@@ -609,7 +635,10 @@ export class GatewayStore {
   }
 
   async upsertSession(info: SessionInfo): Promise<void> {
-    this.state.sessions[info.chatId] = { ...info };
+    this.state.sessions[info.chatId] = {
+      ...info,
+      cwd: info.cwd ? normalizeAcpCwd(info.cwd) : info.cwd,
+    };
     await this.save();
   }
 
@@ -886,7 +915,7 @@ export class GatewayStore {
       throw new Error("Workspace alias must match [a-z0-9._-]+");
     }
     this.state.workspaces ??= {};
-    this.state.workspaces[key] = dirPath;
+    this.state.workspaces[key] = normalizeAcpCwd(dirPath);
     await this.save();
     return key;
   }

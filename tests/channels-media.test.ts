@@ -10,6 +10,7 @@ import { pruneInboundMedia } from "../src/channels/utils.js";
 import { TelegramChannelAdapter } from "../src/channels/telegram.js";
 import { WhatsAppChannelAdapter } from "../src/channels/whatsapp.js";
 import { MatrixChannelAdapter } from "../src/channels/matrix.js";
+import { buildDefaultMediaAllowDirs, extractOutboundMedia } from "../src/photon/format.js";
 import type { InboundAttachment, InboundMessage } from "../src/types.js";
 
 /* ------------------------------------------------------------------ helpers */
@@ -338,11 +339,17 @@ function makeTelegramFetch(options: { failGetFile?: boolean } = {}) {
 }
 
 describe("Telegram inbound image media bridge", () => {
-  it("resolves getFile and downloads the photo into attachments", async () => {
+  it("caches downloaded photos separately from outbound files and preserves both as send sources", async () => {
+    const outboundDir = path.join(tmp, "media");
+    await mkdir(outboundDir);
+    const outbound = path.join(outboundDir, "keep.png");
+    await writeFile(outbound, PNG_BYTES);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(outbound, old, old);
     const fake = makeTelegramFetch();
     const adapter = new TelegramChannelAdapter(
       makeConfig({ telegram: telegramConfig() }),
-      { fetchImpl: fake.impl, mediaDir: path.join(tmp, "media"), backoffMs: () => 5 },
+      { fetchImpl: fake.impl, backoffMs: () => 5 },
     );
     stops.push(() => adapter.stop());
     const c = collector();
@@ -359,6 +366,15 @@ describe("Telegram inbound image media bridge", () => {
     expect(att.mimeType).toBe("image/png");
     expect(att.localPath).toBeDefined();
     expect((await readFile(att.localPath!)).subarray(0, 8)).toEqual(PNG_MAGIC);
+
+    const inbound = att.localPath!;
+    const cacheDir = path.dirname(inbound);
+    await pruneInboundMedia(cacheDir);
+    expect(cacheDir).toBe(path.resolve(tmp, "inbound-media"));
+    expect(await readFile(outbound)).toEqual(PNG_BYTES);
+    const roots = buildDefaultMediaAllowDirs(tmp, [], false);
+    expect(extractOutboundMedia(`MEDIA:${outbound}\nMEDIA:${inbound}`, path.join(tmp, "workspace"), roots).mediaPaths)
+      .toEqual([outbound, inbound]);
 
     expect(fake.calls.some((call) => call.url.endsWith("/getFile"))).toBe(true);
     const downloadCall = fake.calls.find((call) => call.url.includes("/file/bot"));

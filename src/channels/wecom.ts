@@ -12,6 +12,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -29,12 +30,14 @@ import {
   readBoundedHttpBody,
   readResponseWithinLimit,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const API_BASE = "https://qyapi.weixin.qq.com";
 const MAX_TEXT = 2000;
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_OUTBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
+const INVALID_TOKEN_ERRCODES = new Set([40001, 40014, 42001]);
 
 export interface WeComAdapterOptions {
   fetchImpl?: typeof fetch;
@@ -204,6 +207,9 @@ interface WeComApiResponse {
 
 export class WeComChannelAdapter extends BaseChannelAdapter {
   readonly name = "wecom";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "voice", "video", "file"],
+  };
 
   private readonly dedupe = new BoundedDedupeCache();
   private readonly fetchImpl: typeof fetch;
@@ -221,7 +227,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.now = options.now ?? Date.now;
   }
 
@@ -469,34 +475,59 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     return this.fetchImpl(url, { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) });
   }
 
-  private static async apiJson(res: Response, operation: string): Promise<WeComApiResponse> {
-    const body = (await res.json().catch(() => ({}))) as WeComApiResponse;
-    if (!res.ok || body.errcode !== 0) {
-      throw new Error(
-        `WeCom ${operation} failed: ${body.errmsg ?? `HTTP ${res.status}`} (errcode ${body.errcode ?? "unknown"})`,
-      );
+  private async apiJsonCall(
+    pathname: string,
+    makeInit: () => RequestInit,
+    operation: string,
+  ): Promise<WeComApiResponse> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await this.apiFetch(pathname, makeInit());
+      const body = (await res.json().catch(() => ({}))) as WeComApiResponse;
+      const tokenInvalid =
+        res.status === 401 ||
+        (typeof body.errcode === "number" && INVALID_TOKEN_ERRCODES.has(body.errcode));
+      if (tokenInvalid && attempt === 0) {
+        this.token = undefined;
+        continue;
+      }
+      if (!res.ok || body.errcode !== 0) {
+        throw new Error(
+          `WeCom ${operation} failed: ${body.errmsg ?? `HTTP ${res.status}`} (errcode ${body.errcode ?? "unknown"})`,
+        );
+      }
+      return body;
     }
-    return body;
+    throw new Error(`WeCom ${operation} failed after token refresh`);
   }
 
   private async downloadMedia(mediaId: string): Promise<{ data: Buffer; mimeType?: string }> {
-    const res = await this.apiFetch(`/cgi-bin/media/get?media_id=${encodeURIComponent(mediaId)}`, {
-      method: "GET",
-      headers: { accept: "application/octet-stream" },
-    });
-    const mimeType = res.headers.get("content-type")?.split(";", 1)[0];
-    if (!res.ok || mimeType === "application/json") {
-      const body = (await res.json().catch(() => ({}))) as WeComApiResponse;
-      throw new Error(
-        `WeCom media download failed: ${body.errmsg ?? `HTTP ${res.status}`} (errcode ${body.errcode ?? "unknown"})`,
-      );
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await this.apiFetch(`/cgi-bin/media/get?media_id=${encodeURIComponent(mediaId)}`, {
+        method: "GET",
+        headers: { accept: "application/octet-stream" },
+      });
+      const mimeType = res.headers.get("content-type")?.split(";", 1)[0];
+      if (!res.ok || mimeType === "application/json") {
+        const body = (await res.json().catch(() => ({}))) as WeComApiResponse;
+        const tokenInvalid =
+          res.status === 401 ||
+          (typeof body.errcode === "number" && INVALID_TOKEN_ERRCODES.has(body.errcode));
+        if (tokenInvalid && attempt === 0) {
+          this.token = undefined;
+          continue;
+        }
+        throw new Error(
+          `WeCom media download failed: ${body.errmsg ?? `HTTP ${res.status}`} (errcode ${body.errcode ?? "unknown"})`,
+        );
+      }
+      const declared = Number(res.headers.get("content-length") ?? 0);
+      if (declared > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`WeCom media download exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
+      const data = await readResponseWithinLimit(res, MAX_INLINE_MEDIA_BYTES);
+      return { data, mimeType };
     }
-    const declared = Number(res.headers.get("content-length") ?? 0);
-    if (declared > MAX_INLINE_MEDIA_BYTES) {
-      throw new Error(`WeCom media download exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
-    }
-    const data = await readResponseWithinLimit(res, MAX_INLINE_MEDIA_BYTES);
-    return { data, mimeType };
+    throw new Error("WeCom media download failed after token refresh");
   }
 
   async sendMessage(msg: OutboundMessage): Promise<{ messageId?: string } | void> {
@@ -527,12 +558,15 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   }
 
   private async sendPayload(body: unknown): Promise<WeComApiResponse> {
-    const res = await this.apiFetch("/cgi-bin/message/send", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return WeComChannelAdapter.apiJson(res, "message send");
+    return this.apiJsonCall(
+      "/cgi-bin/message/send",
+      () => ({
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      "message send",
+    );
   }
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
@@ -569,17 +603,19 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
         : mimeType.startsWith("video/") || /\.mp4(?:$|\?)/i.test(reference)
           ? "video"
           : "file";
-    const form = new FormData();
-    form.append(
-      "media",
-      new Blob([new Uint8Array(data)], { type: mimeType }),
-      att.name ?? (att.path ? path.basename(att.path) : `attachment.${type === "image" ? "jpg" : "bin"}`),
+    const uploadBody = await this.apiJsonCall(
+      `/cgi-bin/media/upload?type=${encodeURIComponent(type)}`,
+      () => {
+        const form = new FormData();
+        form.append(
+          "media",
+          new Blob([new Uint8Array(data)], { type: mimeType }),
+          att.name ?? (att.path ? path.basename(att.path) : `attachment.${type === "image" ? "jpg" : "bin"}`),
+        );
+        return { method: "POST", body: form };
+      },
+      "media upload",
     );
-    const uploaded = await this.apiFetch(`/cgi-bin/media/upload?type=${encodeURIComponent(type)}`, {
-      method: "POST",
-      body: form,
-    });
-    const uploadBody = await WeComChannelAdapter.apiJson(uploaded, "media upload");
     if (typeof uploadBody.media_id !== "string" || !uploadBody.media_id) {
       throw new Error("WeCom media upload returned no media_id");
     }

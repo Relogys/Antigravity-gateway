@@ -506,12 +506,50 @@ describe("RocketChatChannelAdapter", () => {
     });
     await waitFor(() => expect(socket.sent).toHaveLength(4));
     expect(JSON.parse(socket.sent[3] ?? "")).toEqual({
-      msg: "method",
-      method: "stream-room-messages",
+      msg: "sub",
       id: "sub-1",
+      name: "stream-room-messages",
       params: ["__my_messages__", false],
     });
     expect(adapter.isConnected()).toBe(true);
+  });
+
+  it("handles Blob and Uint8Array WS frames and records nosub errors", async () => {
+    const { impl } = createFetch((url) => {
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const messages: InboundMessage[] = [];
+    const { adapter, socket } = await startRocketChat(impl, messages);
+    await completeHandshake(socket);
+
+    socket.deliver({ msg: "nosub", id: "sub-1", error: { error: 403, reason: "forbidden" } });
+    await waitFor(() => expect(adapter.getStats().lastError).toContain("forbidden"));
+
+    const payload1 = JSON.stringify({
+      msg: "changed",
+      collection: "stream-room-messages",
+      fields: {
+        eventName: "__my_messages__",
+        args: [{ _id: "rc-blob-1", rid: "room-dm", roomType: "d", msg: "from blob", u: { _id: "u1" } }],
+      },
+    });
+    socket.onmessage?.({ data: new Blob([payload1]) });
+    await waitFor(() => expect(messages).toHaveLength(1));
+
+    const payload2 = JSON.stringify({
+      msg: "changed",
+      collection: "stream-room-messages",
+      fields: {
+        eventName: "__my_messages__",
+        args: [{ _id: "rc-view-1", rid: "room-dm", roomType: "d", msg: "from view", u: { _id: "u1" } }],
+      },
+    });
+    socket.onmessage?.({ data: new TextEncoder().encode(payload2) });
+
+    await waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages[0]?.text).toBe("from blob");
+    expect(messages[1]?.text).toBe("from view");
   });
 
   it("ingests DMs and mentioned room messages, filtering self and duplicates", async () => {

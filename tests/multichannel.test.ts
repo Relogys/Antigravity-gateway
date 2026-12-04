@@ -282,6 +282,7 @@ describe("router multi-channel auth", () => {
         DISCORD_ALLOWED_USERS: "2002",
         PROMPT_DYNAMIC_HEADER: "false",
         PROMPT_CAPABILITY_HINTS: "false",
+        INGRESS_DEBOUNCE_MS: "0",
       },
       { loadDotenv: false },
     );

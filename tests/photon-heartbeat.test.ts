@@ -232,6 +232,29 @@ describe("PhotonChannelAdapter heartbeat state", () => {
       delete process.env.PHOTON_HEARTBEAT_TIMEOUT_MS;
     }
   });
+
+  it("clears cached Space, Message, and active reaction handles on resetConnection()", async () => {
+    const dataDir = await createTempDir();
+    const adapter = new PhotonChannelAdapter(makeConfig(dataDir));
+    const internals = adapter as unknown as {
+      spacesByChatId: Map<string, unknown>;
+      messagesById: Map<string, unknown>;
+      activeReactionsByMessageId: Map<string, unknown>;
+      resetConnection: (reason: string) => Promise<void>;
+    };
+
+    internals.spacesByChatId.set("+15550001111", { id: "stale-space" });
+    internals.messagesById.set("msg-stale", { id: "msg-stale" });
+    internals.activeReactionsByMessageId.set("msg-stale", { emoji: "👀" });
+
+    await internals.resetConnection("watchdog reset");
+
+    expect(internals.spacesByChatId.size).toBe(0);
+    expect(internals.messagesById.size).toBe(0);
+    expect(internals.activeReactionsByMessageId.size).toBe(0);
+    expect(adapter.isConnected()).toBe(false);
+    expect(adapter.getStats().lastError).toBe("watchdog reset");
+  });
 });
 
 class TypingChannel implements ExtendedChannelAdapter {

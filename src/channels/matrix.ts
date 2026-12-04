@@ -3,6 +3,7 @@ import path from "node:path";
 import type { GatewayConfig, MatrixConfig } from "../config.js";
 import type {
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundAttachment,
@@ -23,6 +24,7 @@ import {
   readResponseWithinLimit,
   reconnectDelayMs,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const MATRIX_TEXT_LIMIT = 4000;
@@ -63,6 +65,9 @@ interface MatrixSyncResponse {
 
 export class MatrixChannelAdapter extends BaseChannelAdapter {
   readonly name = "matrix";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "file"],
+  };
 
   private readonly cfg: MatrixConfig;
   private readonly fetchImpl: typeof fetch;
@@ -90,7 +95,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     }
     this.cfg = config.matrix;
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.mediaDir = path.join(config.dataDir, "media");
+    this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.groupMentionPatterns = [...config.groupMentionPatterns];
     this.selfUserId = config.matrix.userId ?? "";
   }
@@ -163,17 +168,24 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
   }
 
   async sendTyping(chatId: string, active: boolean): Promise<void> {
-    const res = await this.fetchImpl(
-      `${this.hsUrl()}/_matrix/client/v3/rooms/${encodeURIComponent(chatId)}/typing/${encodeURIComponent(this.selfUserId)}`,
-      {
-        method: "PUT",
-        headers: this.authHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ typing: active, timeout: active ? 30_000 : 0 }),
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
-    if (!res.ok) {
-      throw new Error(`Matrix typing failed with HTTP ${res.status}`);
+    if (!this.selfUserId) {
+      return;
+    }
+    try {
+      const res = await this.fetchImpl(
+        `${this.hsUrl()}/_matrix/client/v3/rooms/${encodeURIComponent(chatId)}/typing/${encodeURIComponent(this.selfUserId)}`,
+        {
+          method: "PUT",
+          headers: this.authHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ typing: active, timeout: active ? 30_000 : 0 }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+      if (!res.ok) {
+        throw new Error(`Matrix typing failed with HTTP ${res.status}`);
+      }
+    } catch (err) {
+      this.noteError(err);
     }
   }
 
@@ -276,6 +288,9 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
           { headers: this.authHeaders(), signal },
         );
         if (!res.ok) {
+          if (res.status === 400 && this.since) {
+            this.since = undefined;
+          }
           throw new Error(`Matrix sync failed with HTTP ${res.status}`);
         }
         const body = (await res.json()) as MatrixSyncResponse;

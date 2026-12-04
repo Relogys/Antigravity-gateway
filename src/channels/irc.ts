@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
 import type { GatewayConfig, IrcConfig } from "../config.js";
-import type { ChannelAdapter, OutboundMessage } from "../types.js";
+import type { ChannelAdapter, ChannelCapabilities, OutboundMessage } from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import { stripMarkdownToReadableText } from "./format.js";
 import {
@@ -16,6 +16,7 @@ const IRC_MAX_LINE_BYTES = 400;
 const DEFAULT_STARTUP_TIMEOUT_MS = 5_000;
 const DEDUPE_TTL_MS = 10_000;
 const MAX_LINE_BUFFER_CHARS = 64 * 1024;
+const MAX_NICK_COLLISION_RETRIES = 5;
 
 /** Minimal socket surface satisfied by `net.Socket` and `tls.TLSSocket`. */
 export interface IrcSocketLike {
@@ -41,6 +42,7 @@ export interface ParsedIrcLine {
   command: string;
   params: string[];
   trailing?: string;
+  msgId?: string;
 }
 
 /**
@@ -53,10 +55,22 @@ export function parseIrcLine(rawLine: string): ParsedIrcLine | null {
     return null;
   }
 
+  let msgId: string | undefined;
   if (line.startsWith("@")) {
     const space = line.indexOf(" ");
     if (space === -1) {
       return null;
+    }
+    const rawTags = line.slice(1, space);
+    for (const tag of rawTags.split(";")) {
+      const eq = tag.indexOf("=");
+      if (eq > 0 && tag.slice(0, eq) === "msgid") {
+        const value = tag.slice(eq + 1).trim();
+        if (value) {
+          msgId = value;
+        }
+        break;
+      }
     }
     line = line.slice(space + 1).trimStart();
   }
@@ -124,6 +138,7 @@ export function parseIrcLine(rawLine: string): ParsedIrcLine | null {
     command,
     params,
     ...(trailing !== undefined ? { trailing } : {}),
+    ...(msgId !== undefined ? { msgId } : {}),
   };
 }
 
@@ -165,6 +180,7 @@ function defaultSocketFactory(host: string, port: number, useTls: boolean): IrcS
 
 export class IrcChannelAdapter extends BaseChannelAdapter {
   readonly name = "irc";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly ircConfig: IrcConfig;
   private readonly dedupe = new BoundedDedupeCache({
@@ -175,6 +191,9 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
   private loop?: Promise<void>;
   private socket?: IrcSocketLike;
   private registered = false;
+  private activeNick: string;
+  private nickCollisionCount = 0;
+  private onRegisteredReady?: () => void;
 
   constructor(
     private readonly config: GatewayConfig,
@@ -186,6 +205,7 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
       throw new Error("IRC channel is not configured (IRC_HOST)");
     }
     this.ircConfig = cfg;
+    this.activeNick = cfg.nick;
   }
 
   async start(onMessage: InboundHandler): Promise<void> {
@@ -261,6 +281,9 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
         return;
       }
       this.socket = socket;
+      this.activeNick = cfg.nick;
+      this.nickCollisionCount = 0;
+      this.onRegisteredReady = markReady;
 
       let opened = false;
       let done = false;
@@ -275,6 +298,7 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
         if (this.socket === socket) {
           this.socket = undefined;
           this.registered = false;
+          this.onRegisteredReady = undefined;
           this.setConnected(false);
         }
         resolve(opened);
@@ -291,18 +315,14 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
 
       const onConnect = () => {
         opened = true;
-        if (this.socket === socket) {
-          this.setConnected(true);
-        }
         if (!this.registered) {
           this.registered = true;
           if (cfg.password) {
             this.write(socket, `PASS ${cfg.password}\r\n`);
           }
-          this.write(socket, `NICK ${cfg.nick}\r\n`);
+          this.write(socket, `NICK ${this.activeNick}\r\n`);
           this.write(socket, `USER ${cfg.nick} 0 * :Antigravity Gateway\r\n`);
         }
-        markReady();
       };
 
       socket.on("connect", onConnect);
@@ -353,7 +373,33 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
       }
       return;
     }
+    if (command === "433") {
+      const socket = this.socket;
+      if (socket) {
+        this.nickCollisionCount += 1;
+        if (this.nickCollisionCount > MAX_NICK_COLLISION_RETRIES) {
+          this.noteError(`IRC nick collision persisted after ${MAX_NICK_COLLISION_RETRIES} retries`);
+          this.setConnected(false);
+          try {
+            socket.destroy();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        const suffix = this.nickCollisionCount === 1 ? "_" : `_${this.nickCollisionCount}`;
+        this.activeNick = `${this.ircConfig.nick}${suffix}`;
+        this.write(socket, `NICK ${this.activeNick}\r\n`);
+      }
+      return;
+    }
     if (command === "001") {
+      if (parsed.params[0]) {
+        this.activeNick = parsed.params[0];
+      }
+      this.setConnected(true);
+      this.onRegisteredReady?.();
+      this.onRegisteredReady = undefined;
       const socket = this.socket;
       if (socket) {
         for (const channel of this.ircConfig.channels) {
@@ -366,17 +412,17 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
       return;
     }
     if (command === "PRIVMSG") {
-      void this.handlePrivmsg(rawLine, parsed).catch((err) => this.noteError(err));
+      void this.handlePrivmsg(parsed).catch((err) => this.noteError(err));
     }
   }
 
-  private async handlePrivmsg(rawLine: string, parsed: ParsedIrcLine): Promise<void> {
+  private async handlePrivmsg(parsed: ParsedIrcLine): Promise<void> {
     const sender = parsed.nick;
     const target = parsed.params[0];
     if (!sender || !target) {
       return;
     }
-    const self = this.ircConfig.nick;
+    const self = this.activeNick || this.ircConfig.nick;
     const selfLower = self.toLowerCase();
     if (sender.toLowerCase() === selfLower) {
       return;
@@ -390,7 +436,7 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
     let mentionsBot: boolean;
 
     if (isChannel) {
-      if (this.dedupe.seen(rawLine)) {
+      if (parsed.msgId && this.dedupe.seen(parsed.msgId)) {
         return;
       }
       chatId = target;
@@ -405,7 +451,7 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
       if (target.toLowerCase() !== selfLower) {
         return;
       }
-      if (this.dedupe.seen(rawLine)) {
+      if (parsed.msgId && this.dedupe.seen(parsed.msgId)) {
         return;
       }
       chatId = sender;
@@ -418,7 +464,7 @@ export class IrcChannelAdapter extends BaseChannelAdapter {
     }
 
     await this.emit({
-      id: randomUUID(),
+      id: parsed.msgId ?? randomUUID(),
       channel: this.name,
       chatId,
       senderId: sender,

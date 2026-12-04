@@ -464,6 +464,60 @@ describe("DingTalkChannelAdapter", () => {
 
     await adapter.stop();
   });
+
+  it("invalidates cached accessToken and retries openApi once on HTTP 401", async () => {
+    const dir = await makeTempDir();
+    const cfg = makeConfig(dir, {
+      dingtalk: {
+        clientId: "ding_app_1",
+        clientSecret: "ding_sec_1",
+        allowedUsers: new Set(),
+      },
+    });
+    const fakeClient: DingTalkClientLike = {
+      registerCallbackListener() {},
+      connect: vi.fn(async () => {}),
+      disconnect: vi.fn(() => {}),
+    };
+    let tokenSeq = 0;
+    let apiCalls = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/v1.0/oauth2/accessToken")) {
+        tokenSeq += 1;
+        return new Response(JSON.stringify({ accessToken: `tok_${tokenSeq}`, expireIn: 7200 }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/v1.0/robot/oToMessages/batchSend")) {
+        apiCalls += 1;
+        const headers = new Headers(init?.headers);
+        if (headers.get("x-acs-dingtalk-access-token") === "tok_1") {
+          return new Response("invalid token", { status: 401 });
+        }
+        return new Response(JSON.stringify({ processQueryKey: "pq_retry_1" }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const adapter = new DingTalkChannelAdapter(cfg, { createClient: () => fakeClient, fetchImpl });
+    await adapter.start(() => {});
+    await adapter.handleCallback({
+      msgId: "dt_401",
+      conversationId: "cid_401",
+      conversationType: "1",
+      senderStaffId: "staff_401",
+      msgtype: "text",
+      text: { content: "hi" },
+      sessionWebhookExpiredTime: 1,
+    });
+
+    const res = await adapter.sendMessage({ chatId: "cid_401", text: "retry test" });
+    expect(res?.messageId).toBe("pq_retry_1");
+    expect(tokenSeq).toBe(2);
+    expect(apiCalls).toBe(2);
+    await adapter.stop();
+  });
 });
 
 // ============================================================================
@@ -657,6 +711,34 @@ describe("OneBotChannelAdapter & CQ parsing", () => {
     // Unexpected close triggers reconnect
     sockets[0].close();
     await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2));
+
+    // Blob and Uint8Array WebSocket frames decode cleanly
+    sockets[1].emit("message", {
+      data: new Blob([
+        JSON.stringify({
+          post_type: "message",
+          message_type: "private",
+          message_id: 91,
+          user_id: 555,
+          raw_message: "blob frame",
+        }),
+      ]),
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    sockets[1].emit("message", {
+      data: new TextEncoder().encode(
+        JSON.stringify({
+          post_type: "message",
+          message_type: "private",
+          message_id: 92,
+          user_id: 555,
+          raw_message: "view frame",
+        }),
+      ),
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(4));
+    expect(received[2]?.text).toBe("blob frame");
+    expect(received[3]?.text).toBe("view frame");
 
     await adapter.stop();
     expect(adapter.isConnected()).toBe(false);

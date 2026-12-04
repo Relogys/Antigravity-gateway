@@ -1,6 +1,11 @@
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
-import type { ChannelAdapter, InboundAttachment, OutboundMessage } from "../types.js";
+import type {
+  ChannelAdapter,
+  ChannelCapabilities,
+  InboundAttachment,
+  OutboundMessage,
+} from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import {
   BoundedDedupeCache,
@@ -11,6 +16,7 @@ import {
   readResponseWithinLimit,
   rememberBounded,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -71,6 +77,7 @@ function markdownTitle(text: string): string {
 
 export class DingTalkChannelAdapter extends BaseChannelAdapter {
   readonly name = "dingtalk";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly dedupe = new BoundedDedupeCache();
   private readonly chats = new Map<string, ChatMeta>();
@@ -88,7 +95,7 @@ export class DingTalkChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.now = options.now ?? Date.now;
   }
 
@@ -305,18 +312,24 @@ export class DingTalkChannelAdapter extends BaseChannelAdapter {
   }
 
   private async openApi(pathname: string, body: unknown): Promise<any> {
-    const token = await this.getAccessToken();
-    const res = await this.fetchImpl(`${OPENAPI_BASE}${pathname}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      throw new Error(`DingTalk OpenAPI ${pathname} failed: HTTP ${res.status} ${detail}`.trim());
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const token = await this.getAccessToken();
+      const res = await this.fetchImpl(`${OPENAPI_BASE}${pathname}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.status === 401 && attempt === 0) {
+        this.token = undefined;
+        continue;
+      }
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        throw new Error(`DingTalk OpenAPI ${pathname} failed: HTTP ${res.status} ${detail}`.trim());
+      }
+      return res.json().catch(() => ({}));
     }
-    return res.json().catch(() => ({}));
   }
 
   private async downloadMedia(downloadCode: string, robotCode: string | undefined): Promise<Buffer> {

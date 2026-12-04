@@ -6,6 +6,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -22,6 +23,7 @@ import {
   parseRequestUrl,
   readBoundedHttpBody,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 export { isLoopbackHost };
@@ -144,6 +146,9 @@ function attachmentKind(mime: string | undefined, name: string | undefined): Att
 
 export class WebhookChannelAdapter extends BaseChannelAdapter {
   readonly name = "webhook";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+  };
 
   private server?: http.Server;
   private boundPort: number | null = null;
@@ -163,7 +168,7 @@ export class WebhookChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.nowFn = options.nowFn ?? Date.now;
   }
 

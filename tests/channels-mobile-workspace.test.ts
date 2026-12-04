@@ -592,6 +592,64 @@ describe("Signal channel", () => {
     expect(aborted).toBe(true);
     expect(adapter.isConnected()).toBe(false);
   });
+
+  it("marks disconnected on poll failure and retries WebSocket after the poll recovery window", async () => {
+    const sockets = makeSignalSockets();
+    // Hold the first poll open so the disconnect can be asserted before the
+    // poll even returns; a bare `pollCalls >= 2` guard could otherwise race
+    // past the assertion entirely and let the test pass without checking it.
+    let pollCalls = 0;
+    let releaseFirstPoll!: () => void;
+    const firstPoll = new Promise<void>((resolve) => {
+      releaseFirstPoll = resolve;
+    });
+    const fetchImpl = (async () => {
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        await firstPoll;
+        return new Response("upstream down", { status: 503 });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const adapter = new SignalChannelAdapter(makeConfig(), {
+      WebSocketCtor: sockets.ctor,
+      fetchImpl,
+      reconnectDelay: () => 5,
+      startupTimeoutMs: 300,
+      wsRetryIntervalMs: 35,
+    });
+    stops.push(() => adapter.stop());
+
+    const messages = collector();
+    const startPromise = adapter.start(messages.handler);
+    sockets.sockets[0]!.serverClose(1006);
+    await startPromise;
+
+    // First poll is in flight and stalled: the adapter must already report
+    // disconnected, with no second poll masking it.
+    await waitFor(() => pollCalls === 1);
+    expect(adapter.isConnected()).toBe(false);
+    expect(pollCalls).toBe(1);
+    releaseFirstPoll();
+
+    // After the poll window elapses, runLoop retries WebSocket instead of staying stuck in polling.
+    await waitFor(() => sockets.sockets.length >= 2);
+    sockets.sockets[1]!.open();
+    await waitFor(() => adapter.isConnected());
+    sockets.sockets[1]!.feed(
+      signalEnvelope({
+        sourceNumber: "+15550001009",
+        timestamp: 1_700_000_009_000,
+        message: "recovered ws",
+      }),
+    );
+    await waitFor(() => messages.messages.length === 1);
+    expect(messages.messages[0]?.text).toBe("recovered ws");
+  });
 });
 
 /* ---------------------------------------------------------- Google Chat tests */

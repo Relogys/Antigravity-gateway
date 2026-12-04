@@ -23,6 +23,7 @@ import { redactSecrets } from "../logger.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -39,6 +40,7 @@ import {
   sanitizeFilename,
   saveInboundMedia,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 export const WEIXIN_DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
@@ -562,6 +564,11 @@ interface InboundMediaJob {
 
 export class WeixinChannelAdapter extends BaseChannelAdapter {
   readonly name = "weixin";
+  /**
+   * iLink only exposes image / video / file uploads (`getuploadurl` media types).
+   * Audio has no outbound path, so it must not be advertised to the model.
+   */
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "video", "file"] };
 
   private readonly cfg: WeixinConfig;
   private readonly api: WeixinApiClient;
@@ -595,7 +602,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       channelVersion: this.cfg.channelVersion,
       fetchImpl: this.fetchImpl,
     });
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.stateDir = options.stateDir ?? path.join(config.dataDir, "weixin");
     this.accountKey = sanitizeFilename(
       this.cfg.accountId || createHash("sha256").update(this.cfg.botToken).digest("hex").slice(0, 16),

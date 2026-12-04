@@ -1,7 +1,10 @@
+import { normalizeAcpCwd } from "../acp/paths.js";
+import { extractErrorDetails } from "../acp/sessions.js";
 import { stripIdeFileLinks } from "../channels/format.js";
 import { senderKeyFor, type GatewayConfig } from "../config.js";
 import {
   buildDefaultMediaAllowDirs,
+  buildOutboundMediaPolicy,
   extractOutboundMedia,
 } from "../photon/format.js";
 import type {
@@ -10,6 +13,7 @@ import type {
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
+  ResolvedChannelCapabilities,
   SessionInfo,
   ToolProgressMode,
 } from "../types.js";
@@ -25,6 +29,9 @@ import type { GatewayStore } from "./store.js";
  * generic session stall threshold; they are exempt from the stall warning.
  */
 const STALL_EXEMPT_SLASH_COMMANDS = new Set(["swarm", "goal", "teamwork", "boost"]);
+
+const BLOCKED_MEDIA_NOTICE =
+  "⚠️ Attachment omitted (unsupported by this channel or media policy).";
 
 export interface TurnExecutionOptions {
   overrideCwd?: string;
@@ -57,6 +64,11 @@ export interface TurnExecutorHost {
   getChatToolProgressMode(chatId: string): ToolProgressMode;
   getChatToolProgressKeep(chatId: string): boolean;
   shouldUseLiveProgressEdit(chatId: string, channelName: string): boolean;
+  /** Resolved live adapter surface; optional so lightweight test hosts keep working. */
+  getChannelCapabilities?(
+    chatId: string,
+    channelName: string,
+  ): ResolvedChannelCapabilities | undefined;
   ensureSessionRecord(chatId: string, patch?: Partial<SessionInfo>): Promise<SessionInfo>;
   maybeGetLowQuotaNotice(): Promise<string>;
   recordError(message: string): void;
@@ -71,7 +83,7 @@ export interface TurnExecutorHost {
 }
 
 function isCancellationError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = extractErrorDetails(err).combined;
   return /\b(cancel|cancelled|canceled|aborted)\b/i.test(msg);
 }
 
@@ -235,7 +247,7 @@ export class TurnExecutor {
     }
 
     const stored = this.host.store.getSession(chatId);
-    const cwd = options.overrideCwd ?? this.host.resolveDefaultCwd(chatId);
+    const cwd = normalizeAcpCwd(options.overrideCwd ?? this.host.resolveDefaultCwd(chatId));
     const approvalMode = this.host.getChatApprovalMode(chatId);
     const model = stored?.model ?? this.host.config.defaultModel;
     const effort = stored?.effort ?? this.host.config.defaultEffort;
@@ -354,6 +366,13 @@ export class TurnExecutor {
         this.host.config.outboundMediaAllowDirs,
         this.host.config.outboundMediaAllowBrain,
       );
+      const channelCapabilities = this.host.getChannelCapabilities?.(
+        chatId,
+        msg.channel || this.host.channel.name,
+      );
+      const mediaPolicy = channelCapabilities
+        ? buildOutboundMediaPolicy(channelCapabilities, this.host.config)
+        : undefined;
       let pendingSegment = "";
       let sawTextDelta = false;
       let flushedSegmentCount = 0;
@@ -395,16 +414,36 @@ export class TurnExecutor {
           if (dir.effect) {
             turnEffect = dir.effect;
           }
-          const { cleanText, mediaPaths } = extractOutboundMedia(
-            dir.cleanText,
-            cwd,
-            extraMediaRoots,
-          );
+          const { cleanText, mediaPaths, blockedCount, blockedReasons } =
+            extractOutboundMedia(dir.cleanText, cwd, extraMediaRoots, mediaPolicy);
+          if (blockedCount > 0) {
+            console.warn(
+              `[turn-executor] Blocked ${blockedCount} outbound media attachment(s): ${blockedReasons.join(", ")}`,
+            );
+          }
           const strippedText = stripIdeFileLinks(cleanText);
           if (
             (dir.silent && mediaPaths.length === 0) ||
             (!strippedText && mediaPaths.length === 0)
           ) {
+            if (!dir.silent && blockedCount > 0 && !strippedText) {
+              try {
+                await this.host.sendReply(
+                  chatId,
+                  BLOCKED_MEDIA_NOTICE,
+                  firstBubbleSent ? undefined : msg.id,
+                  [],
+                  undefined,
+                  { split: true },
+                );
+                firstBubbleSent = true;
+                flushedSegmentCount += 1;
+              } catch (noticeErr) {
+                this.host.recordError(
+                  `Blocked-media notice failed: ${extractErrorDetails(noticeErr).message || String(noticeErr)}`,
+                );
+              }
+            }
             return;
           }
           try {
@@ -426,7 +465,7 @@ export class TurnExecutor {
           } catch (flushErr) {
             // Preserve the segment so the final turn reply can still deliver it.
             pendingSegment = rawSegment + pendingSegment;
-            const errMsg = flushErr instanceof Error ? flushErr.message : String(flushErr);
+            const errMsg = extractErrorDetails(flushErr).message || String(flushErr);
             this.host.recordError(`Intermediate reply flush failed: ${errMsg}`);
           }
         });
@@ -457,6 +496,7 @@ export class TurnExecutor {
           isGroup: msg.isGroup,
           includeFirstTurnPreamble: !stored?.promptInjected,
           isLoop,
+          channelCapabilities,
         });
         outboundPromptText = composed.text;
         preambleInjected = composed.preambleInjected;
@@ -549,11 +589,17 @@ export class TurnExecutor {
       const dir = parseOutboundDirectives(finalRawText);
       const effectiveReaction = dir.reaction ?? turnReaction;
       const effectiveEffect = dir.effect ?? turnEffect;
-      const { cleanText, mediaPaths } = extractOutboundMedia(
-        dir.cleanText,
-        cwd,
-        extraMediaRoots,
-      );
+      const {
+        cleanText,
+        mediaPaths,
+        blockedCount: finalBlockedCount,
+        blockedReasons: finalBlockedReasons,
+      } = extractOutboundMedia(dir.cleanText, cwd, extraMediaRoots, mediaPolicy);
+      if (finalBlockedCount > 0) {
+        console.warn(
+          `[turn-executor] Blocked ${finalBlockedCount} outbound media attachment(s): ${finalBlockedReasons.join(", ")}`,
+        );
+      }
       const strippedText = stripIdeFileLinks(cleanText);
       const effectiveSilent =
         dir.silent || (turnSilent && !strippedText && mediaPaths.length === 0);
@@ -583,6 +629,20 @@ export class TurnExecutor {
           undefined,
           { effect: effectiveEffect, split: true },
         );
+      } else if (
+        !effectiveSilent &&
+        emptyResult &&
+        finalBlockedCount > 0 &&
+        flushedSegmentCount === 0
+      ) {
+        await this.host.sendReply(
+          chatId,
+          BLOCKED_MEDIA_NOTICE,
+          isLoop || firstBubbleSent ? undefined : msg.id,
+          [],
+          undefined,
+          { split: true },
+        );
       }
 
       if (!isLoop && this.host.channel.react) {
@@ -609,7 +669,15 @@ export class TurnExecutor {
       }
 
       if (!wasResetDuringTurn && !wasUserCancelled) {
-        const message = err instanceof Error ? err.message : String(err);
+        if (!isLoop && stored?.sessionId) {
+          const liveSession = this.host.backend.getSessionInfo?.(chatId);
+          if (liveSession && liveSession.sessionId !== stored.sessionId) {
+            await this.host
+              .ensureSessionRecord(chatId, { sessionId: liveSession.sessionId })
+              .catch(() => {});
+          }
+        }
+        const message = extractErrorDetails(err).message || String(err);
         await liveProgress?.finish("failed", message);
         this.host.recordError(message);
         if (
