@@ -4,6 +4,7 @@ import type {
   PermissionResolveResult,
 } from "../acp/permissions.js";
 import { fetchAgyQuota } from "../acp/quota.js";
+import { resolveAdapterCapabilities } from "../channels/base.js";
 import { splitQualifiedChatId } from "../channels/hub.js";
 import {
   ALL_PHOTON_NATIVE_COMMANDS,
@@ -16,11 +17,13 @@ import {
   type ChannelName,
   type GatewayConfig,
 } from "../config.js";
+import type { ConfigReloadResult } from "../config-reload.js";
 import type {
   AcpSessionSummary,
   AgentBackend,
   ApprovalMode,
   BusyMode,
+  ConfigApplyStatus,
   ChannelAdapter,
   ChannelHealthStatus,
   HealthSnapshot,
@@ -32,6 +35,7 @@ import type {
   PendingPermission,
   PhotonNativeCommandName,
   QuotaSummary,
+  ResolvedChannelCapabilities,
   SessionInfo,
   ToolProgressMode,
   TurnActivitySnapshot,
@@ -71,8 +75,13 @@ export interface ExtendedAgentBackend extends AgentBackend {
   setModel?(
     chatId: string,
     modelInput: string,
-  ): Promise<{ model: string; effort?: string; label?: string }>;
-  setEffort?(chatId: string, effort: string): Promise<void>;
+  ): Promise<{
+    model: string;
+    effort?: string;
+    label?: string;
+    status?: ConfigApplyStatus;
+  }>;
+  setEffort?(chatId: string, effort: string): Promise<ConfigApplyStatus | void>;
   getAvailableModels?(): string[];
   getAvailableEfforts?(): string[];
   getAvailableModes?(): string[];
@@ -118,6 +127,8 @@ export interface ExtendedChannelAdapter extends ChannelAdapter {
   };
   /** Implemented by MultiChannelHub: look up a registered adapter by channel name. */
   getAdapter?(name: string): ChannelAdapter | undefined;
+  /** Implemented by MultiChannelHub: resolved capabilities of the adapter behind a chat. */
+  getChannelCapabilities?(chatIdOrChannel: string): ResolvedChannelCapabilities;
 }
 
 export interface GatewayRouterDeps {
@@ -136,8 +147,13 @@ export interface GatewayRouterDeps {
   typingIntervalMs?: number;
   /** How often the silence/stall watchdog samples turn activity (default 15000ms). */
   progressPollIntervalMs?: number;
-  /** Rapid-fire bubble coalescing window; 0 disables coalescing (default 0). */
+  /**
+   * Rapid-fire bubble coalescing window; 0 disables coalescing (default: live
+   * `config.ingressDebounceMs`, 0 when unset).
+   */
   burstDebounceMs?: number;
+  /** `/reload` handler; hot-reloads `.env` when provided. */
+  reloadConfig?: () => Promise<ConfigReloadResult>;
   /** Hard ceiling from the first buffered bubble before a coalesced flush (default 1000ms). */
   burstHardCapMs?: number;
 }
@@ -151,6 +167,7 @@ const ALWAYS_DISPATCHABLE_COMMANDS = new Set([
   "usage",
   "queue",
   "q",
+  "reload",
   "steer",
   "s",
   "inject",
@@ -221,8 +238,10 @@ export class GatewayRouter {
   private readonly version: string;
   private readonly typingIntervalMs: number;
   private readonly progressPollIntervalMs: number;
-  private readonly burstDebounceMs: number;
+  /** Static override from deps; when unset the live `config.ingressDebounceMs` is used. */
+  private readonly staticBurstDebounceMs?: number;
   private readonly burstCoalescer: IngressBurstCoalescer;
+  private readonly reloadConfig?: () => Promise<ConfigReloadResult>;
   private readonly conversationSync?: ConversationGroupSync;
   private readonly loopGuard: BotLoopGuard;
 
@@ -259,11 +278,12 @@ export class GatewayRouter {
       deps.typingIntervalMs ?? DEFAULT_TYPING_INTERVAL_MS;
     this.progressPollIntervalMs =
       deps.progressPollIntervalMs ?? DEFAULT_PROGRESS_POLL_INTERVAL_MS;
-    this.burstDebounceMs = deps.burstDebounceMs ?? 0;
+    this.staticBurstDebounceMs = deps.burstDebounceMs;
+    this.reloadConfig = deps.reloadConfig;
     this.conversationSync = deps.conversationSync;
     this.loopGuard = deps.loopGuard ?? new BotLoopGuard();
     this.burstCoalescer = new IngressBurstCoalescer({
-      debounceMs: this.burstDebounceMs,
+      debounceMs: () => this.getBurstDebounceMs(),
       hardCapMs: deps.burstHardCapMs ?? 1000,
       onFlush: (merged) =>
         this.handleUserPrompt(merged, merged.text, merged.attachments),
@@ -301,6 +321,7 @@ export class GatewayRouter {
       getChatToolProgressMode: (chatId) => this.getChatToolProgressMode(chatId),
       getChatToolProgressKeep: (chatId) => this.getChatToolProgressKeep(chatId),
       shouldUseLiveProgressEdit: (chatId, ch) => this.shouldUseLiveProgressEdit(chatId, ch),
+      getChannelCapabilities: (chatId, ch) => this.getChannelCapabilities(chatId, ch),
       ensureSessionRecord: (chatId, patch) => this.ensureSessionRecord(chatId, patch),
       maybeGetLowQuotaNotice: () => this.maybeGetLowQuotaNotice(),
       recordError: (message) => {
@@ -420,7 +441,7 @@ export class GatewayRouter {
         return;
       }
 
-      if (this.burstDebounceMs > 0) {
+      if (this.getBurstDebounceMs() > 0) {
         this.burstCoalescer.enqueue({ ...msg, text: bodyText });
         return;
       }
@@ -628,12 +649,38 @@ export class GatewayRouter {
       return false;
     }
     if (mode === "edit") {
-      return Boolean(this.channel.editMessage);
+      return Boolean(this.getChannelCapabilities(chatId, channelName)?.editMessage);
     }
     if (this.channel.supportsLiveProgressEdit) {
       return this.channel.supportsLiveProgressEdit(chatId);
     }
     return Boolean(this.channel.editMessage) && !isPhotonChannel(channelName);
+  }
+
+  /** Live ingress debounce: static dep override, else the hot-reloadable config value. */
+  private getBurstDebounceMs(): number {
+    return this.staticBurstDebounceMs !== undefined
+      ? this.staticBurstDebounceMs
+      : (this.config.ingressDebounceMs ?? 0);
+  }
+
+  /**
+   * Resolve capabilities for the adapter serving `chatId` (hub-aware). Falls back
+   * to method reflection when the channel is a bare adapter (tests, direct use).
+   */
+  private getChannelCapabilities(
+    chatId: string,
+    channelName: string,
+  ): ResolvedChannelCapabilities | undefined {
+    if (this.channel.getChannelCapabilities) {
+      try {
+        return this.channel.getChannelCapabilities(chatId);
+      } catch {
+        // Unroutable chat; fall through to adapter reflection.
+      }
+    }
+    const { adapter } = this.resolveNativeAdapter(chatId, channelName);
+    return resolveAdapterCapabilities(adapter as ChannelAdapter | undefined);
   }
 
   /** Resolve the underlying adapter + raw platform chat id for native (Photon) calls. */
@@ -1123,6 +1170,7 @@ export class GatewayRouter {
       },
       getCachedSessionList: () => this.sessionListCache.get(chatId),
       cacheSessionList: (list) => this.cacheSessionList(chatId, list),
+      reloadConfig: this.reloadConfig,
       fetchQuota: async () => {
         const summary = await this.quotaFetcher();
         this.cachedQuota = summary;

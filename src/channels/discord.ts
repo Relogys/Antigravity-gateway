@@ -4,6 +4,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
@@ -28,6 +29,7 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  reconnectDelayMs,
   saveInboundMedia,
   type DownloadOptions,
 } from "./utils.js";
@@ -37,6 +39,32 @@ const DISCORD_EDIT_MAX_TEXT = 2000;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const MAX_CACHED_MESSAGES = 500;
 const READY_WAIT_MS = 15_000;
+/** Background attempts to register the slash picker before giving up until the next trigger. */
+const COMMAND_SYNC_MAX_ATTEMPTS = 6;
+
+/**
+ * Await `promise` but never past `deadlineAt` (epoch ms). The timer is always
+ * cleared, so a settled promise leaves nothing behind. Resolves `false` on
+ * timeout — the caller must not claim readiness it did not observe.
+ */
+export function awaitUntil(promise: Promise<unknown>, deadlineAt: number): Promise<boolean> {
+  const remaining = deadlineAt - Date.now();
+  // An exhausted budget must NOT touch the promise: a never-settling
+  // `commands.set()` would otherwise hang this call forever.
+  if (remaining <= 0) {
+    return Promise.resolve(false);
+  }
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), remaining);
+    timer.unref?.();
+  });
+  const settled = Promise.resolve(promise).then(
+    () => true,
+    () => true,
+  );
+  return Promise.race([settled, timeout]).finally(() => clearTimeout(timer));
+}
 const EPHEMERAL_FLAG = 64;
 
 /** Ids the adapter mints for interactions (`int:` buttons, `slash:` commands) are not Discord message ids. */
@@ -199,6 +227,9 @@ function isInboundImage(att: DiscordAttachmentLike): boolean {
 
 export class DiscordChannelAdapter extends BaseChannelAdapter {
   readonly name = "discord";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+  };
 
   private readonly token: string;
   private readonly groupMentionPatterns: string[];
@@ -214,7 +245,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private advertisedCommands: string[] = [];
   private readonly commandScopeFile: string;
   private commandsSynced = false;
+  private readyFired = false;
   private lastCommandKey?: string;
+  /** Tail of the serialized command-registration queue. */
+  private commandSyncChain: Promise<void> = Promise.resolve();
+  /** Bumped per requested sync; only the newest queued request runs. */
+  private commandSyncGeneration = 0;
+  private resyncTimer?: ReturnType<typeof setTimeout>;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
     string,
@@ -252,10 +289,50 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.handler = onMessage;
     const client = await this.clientFactory({ token: this.token });
     this.client = client;
+    // One total budget for readiness plus every command-sync generation.
+    const startDeadlineAt = Date.now() + this.readyTimeoutMs;
+    let readyHandled = false;
+    let startupInvalidated = false;
+    /** Drop all listeners from a client we have decided not to use. */
+    const invalidate = () => {
+      startupInvalidated = true;
+      const removable = client as {
+        removeAllListeners?: () => void;
+        on?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+      };
+      try {
+        removable.removeAllListeners?.();
+        // discord.js emits `error` on a discarded client; an EventEmitter with
+        // no `error` listener throws. Keep a no-op sink after cleanup.
+        removable.on?.("error", () => {});
+      } catch {
+        // Some client implementations do not expose EventEmitter methods.
+      }
+    };
 
+    const onReady = () => {
+      // A late `clientReady` from a timed-out, stopped or replaced client must
+      // not reconnect the adapter or start syncing commands on a dead client.
+      if (readyHandled || startupInvalidated || this.client !== client) {
+        return;
+      }
+      readyHandled = true;
+      this.readyFired = true;
+      this.setConnected(true);
+      // A rejected registration leaves the adapter unsynced; the background
+      // retry and the next advertised-command update re-register it, rather
+      // than failing an otherwise usable channel.
+      void this.syncNativeCommands(client).catch((err) => {
+        this.noteError(err);
+        this.scheduleCommandResync(client, 0);
+      });
+      finish();
+    };
+
+    let finish!: () => void;
     const ready = new Promise<void>((resolve) => {
       let done = false;
-      const finish = () => {
+      finish = () => {
         if (!done) {
           done = true;
           clearTimeout(timer);
@@ -268,11 +345,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       this.cancelReadyWait = finish;
       const timer = setTimeout(finish, this.readyTimeoutMs);
       timer.unref?.();
-      client.once("clientReady", () => {
-        this.setConnected(true);
-        void this.syncNativeCommands(client).catch((err) => this.noteError(err));
-        finish();
-      });
+      client.once("clientReady", onReady);
     });
 
     client.on("messageCreate", (message: DiscordMessageLike) => {
@@ -286,11 +359,31 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     client.on("shardDisconnect", () => this.setConnected(false));
     client.on("error", (err: unknown) => this.noteError(err));
 
-    try {
-      await client.login(this.token);
-    } catch (err) {
+    // C3: one absolute budget covers login, readiness, and every queued
+    // registration. No await in start() may outlive it.
+    let loginError: unknown;
+    const loginDone = Promise.resolve()
+      .then(() => client.login(this.token))
+      .then(
+        () => undefined,
+        (err) => {
+          loginError = err;
+        },
+      );
+    if (!(await awaitUntil(loginDone, startDeadlineAt))) {
+      invalidate();
       this.cancelReadyWait?.();
-      this.noteError(err);
+      this.noteError(new Error("Discord login timed out"));
+      // Cleanup is best-effort and must not introduce another unbounded await.
+      void Promise.resolve(client.destroy()).catch(() => {});
+      this.client = undefined;
+      this.handler = undefined;
+      return;
+    }
+    if (loginError !== undefined) {
+      invalidate();
+      this.cancelReadyWait?.();
+      this.noteError(loginError);
       this.client = undefined;
       this.handler = undefined;
       try {
@@ -298,22 +391,49 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       } catch {
         // ignore teardown errors
       }
-      throw err;
+      throw loginError;
     }
     if (!this.client) {
+      invalidate();
       this.cancelReadyWait?.();
       return;
     }
     if (client.isReady?.()) {
+      // Already connected (a reconnect fast path): `clientReady` may never
+      // fire, so drive the same readiness work explicitly.
       this.cancelReadyWait?.();
-      this.setConnected(true);
-    } else {
-      await ready;
+      onReady();
+    }
+    // One budget covers readiness, the initial sync, and every generation
+    // queued while it was in flight. `awaitUntil` races each wait against the
+    // same absolute deadline, so a `commands.set()` that never returns cannot
+    // hang startup (a `while (Date.now() < deadline)` guard alone cannot: it
+    // is never re-checked while the awaited promise is pending).
+    if (!(await awaitUntil(ready, startDeadlineAt)) && !readyHandled) {
+      this.noteError(new Error("Discord client did not become ready in time"));
+      return;
+    }
+    for (;;) {
+      const latest = this.commandSyncChain;
+      if (!(await awaitUntil(latest, startDeadlineAt))) {
+        this.noteError(new Error("Discord command registration timed out"));
+        return;
+      }
+      if (latest === this.commandSyncChain) {
+        return;
+      }
     }
   }
 
   async stop(): Promise<void> {
     this.cancelReadyWait?.();
+    this.readyFired = false;
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
+    }
+    this.commandsSynced = false;
+    this.lastCommandKey = undefined;
     const client = this.client;
     this.client = undefined;
     this.handler = undefined;
@@ -427,7 +547,27 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
    * via DISCORD_COMMAND_GUILD_IDS is instant and clears the global set so the
    * picker does not list every command twice.
    */
-  async syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+  syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+    // Registrations are serialized: every `available_commands_update`, the
+    // ready sync, and the background retry queue behind the one in flight, and
+    // each builds its payload from the latest advertised set when it runs. An
+    // older `commands.set()` can therefore never finish after a newer one and
+    // overwrite the picker (or record its obsolete key as synced). A queued
+    // sync that a newer one has already superseded is skipped.
+    const generation = ++this.commandSyncGeneration;
+    const run = this.commandSyncChain
+      .catch(() => undefined)
+      .then(() => {
+        if (generation !== this.commandSyncGeneration) {
+          return;
+        }
+        return this.runNativeCommandSync(client);
+      });
+    this.commandSyncChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runNativeCommandSync(client: DiscordClientLike | undefined): Promise<void> {
     const commands = client?.application?.commands;
     if (!commands || typeof commands.set !== "function") {
       return;
@@ -435,8 +575,10 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     const payload = this.slashCommands
       ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands))
       : [];
-    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
-    this.commandsSynced = true;
+    // Any failure below must leave the adapter unsynced so the next
+    // `available_commands_update` (or the background retry) re-registers the
+    // picker instead of a stale `lastCommandKey` suppressing it.
+    this.commandsSynced = false;
 
     // Guilds that got commands on an earlier run. Clearing them when the guild
     // list shrinks, moves to global, or slash commands are disabled keeps the
@@ -457,6 +599,33 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       await commands.set(payload);
     }
     await this.writeCommandGuilds(target);
+
+    // Recorded only after the remote registration actually succeeded.
+    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
+    this.commandsSynced = true;
+  }
+
+  /**
+   * Retry a failed command registration in the background with exponential
+   * backoff. Registration failures are transient (Discord rate limits, API
+   * blips) and must not fail an otherwise usable channel, so this stays
+   * detached from `start()`. The timer is cleared on `stop()`.
+   */
+  private scheduleCommandResync(client: DiscordClientLike, attempt: number): void {
+    if (this.client !== client || attempt >= COMMAND_SYNC_MAX_ATTEMPTS) {
+      return;
+    }
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer);
+    }
+    this.resyncTimer = setTimeout(() => {
+      this.resyncTimer = undefined;
+      void this.syncNativeCommands(client).catch((err) => {
+        this.noteError(err);
+        this.scheduleCommandResync(client, attempt + 1);
+      });
+    }, reconnectDelayMs(attempt));
+    this.resyncTimer.unref?.();
   }
 
   private async readCommandGuilds(): Promise<string[]> {
@@ -485,16 +654,29 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
    */
   async updateAdvertisedCommands(names: readonly string[]): Promise<void> {
     this.advertisedCommands = [...names];
-    if (!this.slashCommands || !this.commandsSynced) {
-      return; // the clientReady sync will pick them up
+    // Before ready there is no registration to compare against; the ready
+    // handler syncs with whatever was advertised by then.
+    if (!this.slashCommands || !this.readyFired) {
+      return;
     }
     const key = JSON.stringify(
       buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands).map((c) => c.name),
     );
-    if (key === this.lastCommandKey) {
+    // `lastCommandKey` is only recorded after a successful registration, so an
+    // adapter whose first sync failed retries here on the next update.
+    if (this.commandsSynced && key === this.lastCommandKey) {
       return;
     }
-    await this.syncNativeCommands().catch((err) => this.noteError(err));
+    await this.syncNativeCommands().catch((err) => {
+      this.noteError(err);
+      // A failed update leaves the picker stale; ACP may never emit another
+      // `available_commands_update`, so drive the same bounded retry as the
+      // initial-ready path instead of waiting for a later one.
+      const client = this.client;
+      if (client) {
+        this.scheduleCommandResync(client, 0);
+      }
+    });
   }
 
   private async handleInteraction(

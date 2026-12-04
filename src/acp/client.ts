@@ -12,12 +12,52 @@ import type {
   SessionContextUsage,
   TurnTokenUsage,
 } from "../types.js";
+import { normalizeAcpCwd } from "./paths.js";
 
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const INIT_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 1500;
 const MAX_SESSION_USAGE_ENTRIES = 200;
 const EFFORT_TOKENS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+function toError(err: unknown): Error {
+  if (err instanceof Error) {
+    return err;
+  }
+  if (err && typeof err === "object") {
+    const record = err as Record<string, unknown>;
+    const nested =
+      record.error && typeof record.error === "object"
+        ? (record.error as Record<string, unknown>)
+        : undefined;
+    const rawMsg =
+      typeof record.message === "string" && record.message.trim()
+        ? record.message
+        : typeof nested?.message === "string" && nested.message.trim()
+          ? nested.message
+          : undefined;
+    const msg =
+      rawMsg ??
+      (() => {
+        try {
+          return JSON.stringify(err);
+        } catch {
+          return String(err);
+        }
+      })();
+    const wrapped = new Error(msg) as Error & { code?: unknown; data?: unknown };
+    const code = record.code !== undefined ? record.code : nested?.code;
+    const data = record.data !== undefined ? record.data : nested?.data;
+    if (code !== undefined) {
+      wrapped.code = code;
+    }
+    if (data !== undefined) {
+      wrapped.data = data;
+    }
+    return wrapped;
+  }
+  return new Error(String(err));
+}
 
 const WINDOWS_RUNTIME_ENV_KEYS = [
   "SYSTEMROOT",
@@ -292,10 +332,11 @@ export class AgyAcpClient {
       return this.catalogPromise;
     }
 
+    const normalizedCwd = normalizeAcpCwd(cwd);
     const run = (async () => {
       try {
         await this.ensureStarted();
-        const info = await this.newSession(cwd);
+        const info = await this.newSession(normalizedCwd);
         if (this.cachedModelCatalog.length === 0) {
           this.cacheSessionMetadata(info);
         }
@@ -356,8 +397,9 @@ export class AgyAcpClient {
       this.options.passthroughEnv,
     );
 
+    const spawnCwd = normalizeAcpCwd(this.options.defaultCwd);
     const proc = spawn(this.options.agyBin, args, {
-      cwd: this.options.defaultCwd,
+      cwd: spawnCwd || undefined,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -401,18 +443,30 @@ export class AgyAcpClient {
     this.proc = proc;
     this.connection = connection;
 
+    let disconnected = false;
     const handleDisconnect = (reason: string) => {
-      if (this.proc === proc) {
+      if (disconnected) {
+        return;
+      }
+      disconnected = true;
+      const isCurrentProc = this.proc === proc;
+      const isCurrentConn = this.connection === connection;
+      if (isCurrentProc) {
         this.proc = null;
       }
-      if (this.connection === connection) {
+      if (isCurrentConn) {
         this.connection = null;
+        this.initResult = null;
       }
-      this.sessionUsageById.clear();
-      this.pendingLastTurnUsageById.clear();
-      for (const [sid, turn] of this.activeTurns.entries()) {
-        this.activeTurns.delete(sid);
-        turn.reject(new Error(`agy acp process exited unexpectedly: ${reason}`));
+      if (isCurrentProc || isCurrentConn) {
+        this.replayingSessions.clear();
+        this.sessionPermissionHandlers.clear();
+        this.sessionUsageById.clear();
+        this.pendingLastTurnUsageById.clear();
+        for (const [sid, turn] of this.activeTurns.entries()) {
+          this.activeTurns.delete(sid);
+          turn.reject(new Error(`agy acp process exited unexpectedly: ${reason}`));
+        }
       }
     };
 
@@ -668,8 +722,9 @@ export class AgyAcpClient {
 
   async newSession(cwd: string): Promise<NewSessionInfo> {
     const conn = await this.ensureStarted();
+    const normalizedCwd = normalizeAcpCwd(cwd);
     const res = (await conn.agent.request(acp.methods.agent.session.new, {
-      cwd,
+      cwd: normalizedCwd,
       mcpServers: [],
     })) as unknown as NewSessionInfo;
     this.cacheSessionMetadata(res);
@@ -678,11 +733,12 @@ export class AgyAcpClient {
 
   async loadSession(sessionId: string, cwd: string): Promise<void> {
     const conn = await this.ensureStarted();
+    const normalizedCwd = normalizeAcpCwd(cwd);
     this.replayingSessions.add(sessionId);
     try {
       const res = (await conn.agent.request(acp.methods.agent.session.load, {
         sessionId,
-        cwd,
+        cwd: normalizedCwd,
         mcpServers: [],
       })) as unknown as Partial<NewSessionInfo> | void;
       if (res && typeof res === "object") {
@@ -695,9 +751,10 @@ export class AgyAcpClient {
 
   async resumeSession(sessionId: string, cwd: string): Promise<void> {
     const conn = await this.ensureStarted();
+    const normalizedCwd = normalizeAcpCwd(cwd);
     const res = (await conn.agent.request(acp.methods.agent.session.resume, {
       sessionId,
-      cwd,
+      cwd: normalizedCwd,
       mcpServers: [],
     })) as unknown as Partial<NewSessionInfo> | void;
     if (res && typeof res === "object") {
@@ -710,12 +767,13 @@ export class AgyAcpClient {
     if (!this.initResult?.agentCapabilities?.sessionCapabilities?.list) {
       return [];
     }
+    const normalizedCwd = cwd ? normalizeAcpCwd(cwd) : undefined;
     const res = await conn.agent.request(acp.methods.agent.session.list, {
-      cwd,
+      cwd: normalizedCwd,
     });
     return (res.sessions ?? []).map((s) => ({
       sessionId: s.sessionId,
-      cwd: s.cwd,
+      cwd: typeof s.cwd === "string" && s.cwd ? normalizeAcpCwd(s.cwd) : s.cwd,
       title: s.title ?? undefined,
       updatedAt: s.updatedAt ?? undefined,
     }));
@@ -1012,7 +1070,7 @@ export class AgyAcpClient {
         this.settleTurnIfIdle(turnState);
       },
       (err: unknown) => {
-        const error = err instanceof Error ? err : new Error(String(err));
+        const error = toError(err);
         turnState.lastError = error;
         if (reqId === turnState.latestRequestId) {
           turnState.latestOutcome = { ok: false, error };
@@ -1037,6 +1095,7 @@ export class AgyAcpClient {
     const proc = this.proc;
     this.connection = null;
     this.proc = null;
+    this.initResult = null;
     this.replayingSessions.clear();
     this.sessionPermissionHandlers.clear();
     this.sessionUsageById.clear();

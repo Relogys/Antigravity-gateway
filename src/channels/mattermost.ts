@@ -4,6 +4,7 @@ import type { GatewayConfig, MattermostConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundAttachment,
@@ -115,6 +116,9 @@ function resolveWebSocketCtor(): MattermostWebSocketCtor {
 
 export class MattermostChannelAdapter extends BaseChannelAdapter {
   readonly name = "mattermost";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+  };
 
   private readonly cfg: MattermostConfig;
   private readonly fetchImpl: typeof fetch;
@@ -206,30 +210,41 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
     if (!active) {
       return;
     }
-    const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/users/me/typing`, {
-      method: "POST",
-      headers: this.authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ channel_id: chatId }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      throw new Error(`Mattermost typing failed with HTTP ${res.status}`);
+    try {
+      const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/users/me/typing`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ channel_id: chatId }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        throw new Error(`Mattermost typing failed with HTTP ${res.status}`);
+      }
+    } catch (err) {
+      this.noteError(err);
     }
   }
 
   async react(_chatId: string, messageId: string, emoji: string): Promise<void> {
-    const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/reactions`, {
-      method: "POST",
-      headers: this.authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        user_id: this.botUserId,
-        post_id: messageId,
-        emoji_name: emoji.replace(/^:+|:+$/g, ""),
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      throw new Error(`Mattermost reaction failed with HTTP ${res.status}`);
+    try {
+      if (!this.botUserId) {
+        await this.ensureIdentity();
+      }
+      const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/reactions`, {
+        method: "POST",
+        headers: this.authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          user_id: this.botUserId,
+          post_id: messageId,
+          emoji_name: emoji.replace(/^:+|:+$/g, ""),
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        throw new Error(`Mattermost reaction failed with HTTP ${res.status}`);
+      }
+    } catch (err) {
+      this.noteError(err);
     }
   }
 
@@ -328,7 +343,7 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
         }
       };
       ws.onmessage = (event) => {
-        void this.handleWebSocketMessage(event?.data);
+        void this.handleWebSocketMessage(event?.data).catch((err) => this.noteError(err));
       };
       ws.onerror = (event) => {
         this.noteError(websocketErrorText(event));
@@ -353,12 +368,16 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
   }
 
   private async handleWebSocketMessage(data: unknown): Promise<void> {
-    const raw =
-      typeof data === "string"
-        ? data
-        : data instanceof ArrayBuffer
-          ? Buffer.from(data).toString("utf8")
-          : "";
+    let raw = "";
+    if (typeof data === "string") {
+      raw = data;
+    } else if (data instanceof ArrayBuffer) {
+      raw = Buffer.from(data).toString("utf8");
+    } else if (ArrayBuffer.isView(data)) {
+      raw = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("utf8");
+    } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+      raw = await data.text();
+    }
     if (!raw) {
       return;
     }

@@ -11,6 +11,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundMessage,
@@ -209,6 +210,7 @@ function attachmentKindFor(mimeType: string | undefined): AttachmentKind {
  */
 export class GoogleChatChannelAdapter extends BaseChannelAdapter {
   readonly name = "googlechat";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly cfg: GoogleChatConfig;
   private readonly fetchImpl: typeof fetch;

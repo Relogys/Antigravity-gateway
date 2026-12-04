@@ -2,6 +2,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundMessage,
 } from "../types.js";
@@ -21,6 +22,7 @@ const GROUP_PREFIX = "group:";
 const MAX_TEXT_CHARS = 4000;
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
+const DEFAULT_WS_RETRY_INTERVAL_MS = 30_000;
 
 export interface SignalConfig {
   enabled: boolean;
@@ -44,6 +46,8 @@ export interface SignalAdapterOptions {
   reconnectDelay?: (attempt: number) => number;
   /** Max wait in `start()` for the transport to come up (default 10s). */
   startupTimeoutMs?: number;
+  /** How long to stay in HTTP polling fallback before retrying WebSocket (default 30s). */
+  wsRetryIntervalMs?: number;
 }
 
 interface SignalAttachmentInfo {
@@ -124,6 +128,7 @@ function websocketCloseCode(event: any): number | undefined {
  */
 export class SignalChannelAdapter extends BaseChannelAdapter {
   readonly name = "signal";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly cfg: SignalConfig;
   private readonly fetchImpl: typeof fetch;
@@ -226,14 +231,21 @@ export class SignalChannelAdapter extends BaseChannelAdapter {
     let attempt = 0;
     let polling = false;
     while (!signal.aborted) {
-      if (polling) {
-        await this.pollLoop(signal, markReady);
-        return;
-      }
       const Ctor = this.resolveWebSocketCtor();
       if (!Ctor) {
-        this.noteError("No WebSocket implementation available; falling back to HTTP polling");
-        polling = true;
+        if (!polling) {
+          this.noteError("No WebSocket implementation available; falling back to HTTP polling");
+          polling = true;
+        }
+        await this.pollLoop(signal, markReady, false);
+        return;
+      }
+      if (polling) {
+        await this.pollLoop(signal, markReady, true);
+        if (signal.aborted) {
+          return;
+        }
+        polling = false;
         continue;
       }
       const outcome = await this.connectOnce(Ctor, signal, markReady);
@@ -322,9 +334,14 @@ export class SignalChannelAdapter extends BaseChannelAdapter {
     });
   }
 
-  private async pollLoop(signal: AbortSignal, markReady: () => void): Promise<void> {
+  private async pollLoop(
+    signal: AbortSignal,
+    markReady: () => void,
+    retryWsAfterWindow: boolean,
+  ): Promise<void> {
     markReady();
-    this.setConnected(true);
+    const retryAfterMs = this.options.wsRetryIntervalMs ?? DEFAULT_WS_RETRY_INTERVAL_MS;
+    const startedAt = Date.now();
     while (!signal.aborted) {
       try {
         const res = await this.fetchImpl(this.buildReceiveUrl(), { method: "GET", signal });
@@ -341,9 +358,13 @@ export class SignalChannelAdapter extends BaseChannelAdapter {
         if (signal.aborted) {
           return;
         }
+        this.setConnected(false);
         this.noteError(err);
       }
       if (signal.aborted) {
+        return;
+      }
+      if (retryWsAfterWindow && Date.now() - startedAt >= retryAfterMs) {
         return;
       }
       await sleepWithAbort(this.pollIntervalMs(), signal);

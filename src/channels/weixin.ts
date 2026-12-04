@@ -23,6 +23,7 @@ import { redactSecrets } from "../logger.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -562,6 +563,11 @@ interface InboundMediaJob {
 
 export class WeixinChannelAdapter extends BaseChannelAdapter {
   readonly name = "weixin";
+  /**
+   * iLink only exposes image / video / file uploads (`getuploadurl` media types).
+   * Audio has no outbound path, so it must not be advertised to the model.
+   */
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "video", "file"] };
 
   private readonly cfg: WeixinConfig;
   private readonly api: WeixinApiClient;

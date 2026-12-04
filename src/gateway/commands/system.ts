@@ -1,4 +1,5 @@
 import { isPhotonChannel, type GatewayConfig } from "../../config.js";
+import type { ConfigReloadResult } from "../../config-reload.js";
 import type {
   AcpSessionSummary,
   ApprovalMode,
@@ -94,6 +95,9 @@ export interface RouterCommandContext {
 
   /** Fetches quota and records it for the low-quota notice footer. */
   fetchQuota(): Promise<QuotaSummary>;
+
+  /** Present when the deployment supports `.env` hot-reload (wired by src/index.ts). */
+  reloadConfig?(): Promise<ConfigReloadResult>;
 }
 
 const PHOTON_HELP_LINES: Readonly<Record<string, string>> = {
@@ -125,6 +129,7 @@ export function formatHelpText(options?: {
     "• /verbose [off|brief|full] — Progress-pulse verbosity",
     "• /progress [auto|edit|silence|off|keep|delete] — Live tool-call progress & cleanup policy",
     "• /sethome — Set this chat as the recovery home",
+    "• /reload — Re-read .env and hot-apply supported settings",
     "• /channels — Show active channels & connection state",
     "• /whoami | /version | /help",
     "",
@@ -220,6 +225,7 @@ const SYSTEM_COMMANDS = new Set([
   "help",
   "commands",
   "channels",
+  "reload",
   "version",
   "v",
   "whoami",
@@ -260,6 +266,60 @@ export async function handleSystemCommand(
         msg.id,
       );
       return true;
+
+    case "reload": {
+      if (isHelpFlag(args)) {
+        await ctx.sendReply(
+          chatId,
+          [
+            "Usage: /reload",
+            "Re-reads .env from disk. Hot-reloadable settings are applied in place;",
+            "credentials/endpoints, channel enable/disable, AGY_BIN, DATA_DIR, LOG_DIR,",
+            "the health server, and AUTO_BOOTSTRAP_CHANNEL_SESSION require a restart.",
+          ].join("\n"),
+          msg.id,
+        );
+        return true;
+      }
+      const adminConfigured = Boolean(ctx.config.adminSenders?.size);
+      if ((adminConfigured || msg.isGroup) && !ctx.isAdminSender()) {
+        await ctx.sendReply(
+          chatId,
+          "⛔ /reload is restricted to configured ADMIN_SENDERS.",
+          msg.id,
+        );
+        return true;
+      }
+      if (!ctx.reloadConfig) {
+        await ctx.sendReply(
+          chatId,
+          "⚠️ Config hot-reload is unavailable in this deployment (no .env watcher wired).",
+          msg.id,
+        );
+        return true;
+      }
+      const result = await ctx.reloadConfig();
+      if (!result.ok) {
+        await ctx.sendReply(
+          chatId,
+          `⚠️ Config reload failed (previous config retained): ${result.error ?? "unknown error"}`,
+          msg.id,
+        );
+        return true;
+      }
+      const lines = [
+        result.updatedFields.length > 0
+          ? `✅ Config reloaded successfully. Updated: ${result.updatedFields.join(", ")}.`
+          : "✅ Config reloaded successfully (no hot-reloadable changes).",
+      ];
+      if (result.restartRequiredFields.length > 0) {
+        lines.push(
+          `⚠️ Restart gateway to apply: ${result.restartRequiredFields.join(", ")}.`,
+        );
+      }
+      await ctx.sendReply(chatId, lines.join("\n"), msg.id);
+      return true;
+    }
 
     case "version":
     case "v":

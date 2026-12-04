@@ -4,7 +4,9 @@ import type {
   ChannelHealthStatus,
   InboundMessage,
   OutboundMessage,
+  ResolvedChannelCapabilities,
 } from "../types.js";
+import { resolveAdapterCapabilities } from "./base.js";
 import { SentMessageIndex } from "./sent-index.js";
 import { errorMessage } from "./utils.js";
 
@@ -202,6 +204,19 @@ export class MultiChannelHub implements ChannelAdapter {
         }
         this.log(`[hub] Inbound handler error on "${channel}": ${errorMessage(err)}`);
       });
+  }
+
+  /**
+   * Resolved capabilities of the adapter behind `chatIdOrChannel` — a channel
+   * name, a hub-qualified chat id, or a raw chat id. Throws when unroutable.
+   */
+  getChannelCapabilities(chatIdOrChannel: string): ResolvedChannelCapabilities {
+    const direct = this.entries.get(chatIdOrChannel);
+    if (direct) {
+      return resolveAdapterCapabilities(direct.adapter);
+    }
+    const { adapter } = this.resolveTarget(chatIdOrChannel);
+    return resolveAdapterCapabilities(adapter);
   }
 
   /** Resolve the owning adapter + raw chat id for a (possibly unqualified) chat id. */

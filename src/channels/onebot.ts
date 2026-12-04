@@ -5,6 +5,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -212,6 +213,7 @@ interface PendingAction {
 
 export class OneBotChannelAdapter extends BaseChannelAdapter {
   readonly name = "onebot";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "file"] };
 
   private readonly dedupe = new BoundedDedupeCache();
   private readonly pending = new Map<string, PendingAction>();
@@ -368,7 +370,19 @@ export class OneBotChannelAdapter extends BaseChannelAdapter {
 
   /** Handle one raw WebSocket frame (API response or event). Exposed for tests. */
   async handleFrame(raw: unknown): Promise<void> {
-    const text = typeof raw === "string" ? raw : Buffer.from(raw as ArrayBuffer).toString("utf8");
+    let text = "";
+    if (typeof raw === "string") {
+      text = raw;
+    } else if (raw instanceof ArrayBuffer) {
+      text = Buffer.from(raw).toString("utf8");
+    } else if (ArrayBuffer.isView(raw)) {
+      text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+    } else if (typeof Blob !== "undefined" && raw instanceof Blob) {
+      text = await raw.text();
+    }
+    if (!text) {
+      return;
+    }
     let frame: any;
     try {
       frame = JSON.parse(text);

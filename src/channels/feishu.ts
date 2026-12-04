@@ -3,6 +3,7 @@ import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundAttachment,
   OutboundMessage,
@@ -178,6 +179,7 @@ function looksLikeImage(att: OutboundAttachment): boolean {
 
 export class FeishuChannelAdapter extends BaseChannelAdapter {
   readonly name = "feishu";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "file"] };
 
   private readonly dedupe = new BoundedDedupeCache();
   private client?: FeishuClientLike;

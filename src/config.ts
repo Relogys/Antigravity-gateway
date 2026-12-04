@@ -6,6 +6,7 @@ import type {
   ApprovalMode,
   BusyMode,
   LogLevel,
+  OutboundMediaCategory,
   PhotonNativeCommandName,
   ReplySplitMode,
   ToolProgressMode,
@@ -314,6 +315,108 @@ function parsePathListEnv(raw: string | undefined): string[] {
     .map((entry) => path.resolve(expandHomePath(entry)));
 }
 
+export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
+  "image",
+  "audio",
+  "voice",
+  "video",
+  "file",
+];
+
+/**
+ * Parse `OUTBOUND_MEDIA_ALLOW_TYPES`:
+ * - unset / blank -> `undefined` (all five categories)
+ * - `none` / `off` / `false` / `0` -> `[]` (disable outbound attachments)
+ * - comma/space-separated list -> only the listed valid categories
+ *
+ * A non-blank value with no recognized category (e.g. a typo like `imgae`) is
+ * rejected instead of silently widening back to "all categories": the setting
+ * narrows a permission, so failing open on a typo would be a security bug.
+ * The same holds for separator-only input (`,,,`, `; ;`), which names no
+ * category at all.
+ */
+export function parseOutboundMediaTypes(
+  raw: string | undefined,
+): OutboundMediaCategory[] | undefined {
+  // This setting narrows a permission, so only a genuinely blank value means
+  // "no restriction". `cleanEnv()` also treats `your-...` placeholders as unset
+  // (they are copied from old .env examples); for this key that would fail open
+  // to all five categories, so inspect the raw value here instead.
+  if (!raw || !raw.trim()) {
+    return undefined;
+  }
+  const cleaned = raw.trim().toLowerCase();
+  if (["none", "off", "false", "0"].includes(cleaned)) {
+    return [];
+  }
+  const valid = new Set<string>(OUTBOUND_MEDIA_CATEGORIES);
+  const selected: OutboundMediaCategory[] = [];
+  const unknown: string[] = [];
+  for (const token of cleaned.split(/[,;\s]+/)) {
+    if (!token) {
+      continue;
+    }
+    if (valid.has(token)) {
+      if (!selected.includes(token as OutboundMediaCategory)) {
+        selected.push(token as OutboundMediaCategory);
+      }
+    } else {
+      unknown.push(token);
+    }
+  }
+  if (unknown.length > 0) {
+    throw new Error(
+      `OUTBOUND_MEDIA_ALLOW_TYPES: unknown categor${unknown.length === 1 ? "y" : "ies"} ` +
+        `${unknown.join(", ")} (expected ${OUTBOUND_MEDIA_CATEGORIES.join(", ")}, or "none")`,
+    );
+  }
+  if (selected.length === 0) {
+    // Separator-only input such as `,,,` names nothing; treating it as unset
+    // would fail open to every category, so reject it like a typo.
+    throw new Error(
+      `OUTBOUND_MEDIA_ALLOW_TYPES: no category given in ${JSON.stringify(raw)} ` +
+        `(expected ${OUTBOUND_MEDIA_CATEGORIES.join(", ")}, or "none"; leave it blank to allow all)`,
+    );
+  }
+  return selected;
+}
+
+/**
+ * Parse `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` into lowercase dotted extensions
+ * (`.jpg`, `.png`). `*` allows every non-sensitive extension. Blank -> `undefined`.
+ */
+export function parseOutboundMediaExtensions(
+  raw: string | undefined,
+): string[] | undefined {
+  const cleaned = cleanEnv(raw);
+  if (!cleaned) {
+    return undefined;
+  }
+  const extensions: string[] = [];
+  for (const token of cleaned.split(/[,;\s]+/)) {
+    let ext = token.trim().toLowerCase();
+    if (!ext) {
+      continue;
+    }
+    if (ext === "*") {
+      if (!extensions.includes("*")) {
+        extensions.push("*");
+      }
+      continue;
+    }
+    if (!ext.startsWith(".")) {
+      ext = `.${ext}`;
+    }
+    if (!/^\.[a-z0-9][a-z0-9._-]*$/.test(ext)) {
+      continue;
+    }
+    if (!extensions.includes(ext)) {
+      extensions.push(ext);
+    }
+  }
+  return extensions.length > 0 ? extensions : undefined;
+}
+
 const optionalString = z.string().optional();
 
 /** Numeric env that treats blank strings as "unset" (so `FOO=` falls back to the default). */
@@ -366,6 +469,10 @@ const envSchema = z.object({
   PROMPT_CAPABILITY_HINTS: optionalString,
   OUTBOUND_MEDIA_ALLOW_DIRS: optionalString,
   OUTBOUND_MEDIA_ALLOW_BRAIN: optionalString,
+  OUTBOUND_MEDIA_ALLOW_TYPES: optionalString,
+  OUTBOUND_MEDIA_ALLOW_EXTENSIONS: optionalString,
+  CONFIG_WATCH_ENV: optionalString,
+  CONFIG_WATCH_DEBOUNCE_MS: numberEnv(100, 30_000, 500),
   QUOTA_WARN_THRESHOLD: z.coerce.number().min(0).max(100).default(15),
   PROGRESS_SILENCE_MS: numberEnv(0, 3_600_000, 120_000),
   SESSION_STALL_TIMEOUT_MS: numberEnv(0, 3_600_000, 300_000),
@@ -765,6 +872,14 @@ export interface GatewayConfig {
   outboundMediaAllowDirs?: string[];
   /** Allow outbound `MEDIA:` paths inside Antigravity brain artifact/scratch folders (default true; sensitive paths still blocked). */
   outboundMediaAllowBrain?: boolean;
+  /** Outbound media categories the gateway may attach (`OUTBOUND_MEDIA_ALLOW_TYPES`; unset = all five, `none` = []). */
+  outboundMediaAllowTypes?: OutboundMediaCategory[];
+  /** Explicit lowercase extension allowlist for outbound media (`OUTBOUND_MEDIA_ALLOW_EXTENSIONS`; `*` allows all non-sensitive). */
+  outboundMediaAllowExtensions?: string[];
+  /** Watch `.env` and auto hot-reload supported settings on change (default false). */
+  configWatchEnv: boolean;
+  /** Debounce window (ms) for `.env` change events before reloading (default 500). */
+  configWatchDebounceMs: number;
   defaultModel?: string;
   defaultEffort?: string;
   geminiApiKey?: string;
@@ -1028,6 +1143,12 @@ export function loadConfig(
     promptCapabilityHints: parseBoolEnv(parsed.PROMPT_CAPABILITY_HINTS, true),
     outboundMediaAllowDirs: parsePathListEnv(parsed.OUTBOUND_MEDIA_ALLOW_DIRS),
     outboundMediaAllowBrain: parseBoolEnv(parsed.OUTBOUND_MEDIA_ALLOW_BRAIN, true),
+    outboundMediaAllowTypes: parseOutboundMediaTypes(parsed.OUTBOUND_MEDIA_ALLOW_TYPES),
+    outboundMediaAllowExtensions: parseOutboundMediaExtensions(
+      parsed.OUTBOUND_MEDIA_ALLOW_EXTENSIONS,
+    ),
+    configWatchEnv: parseBoolEnv(parsed.CONFIG_WATCH_ENV, false),
+    configWatchDebounceMs: parsed.CONFIG_WATCH_DEBOUNCE_MS,
     defaultModel: parsed.DEFAULT_MODEL || undefined,
     defaultEffort: parsed.DEFAULT_EFFORT || undefined,
     geminiApiKey: parsed.GEMINI_API_KEY || undefined,

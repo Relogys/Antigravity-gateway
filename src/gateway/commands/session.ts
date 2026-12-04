@@ -1,13 +1,15 @@
 import fs from "node:fs";
-import path from "node:path";
 import type {
   PermissionDecision,
   PermissionResolveActor,
 } from "../../acp/permissions.js";
+import { normalizeAcpCwd, resolveCwdInput } from "../../acp/paths.js";
 import { formatQuotaSummary } from "../../acp/quota.js";
+import { extractErrorDetails, isStaleSessionError } from "../../acp/sessions.js";
 import { CHANNEL_NAMES, type ChannelName } from "../../config.js";
 import type {
   ApprovalMode,
+  ConfigApplyStatus,
   ModelCatalogEntry,
   SessionInfo,
 } from "../../types.js";
@@ -86,6 +88,44 @@ async function resolvePermission(
 
   const resolved = backend.resolvePermission?.(ctx.chatId, decision, actor) ?? false;
   return { handled: true, resolved };
+}
+
+/**
+ * C2: a `failed` live apply must never be reported as "set to". `saved` means
+ * only the persisted preference changed; no live session received the option.
+ * Backends without the status API keep their legacy wording.
+ */
+function configReply(noun: string, value: string, status: ConfigApplyStatus | void): string {
+  if (status === "saved") {
+    return `${noun} saved for the next session: ${value} (no live session to apply it to)`;
+  }
+  if (status === "failed") {
+    return `⚠️ Couldn't apply ${noun.toLowerCase()} ${value} to the live session; saved for the next one.`;
+  }
+  return `${noun} set to: ${value}`;
+}
+
+/**
+ * Returns `{ sessionId: "" }` if a live in-memory session was cleared due to a
+ * stale-session error during config update, so `state.json` stops feeding the
+ * dead session ID on future turns.
+ */
+function clearedStaleSessionPatch(
+  ctx: RouterCommandContext,
+  chatId: string,
+  prevSessionId: string | undefined,
+): Partial<SessionInfo> {
+  if (!prevSessionId || ctx.backend.getSessionInfo?.(chatId)?.sessionId !== "") {
+    return {};
+  }
+  // Only erase the stored id when it is still the one that went stale (or
+  // already empty). A replacement session persisted while the command was
+  // awaiting ACP must survive a late stale answer about the old session.
+  const stored = ctx.store.getSession(chatId)?.sessionId;
+  if (stored && stored !== prevSessionId) {
+    return {};
+  }
+  return { sessionId: "" };
 }
 
 /** Handles session, model, permission, and queue commands. Returns `true` when consumed. */
@@ -481,32 +521,38 @@ export async function handleSessionCommand(
       }
 
       try {
+        const prevSessionId = ctx.backend.getSessionInfo?.(chatId)?.sessionId;
         if (ctx.backend.setModel) {
           const updated = await ctx.backend.setModel(chatId, args);
           await ctx.ensureSessionRecord({
             model: updated.model,
             ...(updated.effort ? { effort: updated.effort } : {}),
+            ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
           });
           const hasLabel = Boolean(updated.label) && updated.label !== updated.model;
-          const modelLine = hasLabel
-            ? `Model set to: ${updated.label} (${updated.model})`
-            : `Model set to: ${updated.model}`;
-          const effortSuffix = updated.effort
-            ? hasLabel
-              ? ` | effort: ${updated.effort}`
-              : ` (effort: ${updated.effort})`
-            : "";
-          await ctx.sendReply(chatId, `${modelLine}${effortSuffix}`, msg.id);
+          const detail = hasLabel
+            ? `${updated.label} (${updated.model})${updated.effort ? ` | effort: ${updated.effort}` : ""}`
+            : `${updated.model}${updated.effort ? ` (effort: ${updated.effort})` : ""}`;
+          await ctx.sendReply(
+            chatId,
+            updated.status && updated.status !== "applied"
+              ? configReply("Model", detail, updated.status)
+              : `Model set to: ${detail}`,
+            msg.id,
+          );
         } else if (ctx.backend.setConfigOption) {
-          await ctx.backend.setConfigOption(chatId, "model", args);
-          await ctx.ensureSessionRecord({ model: args });
-          await ctx.sendReply(chatId, `Model set to: ${args}`, msg.id);
+          const status = await ctx.backend.setConfigOption(chatId, "model", args);
+          await ctx.ensureSessionRecord({
+            model: args,
+            ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
+          });
+          await ctx.sendReply(chatId, configReply("Model", args, status), msg.id);
         } else {
           await ctx.ensureSessionRecord({ model: args });
           await ctx.sendReply(chatId, `Model set to: ${args}`, msg.id);
         }
       } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
+        const reason = extractErrorDetails(err).message || String(err);
         await ctx.sendReply(
           chatId,
           `⚠️ Couldn't switch model: ${reason}\nSend /model to see the numbered list.`,
@@ -553,13 +599,22 @@ export async function handleSessionCommand(
         );
         return true;
       }
-      if (ctx.backend.setEffort) {
-        await ctx.backend.setEffort(chatId, level);
-      } else if (ctx.backend.setConfigOption) {
-        await ctx.backend.setConfigOption(chatId, "thought_level", level);
+      try {
+        const prevSessionId = ctx.backend.getSessionInfo?.(chatId)?.sessionId;
+        const status = ctx.backend.setEffort
+          ? await ctx.backend.setEffort(chatId, level)
+          : ctx.backend.setConfigOption
+            ? await ctx.backend.setConfigOption(chatId, "thought_level", level)
+            : undefined;
+        await ctx.ensureSessionRecord({
+          effort: level,
+          ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
+        });
+        await ctx.sendReply(chatId, configReply("Effort", level, status), msg.id);
+      } catch (err) {
+        const reason = extractErrorDetails(err).message || String(err);
+        await ctx.sendReply(chatId, `⚠️ Couldn't set effort: ${reason}`, msg.id);
       }
-      await ctx.ensureSessionRecord({ effort: level });
-      await ctx.sendReply(chatId, `Effort set to: ${level}`, msg.id);
       return true;
     }
 
@@ -599,13 +654,22 @@ export async function handleSessionCommand(
         );
         return true;
       }
-      if (ctx.backend.setMode) {
-        await ctx.backend.setMode(chatId, nextMode);
-      } else if (ctx.backend.setConfigOption) {
-        await ctx.backend.setConfigOption(chatId, "mode", nextMode);
+      try {
+        const prevSessionId = ctx.backend.getSessionInfo?.(chatId)?.sessionId;
+        const status = ctx.backend.setMode
+          ? await ctx.backend.setMode(chatId, nextMode)
+          : ctx.backend.setConfigOption
+            ? await ctx.backend.setConfigOption(chatId, "mode", nextMode)
+            : undefined;
+        await ctx.ensureSessionRecord({
+          mode: nextMode,
+          ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
+        });
+        await ctx.sendReply(chatId, configReply("Mode", nextMode, status), msg.id);
+      } catch (err) {
+        const reason = extractErrorDetails(err).message || String(err);
+        await ctx.sendReply(chatId, `⚠️ Couldn't set mode: ${reason}`, msg.id);
       }
-      await ctx.ensureSessionRecord({ mode: nextMode });
-      await ctx.sendReply(chatId, `Mode set to: ${nextMode}`, msg.id);
       return true;
     }
 
@@ -683,7 +747,7 @@ export async function handleSessionCommand(
         return true;
       }
       const currentGroup = ctx.resolveChannelGroup().toLowerCase();
-      const cwd = ctx.resolveDefaultCwd();
+      const cwd = normalizeAcpCwd(ctx.resolveDefaultCwd());
       const list = await ctx.backend.listSessions(cwd);
       const sliced = list.slice(0, 10);
       ctx.cacheSessionList(sliced);
@@ -801,37 +865,52 @@ export async function handleSessionCommand(
         await ctx.sendReply(chatId, "Usage: /resume <id|index>", msg.id);
         return true;
       }
-      const cwd = ctx.resolveDefaultCwd();
+      const cwd = normalizeAcpCwd(ctx.resolveDefaultCwd());
       let targetId = args;
       let targetCwd = cwd;
       let targetTitle: string | undefined;
 
-      if (/^\d+$/.test(args)) {
-        let cached = ctx.getCachedSessionList();
-        if (!cached) {
-          cached = (await ctx.backend.listSessions(cwd)).slice(0, 10);
-          ctx.cacheSessionList(cached);
+      try {
+        if (/^\d+$/.test(args)) {
+          let cached = ctx.getCachedSessionList();
+          if (!cached) {
+            cached = (await ctx.backend.listSessions(cwd)).slice(0, 10);
+            ctx.cacheSessionList(cached);
+          }
+          const idx = Number.parseInt(args, 10) - 1;
+          const picked = cached[idx];
+          if (!picked) {
+            await ctx.sendReply(chatId, `Session index ${args} not found.`, msg.id);
+            return true;
+          }
+          targetId = picked.sessionId;
+          targetCwd = normalizeAcpCwd(picked.cwd || cwd);
+          targetTitle = picked.title;
         }
-        const idx = Number.parseInt(args, 10) - 1;
-        const picked = cached[idx];
-        if (!picked) {
-          await ctx.sendReply(chatId, `Session index ${args} not found.`, msg.id);
-          return true;
-        }
-        targetId = picked.sessionId;
-        targetCwd = picked.cwd || cwd;
-        targetTitle = picked.title;
-      }
 
-      if (ctx.backend.attachSession) {
-        await ctx.backend.attachSession(chatId, targetId, targetCwd);
+        if (ctx.backend.attachSession) {
+          await ctx.backend.attachSession(chatId, targetId, targetCwd);
+        }
+        await ctx.ensureSessionRecord({
+          sessionId: targetId,
+          cwd: targetCwd,
+          ...(targetTitle ? { title: targetTitle } : {}),
+        });
+        await ctx.sendReply(chatId, `Resumed session ${targetId.slice(0, 12)}.`, msg.id);
+      } catch (err) {
+        if (
+          isStaleSessionError(err) &&
+          ctx.store.getSession(chatId)?.sessionId === targetId
+        ) {
+          await ctx.ensureSessionRecord({ sessionId: "" }).catch(() => {});
+        }
+        const reason = extractErrorDetails(err).message || String(err);
+        await ctx.sendReply(
+          chatId,
+          `⚠️ Couldn't resume session ${targetId.slice(0, 12)}: ${reason}`,
+          msg.id,
+        );
       }
-      await ctx.ensureSessionRecord({
-        sessionId: targetId,
-        cwd: targetCwd,
-        ...(targetTitle ? { title: targetTitle } : {}),
-      });
-      await ctx.sendReply(chatId, `Resumed session ${targetId.slice(0, 12)}.`, msg.id);
       return true;
     }
 
@@ -910,7 +989,7 @@ export async function handleSessionCommand(
         return true;
       }
 
-      const currentCwd = ctx.resolveDefaultCwd();
+      const currentCwd = normalizeAcpCwd(ctx.resolveDefaultCwd());
       const bookmarks = mergedWorkspaces();
       if (!args) {
         const extra =
@@ -941,7 +1020,9 @@ export async function handleSessionCommand(
           return true;
         }
         const rawTarget = args.trim().slice(tokens[0].length).trim().slice((tokens[1] ?? "").length).trim();
-        const targetDir = rawTarget ? path.resolve(currentCwd, rawTarget) : currentCwd;
+        const targetDir = rawTarget
+          ? resolveCwdInput(rawTarget, currentCwd)
+          : currentCwd;
         try {
           const stat = fs.statSync(targetDir);
           if (!stat.isDirectory()) {
@@ -994,11 +1075,14 @@ export async function handleSessionCommand(
         }
         resolved = mapped;
         usedAlias = key;
-      } else if (bookmarks[trimmedArg.toLowerCase()] && !fs.existsSync(path.resolve(currentCwd, trimmedArg))) {
+      } else if (
+        bookmarks[trimmedArg.toLowerCase()] &&
+        !fs.existsSync(resolveCwdInput(trimmedArg, currentCwd))
+      ) {
         usedAlias = trimmedArg.toLowerCase();
-        resolved = bookmarks[usedAlias];
+        resolved = normalizeAcpCwd(bookmarks[usedAlias]);
       } else {
-        resolved = path.resolve(currentCwd, trimmedArg);
+        resolved = resolveCwdInput(trimmedArg, currentCwd);
       }
 
       try {

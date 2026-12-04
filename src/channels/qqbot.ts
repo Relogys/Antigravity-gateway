@@ -2,6 +2,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundMessage,
 } from "../types.js";
@@ -102,6 +103,7 @@ function attachmentKind(url: string, contentType: unknown): AttachmentKind {
 
 export class QQBotChannelAdapter extends BaseChannelAdapter {
   readonly name = "qqbot";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly dedupe = new BoundedDedupeCache();
   private readonly chats = new Map<string, ChatState>();
@@ -229,15 +231,22 @@ export class QQBotChannelAdapter extends BaseChannelAdapter {
   }
 
   private async gatewayUrl(): Promise<string> {
-    const res = await this.fetchImpl(`${this.apiBase}/gateway`, {
-      headers: await this.authHeaders(),
-      signal: AbortSignal.timeout(15_000),
-    });
-    const body = (await res.json().catch(() => ({}))) as { url?: string; message?: string };
-    if (!res.ok || !body.url || !/^wss?:\/\//i.test(body.url)) {
-      throw new Error(`QQBot Gateway request failed: ${body.message ?? `HTTP ${res.status}`}`);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await this.fetchImpl(`${this.apiBase}/gateway`, {
+        headers: await this.authHeaders(),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.status === 401 && attempt === 0) {
+        this.token = undefined;
+        continue;
+      }
+      const body = (await res.json().catch(() => ({}))) as { url?: string; message?: string };
+      if (!res.ok || !body.url || !/^wss?:\/\//i.test(body.url)) {
+        throw new Error(`QQBot Gateway request failed: ${body.message ?? `HTTP ${res.status}`}`);
+      }
+      return body.url;
     }
-    return body.url;
+    throw new Error("QQBot Gateway request failed after token refresh");
   }
 
   private async runGateway(signal: AbortSignal, ready: () => void): Promise<void> {
@@ -475,6 +484,7 @@ export class QQBotChannelAdapter extends BaseChannelAdapter {
         }
         return false;
       case 9:
+        this.lastSequence = null;
         try {
           ws.close(1012, "QQBot invalid session");
         } catch (err) {
@@ -622,7 +632,19 @@ export class QQBotChannelAdapter extends BaseChannelAdapter {
         }
         body.msg_id = messageId;
       }
-      const res = await this.fetchImpl(`${this.apiBase}${target.pathname}`, {
+      const responseBody = await this.postMessageWithAuthRetry(target.pathname, body);
+      lastId = stringField(responseBody.id || responseBody.msg_id) || lastId;
+    }
+    this.noteOutbound();
+    return { messageId: lastId };
+  }
+
+  private async postMessageWithAuthRetry(
+    pathname: string,
+    body: Record<string, unknown>,
+  ): Promise<QQApiResponse> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const res = await this.fetchImpl(`${this.apiBase}${pathname}`, {
         method: "POST",
         headers: {
           ...(await this.authHeaders()),
@@ -631,16 +653,19 @@ export class QQBotChannelAdapter extends BaseChannelAdapter {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(30_000),
       });
+      if (res.status === 401 && attempt === 0) {
+        this.token = undefined;
+        continue;
+      }
       const responseBody = (await res.json().catch(() => ({}))) as QQApiResponse;
       if (!res.ok || (typeof responseBody.code === "number" && responseBody.code !== 0)) {
         throw new Error(
           `QQBot message send failed: ${responseBody.message ?? `HTTP ${res.status}`}`,
         );
       }
-      lastId = stringField(responseBody.id || responseBody.msg_id) || lastId;
+      return responseBody;
     }
-    this.noteOutbound();
-    return { messageId: lastId };
+    throw new Error("QQBot message send failed after token refresh");
   }
 }
 

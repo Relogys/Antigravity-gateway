@@ -5,6 +5,7 @@ import type { GatewayConfig, LineConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   OutboundMessage,
 } from "../types.js";
@@ -111,8 +112,18 @@ class HttpError extends Error {
   }
 }
 
+class LineApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export class LineChannelAdapter extends BaseChannelAdapter {
   readonly name = "line";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly lineConfig: LineConfig;
   private readonly fetchImpl: typeof fetch;
@@ -428,13 +439,31 @@ export class LineChannelAdapter extends BaseChannelAdapter {
     let lastMessageId: string | undefined;
     for (const [index, batch] of batches.entries()) {
       const useReply = index === 0 && replyToken !== undefined;
-      const url = useReply
-        ? `${API_BASE}/v2/bot/message/reply`
-        : `${API_BASE}/v2/bot/message/push`;
-      const payload = useReply
-        ? { replyToken, messages: batch }
-        : { to: msg.chatId, messages: batch };
-      const result = await this.postApi(url, payload);
+      let result: { sentMessages?: Array<{ id?: string }> } | undefined;
+      if (useReply) {
+        try {
+          result = await this.postApi(
+            `${API_BASE}/v2/bot/message/reply`,
+            { replyToken, messages: batch },
+            false,
+          );
+        } catch (err) {
+          if (!(err instanceof LineApiError && err.status === 400)) {
+            this.noteError(err);
+            throw err;
+          }
+          // Expired/used replyToken: fall back to push API so the reply is never lost.
+          result = await this.postApi(`${API_BASE}/v2/bot/message/push`, {
+            to: msg.chatId,
+            messages: batch,
+          });
+        }
+      } else {
+        result = await this.postApi(`${API_BASE}/v2/bot/message/push`, {
+          to: msg.chatId,
+          messages: batch,
+        });
+      }
       const id = result?.sentMessages?.at(-1)?.id;
       if (typeof id === "string") {
         lastMessageId = id;
@@ -448,6 +477,7 @@ export class LineChannelAdapter extends BaseChannelAdapter {
   private async postApi(
     url: string,
     payload: unknown,
+    recordError = true,
   ): Promise<{ sentMessages?: Array<{ id?: string }> } | undefined> {
     let res: Response;
     try {
@@ -461,15 +491,20 @@ export class LineChannelAdapter extends BaseChannelAdapter {
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
     } catch (err) {
-      this.noteError(err);
+      if (recordError) {
+        this.noteError(err);
+      }
       throw err;
     }
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
-      const err = new Error(
+      const err = new LineApiError(
+        res.status,
         `LINE API responded HTTP ${res.status}${detail ? `: ${detail.slice(0, 200)}` : ""}`,
       );
-      this.noteError(err);
+      if (recordError) {
+        this.noteError(err);
+      }
       throw err;
     }
     try {

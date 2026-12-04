@@ -8,8 +8,12 @@ export interface ReplyQuoteMetadata {
 }
 
 export interface IngressBurstCoalescerOptions {
-  /** Quiet period (ms) after the last bubble before a coalesced turn fires (default 350). */
-  debounceMs?: number;
+  /**
+   * Quiet period (ms) after the last bubble before a coalesced turn fires
+   * (default 350). Pass a getter to track live configuration changes; the
+   * value is re-read on every enqueue/arm.
+   */
+  debounceMs?: number | (() => number);
   /** Absolute ceiling (ms) measured from the first buffered bubble (default 1000). */
   hardCapMs?: number;
   /** Invoked exactly once per flush with the merged inbound message. */
@@ -33,7 +37,7 @@ const DEFAULT_HARD_CAP_MS = 1000;
  * continuously typing sender still gets a timely reply.
  */
 export class IngressBurstCoalescer {
-  private readonly debounceMs: number;
+  private readonly debounceMs: number | (() => number);
   private readonly hardCapMs: number;
   private readonly onFlush: (merged: InboundMessage) => Promise<void> | void;
   private readonly entries = new Map<string, BurstEntry>();
@@ -46,11 +50,18 @@ export class IngressBurstCoalescer {
     this.onFlush = options.onFlush;
   }
 
+  /** Current quiet period; re-evaluated so dynamic getters see hot reloads. */
+  getDebounceMs(): number {
+    const value =
+      typeof this.debounceMs === "function" ? this.debounceMs() : this.debounceMs;
+    return Number.isFinite(value) ? value : DEFAULT_DEBOUNCE_MS;
+  }
+
   enqueue(msg: InboundMessage): void {
     if (this.stopped) {
       return;
     }
-    if (this.debounceMs <= 0) {
+    if (this.getDebounceMs() <= 0) {
       this.invokeFlush(msg);
       return;
     }
@@ -149,7 +160,7 @@ export class IngressBurstCoalescer {
 
     const elapsed = Date.now() - entry.firstAt;
     const capRemaining = Math.max(0, this.hardCapMs - elapsed);
-    const delay = Math.min(this.debounceMs, capRemaining);
+    const delay = Math.min(this.getDebounceMs(), capRemaining);
 
     entry.timer = setTimeout(() => this.flush(key, generation), delay);
     entry.timer.unref?.();

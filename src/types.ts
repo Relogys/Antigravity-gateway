@@ -72,8 +72,40 @@ export interface OutboundMessage {
   actions?: OutboundActionButton[];
 }
 
+export type OutboundMediaCategory = "image" | "audio" | "voice" | "video" | "file";
+
+/** Outbound feature declaration every channel adapter exposes for live gateway wiring. */
+export interface ChannelCapabilities {
+  /** Outbound attachment categories natively supported by this adapter (`[]` or omitted = plain-text only). */
+  readonly outboundMedia?: readonly OutboundMediaCategory[];
+  /** True when the adapter supports native message effects (`[[effect:...]]`). */
+  readonly messageEffects?: boolean;
+  /** Optional explicit override for reactions support (otherwise inferred from `typeof adapter.react === "function"`). */
+  readonly reactions?: boolean;
+  /** Optional explicit override for live message editing (otherwise inferred from `typeof adapter.editMessage === "function"`). */
+  readonly editMessage?: boolean;
+  /** Extensions the adapter renders as a voice bubble (a distinct form from a plain audio file). */
+  readonly voiceExtensions?: readonly string[];
+}
+
+/** Fully resolved capabilities (declarations merged with runtime method reflection). */
+export interface ResolvedChannelCapabilities {
+  readonly outboundMedia: readonly OutboundMediaCategory[];
+  /**
+   * Extensions this channel sends as a voice bubble. The voice bubble is a
+   * distinct outbound form, so its extensions stay blocked unless `voice` is
+   * allowed, even when the same extension is also a plain audio file.
+   */
+  readonly voiceExtensions?: readonly string[];
+  readonly messageEffects: boolean;
+  readonly reactions: boolean;
+  readonly editMessage: boolean;
+  readonly sendTyping: boolean;
+}
+
 export interface ChannelAdapter {
   readonly name: string;
+  readonly capabilities?: ChannelCapabilities;
   start(onMessage: (msg: InboundMessage) => Promise<void> | void): Promise<void>;
   stop(): Promise<void>;
   sendMessage(msg: OutboundMessage): Promise<{ messageId?: string } | void>;
@@ -274,6 +306,13 @@ export interface AcpSessionSummary {
   updatedAt?: string;
 }
 
+/**
+ * C2: outcome of a config command — `applied` (sent to the live session),
+ * `saved` (no live session; persisted preference only), or `failed` (a live
+ * session existed but the apply failed). Only `applied` permits a "set to" reply.
+ */
+export type ConfigApplyStatus = "applied" | "saved" | "failed";
+
 export interface AgentBackend {
   start?(): Promise<void>;
   stop(): Promise<void>;
@@ -288,8 +327,8 @@ export interface AgentBackend {
   resetSession(chatId: string): Promise<void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   attachSession?(chatId: string, sessionId: string, cwd: string): Promise<void>;
-  setConfigOption?(chatId: string, configId: string, value: string): Promise<void>;
-  setMode?(chatId: string, modeId: string): Promise<void>;
+  setConfigOption?(chatId: string, configId: string, value: string): Promise<ConfigApplyStatus | void>;
+  setMode?(chatId: string, modeId: string): Promise<ConfigApplyStatus | void>;
   getSessionContextUsage?(chatId: string): SessionContextUsage | undefined;
 }
 

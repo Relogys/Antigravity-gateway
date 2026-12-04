@@ -8,6 +8,7 @@ import type {
   AgentTurnResult,
   ApprovalMode,
   BusyMode,
+  ConfigApplyStatus,
   InboundAttachment,
   ModelCatalogEntry,
   PendingPermission,
@@ -17,12 +18,17 @@ import type {
   TurnActivitySnapshot,
 } from "../types.js";
 import { AgyAcpClient, type AcpPermissionHandler, type NewSessionInfo } from "./client.js";
+import { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
 import {
   PermissionManager,
   type PermissionDecision,
   type PermissionResolveActor,
   type PermissionResolveResult,
 } from "./permissions.js";
+
+export { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
+
+export type { ConfigApplyStatus } from "../types.js";
 
 export interface AgyAcpClientLike {
   ensureStarted(): Promise<unknown>;
@@ -249,37 +255,107 @@ export function resolveModelSelection(
   return { ok: true, model: split.model, effort: effort ?? split.effort };
 }
 
-function isTransientTurnError(error: unknown): boolean {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code;
-    return TRANSIENT_TURN_ERROR_RE.test(
-      `${error.message} ${code !== undefined ? String(code) : ""}`,
-    );
-  }
-  return TRANSIENT_TURN_ERROR_RE.test(String(error));
+interface ExtractedErrorDetails {
+  message: string;
+  code?: string | number;
+  dataText: string;
+  combined: string;
 }
 
-function isStaleSessionError(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+function serializeErrorData(data: unknown): string {
+  if (data === undefined || data === null) {
+    return "";
+  }
+  if (typeof data === "string") {
+    return data;
+  }
+  try {
+    return JSON.stringify(data);
+  } catch {
+    return String(data);
+  }
+}
+
+export function extractErrorDetails(error: unknown): ExtractedErrorDetails {
+  if (error instanceof Error) {
+    const record = error as Error & { code?: unknown; data?: unknown };
+    const code =
+      typeof record.code === "number" || typeof record.code === "string"
+        ? record.code
+        : undefined;
+    const dataText = serializeErrorData(record.data);
+    const message = error.message || (code !== undefined ? `RPC error ${code}` : "");
+    const combined = [code !== undefined ? String(code) : "", message, dataText]
+      .filter(Boolean)
+      .join(" ");
+    return { message, code, dataText, combined };
+  }
+
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const nested =
+      record.error && typeof record.error === "object"
+        ? (record.error as Record<string, unknown>)
+        : undefined;
+    const rawCode = record.code !== undefined ? record.code : nested?.code;
+    const code =
+      typeof rawCode === "number" || typeof rawCode === "string" ? rawCode : undefined;
+    const rawMsg =
+      typeof record.message === "string"
+        ? record.message
+        : typeof nested?.message === "string"
+          ? nested.message
+          : "";
+    const rawData = record.data !== undefined ? record.data : nested?.data;
+    const dataText = serializeErrorData(rawData);
+    const message =
+      rawMsg ||
+      (code !== undefined ? `RPC error ${code}` : serializeErrorData(error)) ||
+      String(error);
+    const combined = [code !== undefined ? String(code) : "", message, dataText]
+      .filter(Boolean)
+      .join(" ");
+    return { message, code, dataText, combined };
+  }
+
+  const message = String(error);
+  return { message, dataText: "", combined: message };
+}
+
+export function isTransientTurnError(error: unknown): boolean {
+  return TRANSIENT_TURN_ERROR_RE.test(extractErrorDetails(error).combined);
+}
+
+export function isStaleSessionError(error: unknown): boolean {
+  const details = extractErrorDetails(error);
+  if (details.code === -32002 || String(details.code) === "-32002") {
+    return true;
+  }
+  if (typeof details.code === "string" && details.code.toLowerCase() === "not_found") {
+    return true;
+  }
+  const combined = details.combined.toLowerCase();
   return (
-    msg.includes("session not found") ||
-    msg.includes("unknown session") ||
-    msg.includes("invalid session") ||
-    msg.includes("session closed") ||
-    msg.includes("session expired") ||
-    msg.includes("not_found") ||
-    msg.includes("-32002")
+    combined.includes("session not found") ||
+    combined.includes("unknown session") ||
+    combined.includes("invalid session") ||
+    combined.includes("session closed") ||
+    combined.includes("session expired") ||
+    combined.includes("not_found") ||
+    combined.includes("-32002")
   );
 }
 
 function isCancellationLike(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
-  return /\b(cancel|cancelled|canceled|aborted)\b/i.test(msg);
+  return /\b(cancel|cancelled|canceled|aborted)\b/i.test(
+    extractErrorDetails(error).combined,
+  );
 }
 
-function conciseReason(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  return msg.split(/\r?\n/)[0]?.trim().slice(0, 200) || "unknown error";
+export function conciseReason(error: unknown): string {
+  const { message, dataText } = extractErrorDetails(error);
+  const base = message || dataText;
+  return base.split(/\r?\n/)[0]?.trim().slice(0, 200) || "unknown error";
 }
 
 function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -307,6 +383,25 @@ interface ChatSessionState {
   activeTurn: boolean;
   queuedPrompts: string[];
   turnChain: Promise<void>;
+  /**
+   * C1: every operation that reads then writes `info.sessionId` runs on this
+   * queue — `attachSession`, `resetSession`, all config commands, each turn's
+   * session preparation / per-turn config application, and stale-session
+   * healing. A replacement can never land while an RPC is in flight, so there
+   * is no captured-id comparison or re-apply loop. Only the prompt itself
+   * stays off the queue, so a long turn does not block `/model`.
+   */
+  mutationChain: Promise<void>;
+}
+
+/** C1: serialize the operation for one chat; failures never wedge the queue. */
+function enqueue<T>(state: ChatSessionState, op: () => Promise<T>): Promise<T> {
+  const run = state.mutationChain.then(op, op);
+  state.mutationChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 export class AgyAgentBackend implements AgentBackend {
@@ -362,7 +457,7 @@ export class AgyAgentBackend implements AgentBackend {
         info: {
           chatId,
           sessionId: "",
-          cwd: cwd ?? this.config.defaultCwd,
+          cwd: normalizeAcpCwd(cwd ?? this.config.defaultCwd),
           model: initialModel?.model,
           effort: this.config.defaultEffort ?? initialModel?.effort,
           approvalMode: this.config.approvalMode,
@@ -374,6 +469,7 @@ export class AgyAgentBackend implements AgentBackend {
         activeTurn: false,
         queuedPrompts: [],
         turnChain: Promise.resolve(),
+        mutationChain: Promise.resolve(),
       };
       this.chats.set(chatId, state);
     }
@@ -487,7 +583,7 @@ export class AgyAgentBackend implements AgentBackend {
   async getModelCatalog(): Promise<ModelCatalogEntry[]> {
     if (this.client.ensureCatalogLoaded) {
       try {
-        return await this.client.ensureCatalogLoaded(this.config.defaultCwd);
+        return await this.client.ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd));
       } catch {
         return this.client.getModelCatalog?.() ?? [];
       }
@@ -576,9 +672,10 @@ export class AgyAgentBackend implements AgentBackend {
     state: ChatSessionState,
     cwd: string,
   ): Promise<void> {
-    const created = await this.client.newSession(cwd);
+    const normalizedCwd = normalizeAcpCwd(cwd);
+    const created = await this.client.newSession(normalizedCwd);
     state.info.sessionId = created.sessionId;
-    state.info.cwd = cwd;
+    state.info.cwd = normalizedCwd;
 
     if (state.info.model) {
       await this.client.setConfigOption(
@@ -603,56 +700,120 @@ export class AgyAgentBackend implements AgentBackend {
     }
   }
 
+  private async applyTurnConfigWithSelfHeal(
+    state: ChatSessionState,
+    input: AgentTurnInput,
+    cwd: string,
+    createdFreshSession: boolean,
+  ): Promise<void> {
+    let desiredModel: string | undefined;
+    let desiredEffort: string | undefined;
+    if (input.model) {
+      const split = splitModelAndEffort(
+        input.model,
+        this.client.getAvailableBaseModels(),
+      );
+      desiredModel = split.model;
+      desiredEffort = input.effort ?? split.effort;
+    } else if (input.effort) {
+      desiredEffort = input.effort;
+    }
+
+    if (desiredModel === undefined && desiredEffort === undefined) {
+      return;
+    }
+
+    const needsModelUpdate =
+      desiredModel !== undefined &&
+      (!createdFreshSession || state.info.model !== desiredModel);
+    const needsEffortUpdate =
+      desiredEffort !== undefined &&
+      (!createdFreshSession || state.info.effort !== desiredEffort);
+
+    if (!needsModelUpdate && !needsEffortUpdate) {
+      return;
+    }
+
+    try {
+      if (needsModelUpdate && desiredModel !== undefined) {
+        await this.client.setConfigOption(state.info.sessionId, "model", desiredModel);
+        state.info.model = desiredModel;
+      }
+      if (needsEffortUpdate && desiredEffort !== undefined) {
+        await this.client.setConfigOption(
+          state.info.sessionId,
+          "thought_level",
+          desiredEffort,
+        );
+        state.info.effort = desiredEffort;
+      }
+    } catch (err) {
+      if (!isStaleSessionError(err)) {
+        throw err;
+      }
+      // C1 guarantees the session id cannot change during the RPC above, so a
+      // stale error always refers to the live session: clearing and recreating
+      // it here is safe. No snapshot comparison is needed.
+      const deadId = state.info.sessionId;
+      console.warn(
+        `[acp] Session ${deadId.slice(0, 12)} stale during config update (${conciseReason(err)}); creating a fresh session.`,
+      );
+      state.info.sessionId = "";
+      if (desiredModel !== undefined) {
+        state.info.model = desiredModel;
+      }
+      if (desiredEffort !== undefined) {
+        state.info.effort = desiredEffort;
+      }
+      await this.createAndConfigureSession(state, cwd);
+    }
+  }
+
   private async executeTurn(
     state: ChatSessionState,
     input: AgentTurnInput,
     activity: TurnActivitySnapshot,
     abortSignal: AbortSignal,
   ): Promise<AgentTurnResult> {
-    const cwd = input.cwd || state.info.cwd || this.config.defaultCwd;
-    if (input.approvalMode) {
-      state.info.approvalMode = input.approvalMode;
-    }
+    const cwd = normalizeAcpCwd(input.cwd || state.info.cwd || this.config.defaultCwd);
+    let createdFreshSession = false;
+    // C1: every session-id read/modify/write (including the self-heal paths)
+    // runs on the same queue as config commands. The prompt itself stays off
+    // the queue so a long turn does not block `/model`.
+    await enqueue(state, async () => {
+      if (input.approvalMode) {
+        state.info.approvalMode = input.approvalMode;
+      }
 
-    if (input.sessionId && input.sessionId !== state.info.sessionId) {
-      try {
-        await this.client.loadSession(input.sessionId, cwd);
-        state.info.sessionId = input.sessionId;
-        state.info.cwd = cwd;
-      } catch (err) {
-        if (!isStaleSessionError(err)) {
-          throw err;
+      if (input.sessionId && input.sessionId !== state.info.sessionId) {
+        try {
+          await this.client.loadSession(input.sessionId, cwd);
+          state.info.sessionId = input.sessionId;
+          state.info.cwd = cwd;
+        } catch (err) {
+          if (!isStaleSessionError(err)) {
+            throw err;
+          }
+          console.warn(
+            `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
+          );
+          state.info.sessionId = "";
+          await this.createAndConfigureSession(state, cwd);
+          createdFreshSession = true;
         }
-        // Saved ACP session was pruned or expired across restart: self-heal into a fresh session.
-        console.warn(
-          `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
-        );
+      } else if (!state.info.sessionId || !isSameAcpCwd(state.info.cwd, cwd)) {
+        state.info.sessionId = "";
         await this.createAndConfigureSession(state, cwd);
+        createdFreshSession = true;
       }
-    } else if (!state.info.sessionId || state.info.cwd !== cwd) {
-      await this.createAndConfigureSession(state, cwd);
-    }
 
-    if (input.model) {
-      const split = splitModelAndEffort(
-        input.model,
-        this.client.getAvailableBaseModels(),
-      );
-      await this.client.setConfigOption(state.info.sessionId, "model", split.model);
-      state.info.model = split.model;
-      const eff = input.effort ?? split.effort;
-      if (eff) {
-        await this.client.setConfigOption(state.info.sessionId, "thought_level", eff);
-        state.info.effort = eff;
+      // Per-turn model/effort application also reads and writes the session id
+      // (including its stale-session self-heal), so it belongs in the same
+      // critical section rather than racing a concurrent /resume.
+      if (input.model || input.effort) {
+        await this.applyTurnConfigWithSelfHeal(state, input, cwd, createdFreshSession);
       }
-    } else if (input.effort) {
-      await this.client.setConfigOption(
-        state.info.sessionId,
-        "thought_level",
-        input.effort,
-      );
-      state.info.effort = input.effort;
-    }
+    });
 
     const permissionHandler: AcpPermissionHandler = async (req) => {
       const reqInfo = {
@@ -734,13 +895,21 @@ export class AgyAgentBackend implements AgentBackend {
     let attempt = 0;
     let recoveredStaleSession = false;
     for (;;) {
+      // The prompt itself is outside the mutation queue. Capture the id it
+      // actually uses so recovery can distinguish it from a replacement that
+      // landed while the prompt was in flight.
+      const promptSessionId = state.info.sessionId;
       try {
-        return await this.client.prompt(state.info.sessionId, {
+        const result = await this.client.prompt(promptSessionId, {
           text: input.text,
           attachments: input.attachments,
           callbacks: wrappedCallbacks,
           permissionHandler,
         });
+        return {
+          ...result,
+          sessionId: result.sessionId || state.info.sessionId,
+        };
       } catch (error) {
         const aborted = abortSignal.aborted;
         if (
@@ -752,10 +921,27 @@ export class AgyAgentBackend implements AgentBackend {
           // Active in-memory session was evicted/pruned upstream before any output streamed:
           // recreate the session once and retry seamlessly instead of wedging the chat.
           recoveredStaleSession = true;
+          const deadId = promptSessionId;
           console.warn(
-            `[acp] Active session ${state.info.sessionId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
+            `[acp] Active session ${deadId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
           );
-          await this.createAndConfigureSession(state, cwd);
+          await enqueue(state, async () => {
+            // A config command may have queued behind this turn's mutation.
+            // If it already replaced the dead id, retry on that live session
+            // instead of creating (and leaking) a second replacement. A
+            // `/stop` may also have arrived while we waited for our turn: do
+            // not recreate a session for a prompt that must never be sent.
+            if (abortSignal.aborted || state.info.sessionId !== deadId) {
+              return;
+            }
+            state.info.sessionId = "";
+            await this.createAndConfigureSession(state, cwd);
+          });
+          // Cancellation can also land while the queued recovery is running.
+          // Re-check immediately before retrying so no second prompt is sent.
+          if (abortSignal.aborted) {
+            throw new Error(`Turn cancelled: ${conciseReason(error)}`);
+          }
           continue;
         }
         const canRetry =
@@ -825,115 +1011,167 @@ export class AgyAgentBackend implements AgentBackend {
     if (!state) {
       return;
     }
-    this.permissions.cancelAllForChat(chatId);
-    state.queuedPrompts.length = 0;
-    const prevSessionId = state.info.sessionId;
-    state.info.sessionId = "";
-    state.info.updatedAt = Date.now();
-    if (prevSessionId && this.client.closeSession) {
-      await this.client.closeSession(prevSessionId).catch(() => undefined);
-    }
+    await enqueue(state, async () => {
+      this.permissions.cancelAllForChat(chatId);
+      state.queuedPrompts.length = 0;
+      const prevSessionId = state.info.sessionId;
+      state.info.sessionId = "";
+      state.info.updatedAt = Date.now();
+      if (prevSessionId && this.client.closeSession) {
+        await this.client.closeSession(prevSessionId).catch(() => undefined);
+      }
+    });
   }
 
   async listSessions(cwd?: string): Promise<AcpSessionSummary[]> {
-    return this.client.listSessions(cwd ?? this.config.defaultCwd);
+    return this.client.listSessions(normalizeAcpCwd(cwd ?? this.config.defaultCwd));
   }
 
   async attachSession(chatId: string, sessionId: string, cwd: string): Promise<void> {
-    const state = this.getOrCreateChatState(chatId, cwd);
-    this.permissions.cancelAllForChat(chatId);
-    await this.client.loadSession(sessionId, cwd);
-    state.info.sessionId = sessionId;
-    state.info.cwd = cwd;
-    state.info.updatedAt = Date.now();
+    const normalizedCwd = normalizeAcpCwd(cwd);
+    const state = this.getOrCreateChatState(chatId, normalizedCwd);
+    await enqueue(state, async () => {
+      this.permissions.cancelAllForChat(chatId);
+      try {
+        await this.client.loadSession(sessionId, normalizedCwd);
+      } catch (err) {
+        if (isStaleSessionError(err)) {
+          if (state.info.sessionId === sessionId) {
+            state.info.sessionId = "";
+          }
+          throw new Error(
+            `Session not found or expired (${sessionId.slice(0, 12)}): ${conciseReason(err)}`,
+          );
+        }
+        if (err instanceof Error) {
+          throw err;
+        }
+        throw new Error(conciseReason(err));
+      }
+      state.info.sessionId = sessionId;
+      state.info.cwd = normalizedCwd;
+      state.info.updatedAt = Date.now();
+    });
+  }
+
+  /**
+   * C1 + C2: apply one config option to the live session. Called only from
+   * inside `enqueue(state, ...)`, so `state.info.sessionId` cannot change
+   * while the RPC is in flight — no captured id, no re-apply, no stale-error
+   * identity comparison. The result is always reported to the caller.
+   */
+  private async applyLiveConfigOption(
+    state: ChatSessionState,
+    configId: string,
+    value: string,
+  ): Promise<ConfigApplyStatus> {
+    const sessionId = state.info.sessionId;
+    if (!sessionId) {
+      return "saved";
+    }
+    try {
+      await this.client.setConfigOption(sessionId, configId, value);
+      return "applied";
+    } catch (err) {
+      if (!isStaleSessionError(err)) {
+        throw err;
+      }
+      console.warn(
+        `[acp] Session ${sessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
+      );
+      state.info.sessionId = "";
+      return "failed";
+    }
   }
 
   async setConfigOption(
     chatId: string,
     configId: string,
     value: string,
-  ): Promise<void> {
+  ): Promise<ConfigApplyStatus> {
     const state = this.getOrCreateChatState(chatId);
-    if (configId === "model") {
-      state.info.model = value;
-    } else if (configId === "thought_level") {
-      state.info.effort = value;
-    } else if (configId === "mode") {
-      state.info.mode = value;
-    }
-    state.info.updatedAt = Date.now();
-
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(state.info.sessionId, configId, value);
-    }
+    return enqueue(state, async () => {
+      if (configId === "model") {
+        state.info.model = value;
+      } else if (configId === "thought_level") {
+        state.info.effort = value;
+      } else if (configId === "mode") {
+        state.info.mode = value;
+      }
+      state.info.updatedAt = Date.now();
+      return this.applyLiveConfigOption(state, configId, value);
+    });
   }
 
-  async setMode(chatId: string, modeId: string): Promise<void> {
-    const state = this.getOrCreateChatState(chatId);
-    state.info.mode = modeId;
-    state.info.updatedAt = Date.now();
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(state.info.sessionId, "mode", modeId);
-    }
+  async setMode(chatId: string, modeId: string): Promise<ConfigApplyStatus> {
+    return this.setConfigOption(chatId, "mode", modeId);
   }
 
   async setModel(
     chatId: string,
     modelInput: string,
-  ): Promise<{ model: string; effort?: string; label?: string }> {
+  ): Promise<{
+    model: string;
+    effort?: string;
+    label?: string;
+    status: ConfigApplyStatus;
+  }> {
     const state = this.getOrCreateChatState(chatId);
+    return enqueue(state, async () => {
+      let catalog = this.client.getModelCatalog?.() ?? [];
+      if (catalog.length === 0 && this.client.ensureCatalogLoaded) {
+        catalog = await this.client
+          .ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd))
+          .catch(() => []);
+      }
 
-    let catalog = this.client.getModelCatalog?.() ?? [];
-    if (catalog.length === 0 && this.client.ensureCatalogLoaded) {
-      catalog = await this.client.ensureCatalogLoaded(this.config.defaultCwd).catch(
-        () => [],
+      const resolved = resolveModelSelection(
+        modelInput,
+        catalog,
+        this.client.getAvailableModels(),
+        this.client.getAvailableEfforts(),
       );
-    }
+      if (!resolved.ok) {
+        throw new Error(resolved.message);
+      }
 
-    const resolved = resolveModelSelection(
-      modelInput,
-      catalog,
-      this.client.getAvailableModels(),
-      this.client.getAvailableEfforts(),
-    );
-    if (!resolved.ok) {
-      throw new Error(resolved.message);
-    }
-
-    state.info.model = resolved.model;
-    if (resolved.effort) {
-      state.info.effort = resolved.effort;
-    }
-    state.info.updatedAt = Date.now();
-
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(
-        state.info.sessionId,
-        "model",
-        resolved.model,
-      );
+      state.info.model = resolved.model;
       if (resolved.effort) {
-        await this.client.setConfigOption(
-          state.info.sessionId,
+        state.info.effort = resolved.effort;
+      }
+      state.info.updatedAt = Date.now();
+
+      const status = await this.applyLiveConfigOption(state, "model", resolved.model);
+      if (status === "applied" && resolved.effort) {
+        const effortStatus = await this.applyLiveConfigOption(
+          state,
           "thought_level",
           resolved.effort,
         );
+        if (effortStatus !== "applied") {
+          return {
+            model: resolved.model,
+            ...(resolved.effort ? { effort: resolved.effort } : {}),
+            ...(resolved.label && resolved.label !== resolved.model
+              ? { label: resolved.label }
+              : {}),
+            status: effortStatus,
+          };
+        }
       }
-    }
 
-    const result: { model: string; effort?: string; label?: string } = {
-      model: resolved.model,
-    };
-    if (resolved.effort) {
-      result.effort = resolved.effort;
-    }
-    if (resolved.label && resolved.label !== resolved.model) {
-      result.label = resolved.label;
-    }
-    return result;
+      return {
+        model: resolved.model,
+        ...(resolved.effort ? { effort: resolved.effort } : {}),
+        ...(resolved.label && resolved.label !== resolved.model
+          ? { label: resolved.label }
+          : {}),
+        status,
+      };
+    });
   }
 
-  async setEffort(chatId: string, effort: string): Promise<void> {
-    await this.setConfigOption(chatId, "thought_level", effort);
+  async setEffort(chatId: string, effort: string): Promise<ConfigApplyStatus> {
+    return this.setConfigOption(chatId, "thought_level", effort);
   }
 }
