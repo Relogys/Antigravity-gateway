@@ -256,6 +256,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.handler = onMessage;
     const client = await this.clientFactory({ token: this.token });
     this.client = client;
+    let commandSync: Promise<void> | undefined;
 
     const ready = new Promise<void>((resolve) => {
       let done = false;
@@ -274,8 +275,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       timer.unref?.();
       client.once("clientReady", () => {
         this.setConnected(true);
-        void this.syncNativeCommands(client).catch((err) => this.noteError(err));
-        finish();
+        // Command registration is part of becoming ready: await it so a caller
+        // that sees `start()` resolve can rely on the picker already being in
+        // sync, instead of racing a concurrent `void` job.
+        commandSync = this.syncNativeCommands(client).catch((err) =>
+          this.noteError(err),
+        );
+        void commandSync.finally(finish);
       });
     });
 
@@ -314,6 +320,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     } else {
       await ready;
     }
+    await commandSync;
   }
 
   async stop(): Promise<void> {
