@@ -23,6 +23,7 @@ import {
   parseRequestUrl,
   readBoundedHttpBody,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 export { isLoopbackHost };
@@ -167,7 +168,7 @@ export class WebhookChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.nowFn = options.nowFn ?? Date.now;
   }
 

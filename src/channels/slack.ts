@@ -19,6 +19,7 @@ import {
   isMentioned,
   saveInboundMedia,
   type DownloadOptions,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const SLACK_MAX_TEXT = 3900;
@@ -198,7 +199,7 @@ export class SlackChannelAdapter extends BaseChannelAdapter {
     this.groupMentionPatterns = config.groupMentionPatterns ?? [];
     this.appFactory = options.appFactory ?? defaultAppFactory;
     this.download = options.download ?? downloadToBuffer;
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
   }
 
   async start(onMessage: InboundHandler): Promise<void> {

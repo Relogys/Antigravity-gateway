@@ -20,6 +20,7 @@ import {
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const MATTERMOST_TEXT_LIMIT = 15_000;
@@ -142,7 +143,7 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
     this.cfg = config.mattermost;
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.WebSocketCtor = options.WebSocketCtor ?? resolveWebSocketCtor();
-    this.mediaDir = path.join(config.dataDir, "media");
+    this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.groupMentionPatterns = [...config.groupMentionPatterns];
   }
 

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stripIdeFileLinks } from "../channels/format.js";
+import { resolveInboundMediaDir } from "../channels/utils.js";
 import { normalizeSenderId, type GatewayConfig } from "../config.js";
 import type { OutboundMediaCategory } from "../types.js";
 
@@ -348,15 +349,15 @@ function isWithinAnyRealRoot(candidate: string, roots: readonly string[]): boole
 
 /**
  * Default directories the gateway may send media from: the gateway media
- * folder, the agent brain folders (unless `allowBrain === false`), and any
- * extra roots supplied by configuration. Duplicates are removed.
+ * folder, the inbound media cache, the agent brain folders (unless
+ * `allowBrain === false`), and any extra configured roots. Duplicates are removed.
  */
 export function buildDefaultMediaAllowDirs(
   dataDir: string,
   extraDirs?: readonly string[],
   allowBrain?: boolean,
 ): string[] {
-  const roots: string[] = [path.resolve(path.join(dataDir, "media"))];
+  const roots = [path.resolve(dataDir, "media"), resolveInboundMediaDir(dataDir)];
   if (allowBrain !== false) {
     roots.push(path.resolve(path.join(os.homedir(), ".gemini", "antigravity", "brain")));
     roots.push(

@@ -1,6 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import http from "node:http";
-import path from "node:path";
 import type { GatewayConfig, LineConfig } from "../config.js";
 import type {
   AttachmentKind,
@@ -24,6 +23,7 @@ import {
   readResponseWithinLimit,
   rememberBounded,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const API_BASE = "https://api.line.me";
@@ -150,7 +150,7 @@ export class LineChannelAdapter extends BaseChannelAdapter {
     }
     this.lineConfig = cfg;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.replyTokenTtlMs = options.replyTokenTtlMs ?? DEFAULT_REPLY_TOKEN_TTL_MS;
   }
 

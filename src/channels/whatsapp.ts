@@ -1,7 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
-import path from "node:path";
 import type { GatewayConfig, WhatsAppConfig } from "../config.js";
 import type {
   AttachmentKind,
@@ -24,6 +23,7 @@ import {
   listenHttpServer,
   parseRequestUrl,
   readBoundedHttpBody,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const GRAPH_BASE = "https://graph.facebook.com";
@@ -213,7 +213,7 @@ export class WhatsAppChannelAdapter extends BaseChannelAdapter {
     }
     this.whatsappConfig = cfg;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = path.join(config.dataDir, "media");
+    this.mediaDir = resolveInboundMediaDir(config.dataDir);
   }
 
   getPort(): number | null {

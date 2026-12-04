@@ -30,6 +30,7 @@ import {
   readBoundedHttpBody,
   readResponseWithinLimit,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const API_BASE = "https://qyapi.weixin.qq.com";
@@ -226,7 +227,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.now = options.now ?? Date.now;
   }
 

@@ -32,6 +32,7 @@ import {
   reconnectDelayMs,
   saveInboundMedia,
   type DownloadOptions,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const DISCORD_MAX_TEXT = 1950;
@@ -271,7 +272,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.clientFactory = options.clientFactory ?? defaultClientFactory;
     this.download = options.download ?? downloadToBuffer;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.commandScopeFile =
       options.commandScopeFile ?? path.join(config.dataDir, "discord-command-guilds.json");
     // An injected downloader is a test seam; production uses the media bridge.

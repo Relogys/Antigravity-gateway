@@ -16,6 +16,7 @@ import {
   readResponseWithinLimit,
   rememberBounded,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -94,7 +95,7 @@ export class DingTalkChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.now = options.now ?? Date.now;
   }
 

@@ -40,6 +40,7 @@ import {
   sanitizeFilename,
   saveInboundMedia,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 export const WEIXIN_DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
@@ -601,7 +602,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       channelVersion: this.cfg.channelVersion,
       fetchImpl: this.fetchImpl,
     });
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
     this.stateDir = options.stateDir ?? path.join(config.dataDir, "weixin");
     this.accountKey = sanitizeFilename(
       this.cfg.accountId || createHash("sha256").update(this.cfg.botToken).digest("hex").slice(0, 16),

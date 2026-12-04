@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import type http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
@@ -277,8 +278,7 @@ export function sanitizeFilename(name: string | undefined, fallback = "attachmen
 }
 
 /**
- * Persist inbound media under `<mediaDir>/<channel>/<msgId>-<filename>` (all segments
- * sanitized, no path traversal). Returns the absolute path written.
+ * Write a unique inbound cache entry so a sweep cannot delete a refreshed copy.
  */
 export async function saveInboundMedia(
   mediaDir: string,
@@ -289,10 +289,40 @@ export async function saveInboundMedia(
 ): Promise<string> {
   const dir = path.join(mediaDir, sanitizeFilename(channel, "channel"));
   await mkdir(dir, { recursive: true });
-  const safeName = `${sanitizeFilename(msgId, "msg")}-${sanitizeFilename(filename)}`;
+  const ext = path.extname((filename ?? "").trim().replace(/\\/g, "/"));
+  let name = sanitizeFilename(filename);
+  if (name.length === 120 && /^\.[a-zA-Z0-9]{1,16}$/.test(ext)) {
+    name = name.slice(0, 120 - ext.length) + ext;
+  }
+  const safeName = `${randomUUID()}-${sanitizeFilename(msgId, "msg").slice(0, 80)}-${name}`;
   const target = path.resolve(dir, safeName);
-  await writeFile(target, data);
+  await writeFile(target, data, { flag: "wx" });
   return target;
+}
+
+export const INBOUND_MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function resolveInboundMediaDir(dataDir: string): string {
+  return path.resolve(dataDir, "inbound-media");
+}
+
+/** Sweep the media root and its immediate channel directories without following links. */
+export async function pruneInboundMedia(mediaDir: string, maxAgeMs = INBOUND_MEDIA_TTL_MS): Promise<void> {
+  const cutoff = Date.now() - maxAgeMs;
+  const ignoreMissing = (err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT" && err.code !== "ENOTDIR") throw err;
+  };
+  async function sweep(dir: string, includeChannelDirs: boolean): Promise<void> {
+    if (!(await lstat(dir).catch(ignoreMissing))?.isDirectory()) return;
+    for (const entry of (await readdir(dir, { withFileTypes: true }).catch(ignoreMissing)) ?? []) {
+      const target = path.join(dir, entry.name);
+      if (includeChannelDirs && entry.isDirectory()) await sweep(target, false);
+      if (!entry.isFile()) continue;
+      const file = await lstat(target).catch(ignoreMissing);
+      if (file?.isFile() && file.mtimeMs < cutoff) await rm(target, { force: true }).catch(ignoreMissing);
+    }
+  }
+  await sweep(mediaDir, true);
 }
 
 export interface DownloadOptions {

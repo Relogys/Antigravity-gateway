@@ -21,6 +21,7 @@ import {
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -229,7 +230,7 @@ export class OneBotChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.selfId = config.onebot?.selfId;
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
   }
 
   /** Build the connection URL (`?access_token=` appended when configured). */

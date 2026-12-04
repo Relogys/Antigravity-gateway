@@ -1,14 +1,16 @@
 import { createHmac } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GatewayConfig, MatrixConfig, TelegramConfig, WhatsAppConfig } from "../src/config.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "../src/channels/media.js";
+import { pruneInboundMedia, saveInboundMedia } from "../src/channels/utils.js";
 import { TelegramChannelAdapter } from "../src/channels/telegram.js";
 import { WhatsAppChannelAdapter } from "../src/channels/whatsapp.js";
 import { MatrixChannelAdapter } from "../src/channels/matrix.js";
+import { buildDefaultMediaAllowDirs, extractOutboundMedia } from "../src/photon/format.js";
 import type { InboundAttachment, InboundMessage } from "../src/types.js";
 
 /* ------------------------------------------------------------------ helpers */
@@ -205,6 +207,90 @@ describe("downloadInboundMedia", () => {
   });
 });
 
+async function exists(target: string): Promise<boolean> {
+  try {
+    await access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------- pruneInboundMedia */
+
+describe("pruneInboundMedia", () => {
+  const OLD_MS = 48 * 60 * 60 * 1000;
+  const FRESH_MS = 60 * 60 * 1000;
+
+  it("removes expired regular files at the root and in channel subdirectories, keeping fresh ones", async () => {
+    const mediaDir = path.join(tmp, "media");
+    const channelDir = path.join(mediaDir, "telegram");
+    await mkdir(channelDir, { recursive: true });
+
+    const old = new Date(Date.now() - OLD_MS);
+    const fresh = new Date(Date.now() - FRESH_MS);
+    const rootOld = path.join(mediaDir, "old.png");
+    const rootFresh = path.join(mediaDir, "fresh.png");
+    const channelOld = path.join(channelDir, "old.png");
+    const channelFresh = path.join(channelDir, "fresh.png");
+    await writeFile(rootOld, "old");
+    await writeFile(rootFresh, "fresh");
+    await writeFile(channelOld, "old");
+    await writeFile(channelFresh, "fresh");
+    await utimes(rootOld, old, old);
+    await utimes(rootFresh, fresh, fresh);
+    await utimes(channelOld, old, old);
+    await utimes(channelFresh, fresh, fresh);
+
+    await pruneInboundMedia(mediaDir);
+
+    expect(await exists(rootOld)).toBe(false);
+    expect(await exists(rootFresh)).toBe(true);
+    expect(await exists(channelOld)).toBe(false);
+    expect(await exists(channelFresh)).toBe(true);
+  });
+
+  it("expires an old delivery without replacing it with a redelivered attachment", async () => {
+    const mediaDir = path.join(tmp, "inbound-media");
+    const previous = await saveInboundMedia(mediaDir, "telegram", "same-id", "file.txt", Buffer.from("old"));
+    const old = new Date(Date.now() - OLD_MS);
+    await utimes(previous, old, old);
+    const redelivery = await saveInboundMedia(mediaDir, "telegram", "same-id", "file.txt", Buffer.from("new"));
+
+    expect(redelivery).not.toBe(previous);
+    await pruneInboundMedia(mediaDir);
+
+    expect(await exists(previous)).toBe(false);
+    expect(await readFile(redelivery, "utf8")).toBe("new");
+  });
+
+  it("resolves cleanly when the media directory does not exist yet", async () => {
+    await expect(
+      pruneInboundMedia(path.join(tmp, "missing-media")),
+    ).resolves.toBeUndefined();
+  });
+
+  it("does not follow linked roots or channel directories out of the cache", async () => {
+    const outside = path.join(tmp, "outside");
+    const mediaDir = path.join(tmp, "media");
+    await mkdir(outside);
+    await mkdir(mediaDir);
+    const keep = path.join(outside, "keep.png");
+    await writeFile(keep, "keep");
+    const old = new Date(Date.now() - OLD_MS);
+    await utimes(keep, old, old);
+
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    const linkedRoot = path.join(tmp, "media-link");
+    await symlink(outside, linkedRoot, linkType);
+    await symlink(outside, path.join(mediaDir, "telegram"), linkType);
+    await pruneInboundMedia(linkedRoot);
+    await pruneInboundMedia(mediaDir);
+
+    expect(await readFile(keep, "utf8")).toBe("keep");
+  });
+});
+
 /* ---------------------------------------------------------------- Telegram */
 
 function makeTelegramFetch(options: { failGetFile?: boolean } = {}) {
@@ -267,11 +353,17 @@ function makeTelegramFetch(options: { failGetFile?: boolean } = {}) {
 }
 
 describe("Telegram inbound image media bridge", () => {
-  it("resolves getFile and downloads the photo into attachments", async () => {
+  it("caches downloaded photos separately from outbound files and preserves both as send sources", async () => {
+    const outboundDir = path.join(tmp, "media");
+    await mkdir(outboundDir);
+    const outbound = path.join(outboundDir, "keep.png");
+    await writeFile(outbound, PNG_BYTES);
+    const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await utimes(outbound, old, old);
     const fake = makeTelegramFetch();
     const adapter = new TelegramChannelAdapter(
       makeConfig({ telegram: telegramConfig() }),
-      { fetchImpl: fake.impl, mediaDir: path.join(tmp, "media"), backoffMs: () => 5 },
+      { fetchImpl: fake.impl, backoffMs: () => 5 },
     );
     stops.push(() => adapter.stop());
     const c = collector();
@@ -288,6 +380,15 @@ describe("Telegram inbound image media bridge", () => {
     expect(att.mimeType).toBe("image/png");
     expect(att.localPath).toBeDefined();
     expect((await readFile(att.localPath!)).subarray(0, 8)).toEqual(PNG_MAGIC);
+
+    const inbound = att.localPath!;
+    const cacheDir = path.dirname(inbound);
+    await pruneInboundMedia(cacheDir);
+    expect(cacheDir).toBe(path.resolve(tmp, "inbound-media"));
+    expect(await readFile(outbound)).toEqual(PNG_BYTES);
+    const roots = buildDefaultMediaAllowDirs(tmp, [], false);
+    expect(extractOutboundMedia(`MEDIA:${outbound}\nMEDIA:${inbound}`, path.join(tmp, "workspace"), roots).mediaPaths)
+      .toEqual([outbound, inbound]);
 
     expect(fake.calls.some((call) => call.url.endsWith("/getFile"))).toBe(true);
     const downloadCall = fake.calls.find((call) => call.url.includes("/file/bot"));

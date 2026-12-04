@@ -17,6 +17,7 @@ import {
   isMentioned,
   MAX_INLINE_MEDIA_BYTES,
   saveInboundMedia,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -193,7 +194,7 @@ export class FeishuChannelAdapter extends BaseChannelAdapter {
   ) {
     super();
     this.botOpenId = options.botOpenId;
-    this.mediaDir = options.mediaDir ?? path.join(config.dataDir, "media");
+    this.mediaDir = options.mediaDir ?? resolveInboundMediaDir(config.dataDir);
   }
 
   async start(onMessage: InboundHandler): Promise<void> {

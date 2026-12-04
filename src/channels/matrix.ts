@@ -24,6 +24,7 @@ import {
   readResponseWithinLimit,
   reconnectDelayMs,
   sleepWithAbort,
+  resolveInboundMediaDir,
 } from "./utils.js";
 
 const MATRIX_TEXT_LIMIT = 4000;
@@ -94,7 +95,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     }
     this.cfg = config.matrix;
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.mediaDir = path.join(config.dataDir, "media");
+    this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.groupMentionPatterns = [...config.groupMentionPatterns];
     this.selfUserId = config.matrix.userId ?? "";
   }

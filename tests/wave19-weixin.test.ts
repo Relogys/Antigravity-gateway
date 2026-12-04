@@ -351,7 +351,7 @@ describe("WeixinChannelAdapter", () => {
     ]);
     expect(msg.attachments[0]!.data!.equals(image)).toBe(true);
     expect((await fs.readFile(msg.attachments[1]!.localPath!)).equals(file)).toBe(true);
-    expect(msg.attachments[1]!.localPath!.startsWith(path.join(dir, "media", "weixin"))).toBe(true);
+    expect(path.dirname(msg.attachments[1]!.localPath!)).toBe(path.resolve(dir, "inbound-media", "weixin"));
   });
 
   it("notes attachments that failed to download or were too large instead of dropping them", async () => {
