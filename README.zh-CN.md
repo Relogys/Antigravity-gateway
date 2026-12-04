@@ -362,7 +362,6 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 - 带 PID 锁和优雅停止的守护进程 CLI
 - 通过 launchd、systemd `--user` 或任务计划程序开机自启
 - `/healthz`、`/readyz`、`/status` 和 Prometheus `/metrics` 端点
-- 可选 JSON 日志（`LOG_FORMAT=json`），自动脱敏密钥
 - 不含密钥的备份与迁移（`pnpm cli export` / `import`）
 - GHCR 上的 Docker 镜像（`amd64` + `arm64`）
 - Photon 心跳看门狗，自动重连半开连接
@@ -426,7 +425,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
 pnpm cli start [--foreground]     # start (daemon by default)
 pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the rotating log
+pnpm cli logs -n 200              # tail the gateway log
 pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
@@ -476,7 +475,6 @@ AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
-LOG_FORMAT=text                # text | json
 ```
 
 所有白名单都为空时表示**全部拒绝**；私聊会改为收到配对码。

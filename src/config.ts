@@ -488,10 +488,6 @@ const envSchema = z.object({
   DATA_DIR: z.string().trim().optional(),
   LOG_DIR: z.string().trim().optional(),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
-  LOG_FORMAT: z.preprocess(
-    (v) => (typeof v === "string" ? v.trim().toLowerCase() || undefined : v),
-    z.enum(["text", "json"]).default("text"),
-  ),
   WORKSPACE_ALIASES: optionalString,
 
   TELEGRAM_BOT_TOKEN: optionalString,
@@ -901,11 +897,9 @@ export interface GatewayConfig {
   ingressDebounceMs: number;
   autoBootstrapChannelSession: boolean;
   dataDir: string;
-  /** Optional override directory for rotating gateway logs (defaults to user-writable path for global installs). */
+  /** Optional override directory for gateway logs (defaults to user-writable path for global installs). */
   logDir?: string;
   logLevel: LogLevel;
-  /** Log output format (`text` or structured single-line `json`, default `text`). */
-  logFormat?: "text" | "json";
   /** Optional named workspace shortcuts (`WORKSPACE_ALIASES=api=/srv/api,web=/srv/web`) for `/cwd @alias`. */
   workspaceAliases?: Record<string, string>;
 
@@ -1171,7 +1165,6 @@ export function loadConfig(
     dataDir,
     logDir: cleanEnv(parsed.LOG_DIR) ? path.resolve(cleanEnv(parsed.LOG_DIR)!) : undefined,
     logLevel: parsed.LOG_LEVEL,
-    logFormat: parsed.LOG_FORMAT,
     workspaceAliases: parseWorkspaceAliases(parsed.WORKSPACE_ALIASES),
 
     photon,

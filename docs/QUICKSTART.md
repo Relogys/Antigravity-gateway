@@ -332,7 +332,7 @@ TOOL_PROGRESS_EDIT_INTERVAL_MS=1500       # throttle between in-place edits
 | `pnpm cli start --foreground` | Run in the foreground (Ctrl+C to stop). |
 | `pnpm cli stop` | Graceful shutdown (`SIGTERM`, then `taskkill` fallback on Windows); cleans stale PID files. |
 | `pnpm cli restart` | Stop + start. |
-| `pnpm cli logs -n 200` | Print the last 200 lines of the rotating log file. |
+| `pnpm cli logs -n 200` | Print the last 200 lines of the gateway log file. |
 | `pnpm cli service install` | Install & start the native OS autostart service (`launchd` on macOS, `systemd --user` on Linux, Task Scheduler on Windows). |
 | `pnpm cli service status` | Check native OS autostart service status (`uninstall` removes it; `print` previews templates). |
 | `pnpm cli status` | Query the live health endpoint (`/status`, supports `HEALTH_TOKEN`) and persisted store summary. |
