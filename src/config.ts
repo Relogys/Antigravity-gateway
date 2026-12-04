@@ -338,10 +338,14 @@ export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
 export function parseOutboundMediaTypes(
   raw: string | undefined,
 ): OutboundMediaCategory[] | undefined {
-  const cleaned = cleanEnv(raw)?.toLowerCase();
-  if (!cleaned) {
+  // This setting narrows a permission, so only a genuinely blank value means
+  // "no restriction". `cleanEnv()` also treats `your-...` placeholders as unset
+  // (they are copied from old .env examples); for this key that would fail open
+  // to all five categories, so inspect the raw value here instead.
+  if (!raw || !raw.trim()) {
     return undefined;
   }
+  const cleaned = raw.trim().toLowerCase();
   if (["none", "off", "false", "0"].includes(cleaned)) {
     return [];
   }

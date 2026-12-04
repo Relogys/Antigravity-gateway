@@ -67,6 +67,8 @@ class FakeClient extends EventEmitter {
   readyOnLogin = true;
   /** When set, every `set` call waits on its own deferred before landing. */
   holdSets = false;
+  /** Only hold the first `set` (used to interleave a newer command update). */
+  holdFirstSet = false;
   pendingSets: Array<{ commands: unknown[]; release: () => void }> = [];
   inFlight = 0;
   maxInFlight = 0;
@@ -78,7 +80,7 @@ class FakeClient extends EventEmitter {
           this.failSets -= 1;
           throw new Error("Discord API unavailable");
         }
-        if (this.holdSets) {
+        if (this.holdSets || (this.holdFirstSet && this.sets.length === 0 && this.inFlight === 0)) {
           this.inFlight += 1;
           this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
           await new Promise<void>((release) => this.pendingSets.push({ commands, release }));
@@ -310,6 +312,37 @@ describe("Discord native command adapter", () => {
       4000,
     );
     expect((client.sets[1]!.commands as any[]).map((c) => c.name).join(",")).not.toBe(firstKey);
+    await adapter.stop();
+  });
+
+  it("waits for the newest queued command sync before start() resolves", async () => {
+    const client = new FakeClient();
+    client.holdFirstSet = true;
+    const config = makeConfig();
+    const adapter = new DiscordChannelAdapter(config, {
+      clientFactory: () => client,
+      download: async () => Buffer.from(""),
+      readyTimeoutMs: 4000,
+    });
+
+    let startResolved = false;
+    const starting = adapter.start(() => {}).then(() => {
+      startResolved = true;
+    });
+
+    // The initial registration is in flight; ACP advertises a newer set.
+    await waitFor(() => client.pendingSets.length === 1);
+    void adapter.updateAdvertisedCommands(["frobnicate"]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(startResolved).toBe(false);
+
+    client.pendingSets[0]!.release();
+    await starting;
+    expect(startResolved).toBe(true);
+    // The picker ends on the latest generation, not the initial one.
+    const final = client.sets.at(-1)!.commands as any[];
+    expect(final.some((c) => c.name === "frobnicate")).toBe(true);
+    expect(client.sets.length).toBeGreaterThanOrEqual(2);
     await adapter.stop();
   });
 

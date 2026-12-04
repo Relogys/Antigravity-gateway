@@ -1012,6 +1012,20 @@ export class AgyAgentBackend implements AgentBackend {
     }
     try {
       await this.client.setConfigOption(requestedSessionId, configId, value);
+      // A concurrent /resume or attachSession may have replaced the session
+      // while the RPC was in flight. The option landed on the old session, so
+      // reporting success against the new one would be a lie; re-apply to the
+      // current session instead (and only then report success).
+      if (state.info.sessionId !== requestedSessionId) {
+        const current = state.info.sessionId;
+        if (!current) {
+          console.warn(
+            `[acp] Session ${requestedSessionId.slice(0, 12)} was replaced during setConfigOption(${configId}); no live session to re-apply to.`,
+          );
+          return false;
+        }
+        await this.client.setConfigOption(current, configId, value);
+      }
       return true;
     } catch (err) {
       if (!isStaleSessionError(err)) {

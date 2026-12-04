@@ -343,7 +343,18 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     } else {
       await ready;
     }
-    await commandSync;
+    // An `available_commands_update` may have queued a newer generation while
+    // the initial sync was in flight. Readiness means the *latest* requested
+    // payload is registered, so drain until no newer generation is pending.
+    // A bounded wait keeps a stuck Discord API from hanging startup forever.
+    const deadline = Date.now() + this.readyTimeoutMs;
+    while (Date.now() < deadline) {
+      const latest = this.commandSyncChain;
+      await latest.catch(() => undefined);
+      if (latest === this.commandSyncChain) {
+        break;
+      }
+    }
   }
 
   async stop(): Promise<void> {

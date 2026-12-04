@@ -753,14 +753,15 @@ describe("Wave 18 — Auto-Declared Channel Capabilities & Configurable Outbound
     expect(
       () => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "image,bogus" }, { loadDotenv: false }),
     ).toThrow(/unknown category bogus/);
-    // Unset and blank still mean "all categories"; `none` still disables.
-    expect(loadConfig({}, { loadDotenv: false }).outboundMediaAllowTypes).toBeUndefined();
-    expect(
-      loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "  " }, { loadDotenv: false })
-        .outboundMediaAllowTypes,
-    ).toBeUndefined();
+    // `none` still disables, and a `your-*` placeholder is nonblank input: it
+    // must not be treated as unset (which would allow all five categories).
     expect(loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "none" }, { loadDotenv: false })
       .outboundMediaAllowTypes).toEqual([]);
+    expect(() => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "your-image" }, { loadDotenv: false }))
+      .toThrow(/OUTBOUND_MEDIA_ALLOW_TYPES: unknown category your-image/);
+    expect(() => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: ",,," }, { loadDotenv: false })).toThrow(
+      /OUTBOUND_MEDIA_ALLOW_TYPES: no category given/,
+    );
   });
 
   it("rejects separator-only OUTBOUND_MEDIA_ALLOW_TYPES instead of widening to all", () => {

@@ -612,6 +612,35 @@ describe("Wave 18 stale setConfigOption answers racing a replacement session", (
     expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("");
   });
 
+  it("re-applies a successful late config RPC to the replacement session", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+
+    await backend.sendTurn({ chatId: "chat-race-ok", cwd: root, text: "boot" });
+    expect(backend.getSessionInfo("chat-race-ok")?.sessionId).toBe("fresh-1");
+
+    const hold = deferred();
+    client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
+
+    const pending = backend.setMode("chat-race-ok", "plan");
+    await new Promise((r) => setTimeout(r, 0));
+    const beforeReplace = client.calls.filter((c) => c.method === "setConfigOption").length;
+    expect(beforeReplace).toBe(1);
+
+    // The chat switches to session B while the RPC for session A is in flight.
+    await backend.attachSession("chat-race-ok", "replacement-1", root);
+    hold.resolve();
+    await pending;
+
+    // The option must land on B as well, not just be reported as applied to A.
+    const optionCalls = client.calls.filter(
+      (c) => c.method === "setConfigOption" && c.args[1] === "mode",
+    );
+    expect(optionCalls.map((c) => c.args[0])).toEqual(["fresh-1", "replacement-1"]);
+    expect(backend.getSessionInfo("chat-race-ok")?.sessionId).toBe("replacement-1");
+  });
+
   it("does not persist an empty sessionId over a replacement stored while /mode was awaiting ACP", async () => {
     const root = createTempDir();
     const dataDir = path.join(root, "data");
