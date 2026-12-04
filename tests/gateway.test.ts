@@ -25,6 +25,7 @@ import type {
   OutboundMessage,
   PendingPermission,
   QuotaSummary,
+  QueuedPrompt,
   SessionInfo,
 } from "../src/types.js";
 
@@ -141,7 +142,7 @@ class MockBackend implements ExtendedAgentBackend {
   resolvedPermissions: Array<{ chatId: string; decision: string }> = [];
   pendingPerms = new Map<string, PendingPermission>();
   busyChats = new Set<string>();
-  queues = new Map<string, string[]>();
+  queues = new Map<string, QueuedPrompt[]>();
   busyModes = new Map<string, BusyMode>();
   approvalModes = new Map<string, ApprovalMode>();
   sessions = new Map<string, SessionInfo>();
@@ -278,18 +279,18 @@ class MockBackend implements ExtendedAgentBackend {
     this.busyModes.set(chatId, mode);
   }
 
-  getQueue(chatId: string): string[] {
+  getQueue(chatId: string): QueuedPrompt[] {
     return [...(this.queues.get(chatId) ?? [])];
   }
 
-  enqueuePrompt(chatId: string, text: string): number {
+  enqueuePrompt(chatId: string, prompt: QueuedPrompt): number {
     const q = this.queues.get(chatId) ?? [];
-    q.push(text);
+    q.push(prompt);
     this.queues.set(chatId, q);
     return q.length;
   }
 
-  shiftQueuedPrompt(chatId: string): string | undefined {
+  shiftQueuedPrompt(chatId: string): QueuedPrompt | undefined {
     return this.queues.get(chatId)?.shift();
   }
 
@@ -990,6 +991,79 @@ describe("GatewayRouter integration", () => {
     releaseCancelledTurn?.();
     await pCancelled;
     expect(store.getSession("+15550001111")).toBeUndefined();
+  });
+
+  it("preserves queued message identity, quote context, sender, and attachments when draining", async () => {
+    const { channel, backend, router, config } = await setupRouter();
+    config.allowedSenders.add("+155****2222");
+    config.allowedSenders.add("+155****3333");
+
+    let releaseActive: (() => void) | undefined;
+    let signalActiveStarted: (() => void) | undefined;
+    const activeStarted = new Promise<void>((resolve) => {
+      signalActiveStarted = resolve;
+    });
+    let turnCount = 0;
+    backend.turnHandler = async (input) => {
+      turnCount += 1;
+      if (turnCount === 1) {
+        signalActiveStarted?.();
+        await new Promise<void>((resolve) => {
+          releaseActive = resolve;
+        });
+      }
+      return {
+        sessionId: "sess-queue-identity",
+        text: `Done: ${input.text}`,
+        stopReason: "end_turn",
+      };
+    };
+
+    const pActive = router.handleInbound(makeInbound({ id: "turn-active", text: "active task" }));
+    await activeStarted;
+
+    await router.handleInbound(
+      makeInbound({
+        id: "queued-text",
+        senderId: "+155****2222",
+        text: "follow up",
+        replyToText: "earlier note",
+      }),
+    );
+    const image = { type: "image" as const, mimeType: "image/png", data: Buffer.from([1, 2, 3]) };
+    await router.handleInbound(
+      makeInbound({
+        id: "queued-image",
+        senderId: "+155****3333",
+        text: "",
+        attachments: [image],
+        replyToText: "photo caption",
+        replyToIsOwnMessage: true,
+      }),
+    );
+
+    await router.handleInbound(makeInbound({ id: "queued-list", text: "/queue list" }));
+    expect(channel.sent.at(-1)?.text).toContain("1. follow up");
+    expect(channel.sent.at(-1)?.text).toContain("2. [attachment]");
+
+    releaseActive?.();
+    await pActive;
+
+    expect(backend.turnCalls.map((call) => call.text)).toEqual([
+      "active task",
+      '[Replying to quoted message: "earlier note"]\n\nfollow up',
+      '[Replying to previous assistant message: "photo caption"]\n\n',
+    ]);
+    expect(backend.turnCalls[1]?.requesterSenderId).toBe("+155****2222");
+    expect(backend.turnCalls[2]?.requesterSenderId).toBe("+155****3333");
+    expect(backend.turnCalls[2]?.attachments).toEqual([image]);
+
+    const doneReplies = channel.sent.filter((out) => out.text?.startsWith("Done: "));
+    expect(doneReplies.map((out) => out.replyToMessageId)).toEqual([
+      "turn-active",
+      "queued-text",
+      "queued-image",
+    ]);
   });
 
   it("extracts safe MEDIA:<path> attachments and blocks secrets or traversal outside cwd", async () => {

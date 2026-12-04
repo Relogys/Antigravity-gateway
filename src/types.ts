@@ -44,6 +44,13 @@ export interface InboundMessage {
   raw?: unknown;
 }
 
+/** A turn waiting behind an active one; the original message keeps replies, quotes, and media intact. */
+export interface QueuedPrompt {
+  msg: InboundMessage;
+  text: string;
+  attachments: InboundAttachment[];
+}
+
 export interface OutboundAttachment {
   path?: string;
   buffer?: Buffer;

@@ -35,6 +35,7 @@ import type {
   PendingPermission,
   PhotonNativeCommandName,
   QuotaSummary,
+  QueuedPrompt,
   ResolvedChannelCapabilities,
   SessionInfo,
   ToolProgressMode,
@@ -67,9 +68,9 @@ const REPLY_QUOTE_SNIPPET_MAX = 500;
 export interface ExtendedAgentBackend extends AgentBackend {
   getBusyMode?(chatId: string): BusyMode;
   setBusyMode?(chatId: string, mode: BusyMode): void;
-  getQueue?(chatId: string): string[];
-  enqueuePrompt?(chatId: string, text: string): number;
-  shiftQueuedPrompt?(chatId: string): string | undefined;
+  getQueue?(chatId: string): QueuedPrompt[];
+  enqueuePrompt?(chatId: string, prompt: QueuedPrompt): number;
+  shiftQueuedPrompt?(chatId: string): QueuedPrompt | undefined;
   clearQueue?(chatId: string): number;
   isBusy?(chatId: string): boolean;
   setModel?(
@@ -254,7 +255,7 @@ export class GatewayRouter {
   private readonly cancelledByUser = new Set<string>();
   private readonly stopDrainChats = new Set<string>();
   private readonly sessionGenerations = new Map<string, number>();
-  private readonly fallbackQueues = new Map<string, string[]>();
+  private readonly fallbackQueues = new Map<string, QueuedPrompt[]>();
   private readonly fallbackBusyModes = new Map<string, BusyMode>();
   private readonly fallbackApprovalModes = new Map<string, ApprovalMode>();
   private readonly hydratedChats = new Set<string>();
@@ -862,24 +863,32 @@ export class GatewayRouter {
   }
 
   private getChatQueue(chatId: string): string[] {
-    if (this.backend.getQueue) {
-      return this.backend.getQueue(chatId);
-    }
-    return [...(this.fallbackQueues.get(chatId) ?? [])];
+    const entries = this.backend.getQueue
+      ? this.backend.getQueue(chatId)
+      : this.fallbackQueues.get(chatId) ?? [];
+    return entries.map((entry) =>
+      entry.text.trim() ? entry.text : entry.attachments.length > 0 ? "[attachment]" : "",
+    );
   }
 
-  private enqueueChatPrompt(chatId: string, prompt: string): number {
+  private enqueueChatPrompt(
+    chatId: string,
+    msg: InboundMessage,
+    prompt: string,
+    attachments: InboundAttachment[] = [],
+  ): number {
     this.stopDrainChats.delete(chatId);
+    const entry: QueuedPrompt = { msg, text: prompt, attachments };
     if (this.backend.enqueuePrompt) {
-      return this.backend.enqueuePrompt(chatId, prompt);
+      return this.backend.enqueuePrompt(chatId, entry);
     }
     const q = this.fallbackQueues.get(chatId) ?? [];
-    q.push(prompt);
+    q.push(entry);
     this.fallbackQueues.set(chatId, q);
     return q.length;
   }
 
-  private shiftChatQueue(chatId: string): string | undefined {
+  private shiftChatQueue(chatId: string): QueuedPrompt | undefined {
     if (this.backend.shiftQueuedPrompt) {
       return this.backend.shiftQueuedPrompt(chatId);
     }
@@ -888,7 +897,7 @@ export class GatewayRouter {
       if (items.length === 0) {
         return undefined;
       }
-      const next = items.shift();
+      const next = items.shift()!;
       this.backend.clearQueue(chatId);
       for (const rest of items) {
         this.backend.enqueuePrompt(chatId, rest);
@@ -1140,7 +1149,8 @@ export class GatewayRouter {
       setBusyMode: (mode) => this.setChatBusyMode(chatId, mode),
       isBusy: () => this.isChatBusy(chatId),
       getQueue: () => this.getChatQueue(chatId),
-      enqueuePrompt: (prompt) => this.enqueueChatPrompt(chatId, prompt),
+      enqueuePrompt: (prompt) =>
+        this.enqueueChatPrompt(chatId, msg, prompt, msg.attachments ?? []),
       clearQueue: () => this.clearChatQueue(chatId),
       getPendingPermission: () => this.backend.getPendingPermission?.(chatId),
       getHealthSnapshot: () => this.getHealthSnapshot(),
@@ -1187,7 +1197,7 @@ export class GatewayRouter {
     if (this.isChatBusy(chatId)) {
       const mode = this.getChatBusyMode(chatId);
       if (mode === "queue") {
-        const pos = this.enqueueChatPrompt(chatId, text);
+        const pos = this.enqueueChatPrompt(chatId, msg, text, attachments);
         await this.sendReply(
           chatId,
           `Queued (#${pos}). Use /queue to inspect or /stop to cancel.`,
@@ -1219,7 +1229,7 @@ export class GatewayRouter {
         this.clearChatQueue(chatId);
       }
       // interrupt or steer fallback: enqueue before cancelling so the single executeTurn loop drains it cleanly
-      this.enqueueChatPrompt(chatId, text);
+      this.enqueueChatPrompt(chatId, msg, text, attachments);
       this.stopDrainChats.delete(chatId);
       this.cancelledByUser.add(chatId);
       await this.backend.cancelTurn(chatId);

@@ -33,6 +33,7 @@ import type {
   OutboundMessage,
   PendingPermission,
   QuotaSummary,
+  QueuedPrompt,
   SessionInfo,
 } from "../src/types.js";
 
@@ -138,7 +139,7 @@ class MockBackend implements ExtendedAgentBackend {
   cancelledChats: string[] = [];
   resetChats: string[] = [];
   busyChats = new Set<string>();
-  queues = new Map<string, string[]>();
+  queues = new Map<string, QueuedPrompt[]>();
   busyModes = new Map<string, BusyMode>();
   approvalModes = new Map<string, ApprovalMode>();
   sessions = new Map<string, SessionInfo>();
@@ -250,16 +251,16 @@ class MockBackend implements ExtendedAgentBackend {
   setBusyMode(chatId: string, mode: BusyMode): void {
     this.busyModes.set(chatId, mode);
   }
-  getQueue(chatId: string): string[] {
+  getQueue(chatId: string): QueuedPrompt[] {
     return [...(this.queues.get(chatId) ?? [])];
   }
-  enqueuePrompt(chatId: string, text: string): number {
+  enqueuePrompt(chatId: string, prompt: QueuedPrompt): number {
     const q = this.queues.get(chatId) ?? [];
-    q.push(text);
+    q.push(prompt);
     this.queues.set(chatId, q);
     return q.length;
   }
-  shiftQueuedPrompt(chatId: string): string | undefined {
+  shiftQueuedPrompt(chatId: string): QueuedPrompt | undefined {
     return this.queues.get(chatId)?.shift();
   }
   clearQueue(chatId: string): number {
