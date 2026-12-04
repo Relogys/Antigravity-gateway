@@ -8,6 +8,7 @@ import type {
   AgentTurnResult,
   ApprovalMode,
   BusyMode,
+  ConfigApplyStatus,
   InboundAttachment,
   ModelCatalogEntry,
   PendingPermission,
@@ -26,6 +27,8 @@ import {
 } from "./permissions.js";
 
 export { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
+
+export type { ConfigApplyStatus } from "../types.js";
 
 export interface AgyAcpClientLike {
   ensureStarted(): Promise<unknown>;
@@ -380,6 +383,25 @@ interface ChatSessionState {
   activeTurn: boolean;
   queuedPrompts: string[];
   turnChain: Promise<void>;
+  /**
+   * C1: every operation that reads then writes `info.sessionId`, or sends a
+   * config RPC targeted at a session id, runs on this queue. That covers
+   * `attachSession`, `resetSession`, and all config commands: a replacement
+   * can never land while an RPC is in flight, so there is no captured-id race
+   * to guard, no re-apply loop, and no "was my snapshot still live?" question.
+   * Turns keep their own `turnChain` (busy/steer semantics depend on it).
+   */
+  mutationChain: Promise<void>;
+}
+
+/** C1: serialize the operation for one chat; failures never wedge the queue. */
+function enqueue<T>(state: ChatSessionState, op: () => Promise<T>): Promise<T> {
+  const run = state.mutationChain.then(op, op);
+  state.mutationChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 export class AgyAgentBackend implements AgentBackend {
@@ -447,6 +469,7 @@ export class AgyAgentBackend implements AgentBackend {
         activeTurn: false,
         queuedPrompts: [],
         turnChain: Promise.resolve(),
+        mutationChain: Promise.resolve(),
       };
       this.chats.set(chatId, state);
     }
@@ -885,11 +908,17 @@ export class AgyAgentBackend implements AgentBackend {
           // recreate the session once and retry seamlessly instead of wedging the chat.
           recoveredStaleSession = true;
           const deadId = state.info.sessionId;
-          state.info.sessionId = "";
           console.warn(
             `[acp] Active session ${deadId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
           );
-          await this.createAndConfigureSession(state, cwd);
+          await enqueue(state, async () => {
+            // A config command may have queued behind this turn's mutation;
+            // only clear if the dead id is still the live one.
+            if (state.info.sessionId === deadId) {
+              state.info.sessionId = "";
+            }
+            await this.createAndConfigureSession(state, cwd);
+          });
           continue;
         }
         const canRetry =
@@ -959,14 +988,16 @@ export class AgyAgentBackend implements AgentBackend {
     if (!state) {
       return;
     }
-    this.permissions.cancelAllForChat(chatId);
-    state.queuedPrompts.length = 0;
-    const prevSessionId = state.info.sessionId;
-    state.info.sessionId = "";
-    state.info.updatedAt = Date.now();
-    if (prevSessionId && this.client.closeSession) {
-      await this.client.closeSession(prevSessionId).catch(() => undefined);
-    }
+    await enqueue(state, async () => {
+      this.permissions.cancelAllForChat(chatId);
+      state.queuedPrompts.length = 0;
+      const prevSessionId = state.info.sessionId;
+      state.info.sessionId = "";
+      state.info.updatedAt = Date.now();
+      if (prevSessionId && this.client.closeSession) {
+        await this.client.closeSession(prevSessionId).catch(() => undefined);
+      }
+    });
   }
 
   async listSessions(cwd?: string): Promise<AcpSessionSummary[]> {
@@ -976,81 +1007,57 @@ export class AgyAgentBackend implements AgentBackend {
   async attachSession(chatId: string, sessionId: string, cwd: string): Promise<void> {
     const normalizedCwd = normalizeAcpCwd(cwd);
     const state = this.getOrCreateChatState(chatId, normalizedCwd);
-    this.permissions.cancelAllForChat(chatId);
-    try {
-      await this.client.loadSession(sessionId, normalizedCwd);
-    } catch (err) {
-      if (isStaleSessionError(err)) {
-        if (state.info.sessionId === sessionId) {
-          state.info.sessionId = "";
+    await enqueue(state, async () => {
+      this.permissions.cancelAllForChat(chatId);
+      try {
+        await this.client.loadSession(sessionId, normalizedCwd);
+      } catch (err) {
+        if (isStaleSessionError(err)) {
+          if (state.info.sessionId === sessionId) {
+            state.info.sessionId = "";
+          }
+          throw new Error(
+            `Session not found or expired (${sessionId.slice(0, 12)}): ${conciseReason(err)}`,
+          );
         }
-        throw new Error(
-          `Session not found or expired (${sessionId.slice(0, 12)}): ${conciseReason(err)}`,
-        );
+        if (err instanceof Error) {
+          throw err;
+        }
+        throw new Error(conciseReason(err));
       }
-      if (err instanceof Error) {
-        throw err;
-      }
-      throw new Error(conciseReason(err));
-    }
-    state.info.sessionId = sessionId;
-    state.info.cwd = normalizedCwd;
-    state.info.updatedAt = Date.now();
+      state.info.sessionId = sessionId;
+      state.info.cwd = normalizedCwd;
+      state.info.updatedAt = Date.now();
+    });
   }
 
+  /**
+   * C1 + C2: apply one config option to the live session. Called only from
+   * inside `enqueue(state, ...)`, so `state.info.sessionId` cannot change
+   * while the RPC is in flight — no captured id, no re-apply, no stale-error
+   * identity comparison. The result is always reported to the caller.
+   */
   private async applyLiveConfigOption(
     state: ChatSessionState,
     configId: string,
     value: string,
-  ): Promise<boolean> {
-    // Capture the id this request targets: a concurrent turn may heal the
-    // chat onto a replacement session while the RPC is in flight, and a stale
-    // answer about the old session must not clear the new one.
-    const requestedSessionId = state.info.sessionId;
-    if (!requestedSessionId) {
-      return false;
+  ): Promise<ConfigApplyStatus> {
+    const sessionId = state.info.sessionId;
+    if (!sessionId) {
+      return "saved";
     }
-    // Converge on a stable session identity. Each `setConfigOption` is another
-    // await, during which /resume or attachSession may replace the session
-    // again; a single post-await recheck would only move the race window. Only
-    // report success when the id we just applied to is still the live one.
-    const MAX_CONFIG_REAPPLIES = 5;
     try {
-      for (let attempt = 0; attempt < MAX_CONFIG_REAPPLIES; attempt += 1) {
-        const appliedTo = state.info.sessionId;
-        if (!appliedTo) {
-          console.warn(
-            `[acp] No live session to apply setConfigOption(${configId}) to.`,
-          );
-          return false;
-        }
-        await this.client.setConfigOption(appliedTo, configId, value);
-        if (state.info.sessionId === appliedTo) {
-          return true;
-        }
-        console.warn(
-          `[acp] Session ${appliedTo.slice(0, 12)} was replaced during setConfigOption(${configId}); re-applying to the current session.`,
-        );
-      }
-      console.warn(
-        `[acp] Session kept changing during setConfigOption(${configId}); not reporting success.`,
-      );
-      return false;
+      await this.client.setConfigOption(sessionId, configId, value);
+      return "applied";
     } catch (err) {
       if (!isStaleSessionError(err)) {
         throw err;
       }
-      if (state.info.sessionId !== requestedSessionId) {
-        console.warn(
-          `[acp] Session ${requestedSessionId.slice(0, 12)} stale during setConfigOption(${configId}), but the chat already moved to ${state.info.sessionId ? state.info.sessionId.slice(0, 12) : "(none)"}; leaving it (${conciseReason(err)}).`,
-        );
-        return false;
-      }
       console.warn(
-        `[acp] Session ${requestedSessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
+        `[acp] Session ${sessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
       );
       state.info.sessionId = "";
-      return false;
+      return "failed";
     }
   }
 
@@ -1058,78 +1065,90 @@ export class AgyAgentBackend implements AgentBackend {
     chatId: string,
     configId: string,
     value: string,
-  ): Promise<void> {
+  ): Promise<ConfigApplyStatus> {
     const state = this.getOrCreateChatState(chatId);
-    if (configId === "model") {
-      state.info.model = value;
-    } else if (configId === "thought_level") {
-      state.info.effort = value;
-    } else if (configId === "mode") {
-      state.info.mode = value;
-    }
-    state.info.updatedAt = Date.now();
-
-    await this.applyLiveConfigOption(state, configId, value);
+    return enqueue(state, async () => {
+      if (configId === "model") {
+        state.info.model = value;
+      } else if (configId === "thought_level") {
+        state.info.effort = value;
+      } else if (configId === "mode") {
+        state.info.mode = value;
+      }
+      state.info.updatedAt = Date.now();
+      return this.applyLiveConfigOption(state, configId, value);
+    });
   }
 
-  async setMode(chatId: string, modeId: string): Promise<void> {
-    const state = this.getOrCreateChatState(chatId);
-    state.info.mode = modeId;
-    state.info.updatedAt = Date.now();
-    await this.applyLiveConfigOption(state, "mode", modeId);
+  async setMode(chatId: string, modeId: string): Promise<ConfigApplyStatus> {
+    return this.setConfigOption(chatId, "mode", modeId);
   }
 
   async setModel(
     chatId: string,
     modelInput: string,
-  ): Promise<{ model: string; effort?: string; label?: string }> {
+  ): Promise<{
+    model: string;
+    effort?: string;
+    label?: string;
+    status: ConfigApplyStatus;
+  }> {
     const state = this.getOrCreateChatState(chatId);
+    return enqueue(state, async () => {
+      let catalog = this.client.getModelCatalog?.() ?? [];
+      if (catalog.length === 0 && this.client.ensureCatalogLoaded) {
+        catalog = await this.client
+          .ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd))
+          .catch(() => []);
+      }
 
-    let catalog = this.client.getModelCatalog?.() ?? [];
-    if (catalog.length === 0 && this.client.ensureCatalogLoaded) {
-      catalog = await this.client
-        .ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd))
-        .catch(() => []);
-    }
+      const resolved = resolveModelSelection(
+        modelInput,
+        catalog,
+        this.client.getAvailableModels(),
+        this.client.getAvailableEfforts(),
+      );
+      if (!resolved.ok) {
+        throw new Error(resolved.message);
+      }
 
-    const resolved = resolveModelSelection(
-      modelInput,
-      catalog,
-      this.client.getAvailableModels(),
-      this.client.getAvailableEfforts(),
-    );
-    if (!resolved.ok) {
-      throw new Error(resolved.message);
-    }
+      state.info.model = resolved.model;
+      if (resolved.effort) {
+        state.info.effort = resolved.effort;
+      }
+      state.info.updatedAt = Date.now();
 
-    state.info.model = resolved.model;
-    if (resolved.effort) {
-      state.info.effort = resolved.effort;
-    }
-    state.info.updatedAt = Date.now();
+      const status = await this.applyLiveConfigOption(state, "model", resolved.model);
+      if (status === "applied" && resolved.effort) {
+        const effortStatus = await this.applyLiveConfigOption(
+          state,
+          "thought_level",
+          resolved.effort,
+        );
+        if (effortStatus !== "applied") {
+          return {
+            model: resolved.model,
+            ...(resolved.effort ? { effort: resolved.effort } : {}),
+            ...(resolved.label && resolved.label !== resolved.model
+              ? { label: resolved.label }
+              : {}),
+            status: effortStatus,
+          };
+        }
+      }
 
-    const appliedModel = await this.applyLiveConfigOption(
-      state,
-      "model",
-      resolved.model,
-    );
-    if (appliedModel && resolved.effort) {
-      await this.applyLiveConfigOption(state, "thought_level", resolved.effort);
-    }
-
-    const result: { model: string; effort?: string; label?: string } = {
-      model: resolved.model,
-    };
-    if (resolved.effort) {
-      result.effort = resolved.effort;
-    }
-    if (resolved.label && resolved.label !== resolved.model) {
-      result.label = resolved.label;
-    }
-    return result;
+      return {
+        model: resolved.model,
+        ...(resolved.effort ? { effort: resolved.effort } : {}),
+        ...(resolved.label && resolved.label !== resolved.model
+          ? { label: resolved.label }
+          : {}),
+        status,
+      };
+    });
   }
 
-  async setEffort(chatId: string, effort: string): Promise<void> {
-    await this.setConfigOption(chatId, "thought_level", effort);
+  async setEffort(chatId: string, effort: string): Promise<ConfigApplyStatus> {
+    return this.setConfigOption(chatId, "thought_level", effort);
   }
 }

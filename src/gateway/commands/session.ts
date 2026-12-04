@@ -9,6 +9,7 @@ import { extractErrorDetails, isStaleSessionError } from "../../acp/sessions.js"
 import { CHANNEL_NAMES, type ChannelName } from "../../config.js";
 import type {
   ApprovalMode,
+  ConfigApplyStatus,
   ModelCatalogEntry,
   SessionInfo,
 } from "../../types.js";
@@ -87,6 +88,21 @@ async function resolvePermission(
 
   const resolved = backend.resolvePermission?.(ctx.chatId, decision, actor) ?? false;
   return { handled: true, resolved };
+}
+
+/**
+ * C2: a `failed` live apply must never be reported as "set to". `saved` means
+ * only the persisted preference changed; no live session received the option.
+ * Backends without the status API keep their legacy wording.
+ */
+function configReply(noun: string, value: string, status: ConfigApplyStatus | void): string {
+  if (status === "saved") {
+    return `${noun} saved for the next session: ${value} (no live session to apply it to)`;
+  }
+  if (status === "failed") {
+    return `⚠️ Couldn't apply ${noun.toLowerCase()} ${value} to the live session; saved for the next one.`;
+  }
+  return `${noun} set to: ${value}`;
 }
 
 /**
@@ -514,22 +530,23 @@ export async function handleSessionCommand(
             ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
           });
           const hasLabel = Boolean(updated.label) && updated.label !== updated.model;
-          const modelLine = hasLabel
-            ? `Model set to: ${updated.label} (${updated.model})`
-            : `Model set to: ${updated.model}`;
-          const effortSuffix = updated.effort
-            ? hasLabel
-              ? ` | effort: ${updated.effort}`
-              : ` (effort: ${updated.effort})`
-            : "";
-          await ctx.sendReply(chatId, `${modelLine}${effortSuffix}`, msg.id);
+          const detail = hasLabel
+            ? `${updated.label} (${updated.model})${updated.effort ? ` | effort: ${updated.effort}` : ""}`
+            : `${updated.model}${updated.effort ? ` (effort: ${updated.effort})` : ""}`;
+          await ctx.sendReply(
+            chatId,
+            updated.status && updated.status !== "applied"
+              ? configReply("Model", detail, updated.status)
+              : `Model set to: ${detail}`,
+            msg.id,
+          );
         } else if (ctx.backend.setConfigOption) {
-          await ctx.backend.setConfigOption(chatId, "model", args);
+          const status = await ctx.backend.setConfigOption(chatId, "model", args);
           await ctx.ensureSessionRecord({
             model: args,
             ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
           });
-          await ctx.sendReply(chatId, `Model set to: ${args}`, msg.id);
+          await ctx.sendReply(chatId, configReply("Model", args, status), msg.id);
         } else {
           await ctx.ensureSessionRecord({ model: args });
           await ctx.sendReply(chatId, `Model set to: ${args}`, msg.id);
@@ -584,16 +601,16 @@ export async function handleSessionCommand(
       }
       try {
         const prevSessionId = ctx.backend.getSessionInfo?.(chatId)?.sessionId;
-        if (ctx.backend.setEffort) {
-          await ctx.backend.setEffort(chatId, level);
-        } else if (ctx.backend.setConfigOption) {
-          await ctx.backend.setConfigOption(chatId, "thought_level", level);
-        }
+        const status = ctx.backend.setEffort
+          ? await ctx.backend.setEffort(chatId, level)
+          : ctx.backend.setConfigOption
+            ? await ctx.backend.setConfigOption(chatId, "thought_level", level)
+            : undefined;
         await ctx.ensureSessionRecord({
           effort: level,
           ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
         });
-        await ctx.sendReply(chatId, `Effort set to: ${level}`, msg.id);
+        await ctx.sendReply(chatId, configReply("Effort", level, status), msg.id);
       } catch (err) {
         const reason = extractErrorDetails(err).message || String(err);
         await ctx.sendReply(chatId, `⚠️ Couldn't set effort: ${reason}`, msg.id);
@@ -639,16 +656,16 @@ export async function handleSessionCommand(
       }
       try {
         const prevSessionId = ctx.backend.getSessionInfo?.(chatId)?.sessionId;
-        if (ctx.backend.setMode) {
-          await ctx.backend.setMode(chatId, nextMode);
-        } else if (ctx.backend.setConfigOption) {
-          await ctx.backend.setConfigOption(chatId, "mode", nextMode);
-        }
+        const status = ctx.backend.setMode
+          ? await ctx.backend.setMode(chatId, nextMode)
+          : ctx.backend.setConfigOption
+            ? await ctx.backend.setConfigOption(chatId, "mode", nextMode)
+            : undefined;
         await ctx.ensureSessionRecord({
           mode: nextMode,
           ...clearedStaleSessionPatch(ctx, chatId, prevSessionId),
         });
-        await ctx.sendReply(chatId, `Mode set to: ${nextMode}`, msg.id);
+        await ctx.sendReply(chatId, configReply("Mode", nextMode, status), msg.id);
       } catch (err) {
         const reason = extractErrorDetails(err).message || String(err);
         await ctx.sendReply(chatId, `⚠️ Couldn't set mode: ${reason}`, msg.id);

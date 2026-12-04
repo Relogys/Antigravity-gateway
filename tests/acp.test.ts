@@ -516,7 +516,7 @@ describe("AgyAgentBackend", () => {
     });
 
     const split = await backend.setModel("chat-a", "gemini-4-hydrogen-high");
-    expect(split).toEqual({ model: "gemini-4-hydrogen", effort: "high" });
+    expect(split).toEqual({ model: "gemini-4-hydrogen", effort: "high", status: "applied" });
     await backend.setEffort("chat-a", "xhigh");
     await backend.setMode("chat-a", "plan");
 

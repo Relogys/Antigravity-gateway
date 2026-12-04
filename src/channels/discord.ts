@@ -47,13 +47,12 @@ const COMMAND_SYNC_MAX_ATTEMPTS = 6;
  * cleared, so a settled promise leaves nothing behind. Resolves `false` on
  * timeout — the caller must not claim readiness it did not observe.
  */
-function awaitUntil(promise: Promise<unknown>, deadlineAt: number): Promise<boolean> {
-  const remaining = Math.max(0, deadlineAt - Date.now());
-  if (remaining === 0) {
-    return Promise.resolve(promise).then(
-      () => false,
-      () => false,
-    );
+export function awaitUntil(promise: Promise<unknown>, deadlineAt: number): Promise<boolean> {
+  const remaining = deadlineAt - Date.now();
+  // An exhausted budget must NOT touch the promise: a never-settling
+  // `commands.set()` would otherwise hang this call forever.
+  if (remaining <= 0) {
+    return Promise.resolve(false);
   }
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<false>((resolve) => {
@@ -342,11 +341,29 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     client.on("shardDisconnect", () => this.setConnected(false));
     client.on("error", (err: unknown) => this.noteError(err));
 
-    try {
-      await client.login(this.token);
-    } catch (err) {
+    // C3: one absolute budget covers login, readiness, and every queued
+    // registration. No await in start() may outlive it.
+    let loginError: unknown;
+    const loginDone = Promise.resolve()
+      .then(() => client.login(this.token))
+      .then(
+        () => undefined,
+        (err) => {
+          loginError = err;
+        },
+      );
+    if (!(await awaitUntil(loginDone, startDeadlineAt))) {
       this.cancelReadyWait?.();
-      this.noteError(err);
+      this.noteError(new Error("Discord login timed out"));
+      // Cleanup is best-effort and must not introduce another unbounded await.
+      void Promise.resolve(client.destroy()).catch(() => {});
+      this.client = undefined;
+      this.handler = undefined;
+      return;
+    }
+    if (loginError !== undefined) {
+      this.cancelReadyWait?.();
+      this.noteError(loginError);
       this.client = undefined;
       this.handler = undefined;
       try {
@@ -354,7 +371,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       } catch {
         // ignore teardown errors
       }
-      throw err;
+      throw loginError;
     }
     if (!this.client) {
       this.cancelReadyWait?.();
@@ -371,14 +388,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     // same absolute deadline, so a `commands.set()` that never returns cannot
     // hang startup (a `while (Date.now() < deadline)` guard alone cannot: it
     // is never re-checked while the awaited promise is pending).
-    const deadlineAt = startDeadlineAt;
-    if (!(await awaitUntil(ready, deadlineAt)) && !readyHandled) {
+    if (!(await awaitUntil(ready, startDeadlineAt)) && !readyHandled) {
       this.noteError(new Error("Discord client did not become ready in time"));
       return;
     }
     for (;;) {
       const latest = this.commandSyncChain;
-      if (!(await awaitUntil(latest, deadlineAt))) {
+      if (!(await awaitUntil(latest, startDeadlineAt))) {
         this.noteError(new Error("Discord command registration timed out"));
         return;
       }

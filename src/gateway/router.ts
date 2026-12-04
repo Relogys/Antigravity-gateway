@@ -23,6 +23,7 @@ import type {
   AgentBackend,
   ApprovalMode,
   BusyMode,
+  ConfigApplyStatus,
   ChannelAdapter,
   ChannelHealthStatus,
   HealthSnapshot,
@@ -74,8 +75,13 @@ export interface ExtendedAgentBackend extends AgentBackend {
   setModel?(
     chatId: string,
     modelInput: string,
-  ): Promise<{ model: string; effort?: string; label?: string }>;
-  setEffort?(chatId: string, effort: string): Promise<void>;
+  ): Promise<{
+    model: string;
+    effort?: string;
+    label?: string;
+    status?: ConfigApplyStatus;
+  }>;
+  setEffort?(chatId: string, effort: string): Promise<ConfigApplyStatus | void>;
   getAvailableModels?(): string[];
   getAvailableEfforts?(): string[];
   getAvailableModes?(): string[];

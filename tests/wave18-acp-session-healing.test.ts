@@ -463,12 +463,16 @@ describe("Wave 18 stale session healing in setModel, setEffort, setMode, setConf
     expect(store.getSession("telegram::chat-heal")?.model).toBe("gemini-4-hydrogen");
     expect(store.getSession("telegram::chat-heal")?.sessionId).toBe("");
 
+    // C2: the stale /model cleared the live id, so these are persisted-only
+    // changes — the command must not claim they reached a live session.
     await router.handleInbound(msg("/effort xhigh"));
-    expect(sent.at(-1)?.text).toBe("Effort set to: xhigh");
+    expect(sent.at(-1)?.text).toContain("Effort saved for the next session");
+    expect(sent.at(-1)?.text).not.toContain("Effort set to");
     expect(store.getSession("telegram::chat-heal")?.effort).toBe("xhigh");
 
     await router.handleInbound(msg("/mode plan"));
-    expect(sent.at(-1)?.text).toBe("Mode set to: plan");
+    expect(sent.at(-1)?.text).toContain("Mode saved for the next session");
+    expect(sent.at(-1)?.text).not.toContain("Mode set to");
     expect(store.getSession("telegram::chat-heal")?.mode).toBe("plan");
 
     // 3. Next user prompt recreates fresh-2 and persists fresh-2 in state.json
@@ -569,183 +573,160 @@ describe("Wave 18 stale session healing in setModel, setEffort, setMode, setConf
   });
 });
 
-describe("Wave 18 stale setConfigOption answers racing a replacement session", () => {
+describe("Session mutation serialization and config apply status (C1/C2)", () => {
   function deferred(): { promise: Promise<void>; resolve: () => void } {
     let resolve!: () => void;
-    const promise = new Promise<void>((r) => {
-      resolve = r;
-    });
+    const promise = new Promise<void>((r) => { resolve = r; });
     return { promise, resolve };
   }
 
-  async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
-    const start = Date.now();
-    while (!check()) {
-      if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
-      await new Promise((r) => setTimeout(r, 5));
-    }
-  }
+  /** C4: sweep interleaving timings rather than pinning one happy path. */
+  const TIMINGS = [0, 1, 3, 8, 15, 30];
 
-  it("does not clear a replacement session when a stale answer for the old one arrives late", async () => {
-    const root = createTempDir();
-    const client = new HealingMockAcpClient();
-    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
-
-    await backend.sendTurn({ chatId: "chat-race", cwd: root, text: "boot" });
-    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("fresh-1");
-
-    const hold = deferred();
-    client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
-    client.setConfigError = (sid) =>
-      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
-
-    const pending = backend.setMode("chat-race", "plan");
-    await new Promise((r) => setTimeout(r, 0));
-    // While the request for fresh-1 is in flight the chat moves to a replacement.
-    await backend.attachSession("chat-race", "replacement-1", root);
-    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("replacement-1");
-
-    hold.resolve();
-    await pending;
-    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("replacement-1");
-    expect(backend.getSessionInfo("chat-race")?.mode).toBe("plan");
-
-    // Without a replacement the stale session is still cleared as before.
-    client.setConfigGate = undefined;
-    client.setConfigError = (sid) =>
-      sid === "replacement-1"
-        ? { code: -32002, message: "Session not found: replacement-1" }
-        : undefined;
-    await backend.setMode("chat-race", "auto");
-    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("");
-  });
-
-  it("re-applies a successful late config RPC to the replacement session", async () => {
-    const root = createTempDir();
-    const client = new HealingMockAcpClient();
-    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
-
-    await backend.sendTurn({ chatId: "chat-race-ok", cwd: root, text: "boot" });
-    expect(backend.getSessionInfo("chat-race-ok")?.sessionId).toBe("fresh-1");
-
-    const hold = deferred();
-    client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
-
-    const pending = backend.setMode("chat-race-ok", "plan");
-    await new Promise((r) => setTimeout(r, 0));
-    const beforeReplace = client.calls.filter((c) => c.method === "setConfigOption").length;
-    expect(beforeReplace).toBe(1);
-
-    // The chat switches to session B while the RPC for session A is in flight.
-    await backend.attachSession("chat-race-ok", "replacement-1", root);
-    hold.resolve();
-    await pending;
-
-    // The option must land on B as well, not just be reported as applied to A.
-    const optionCalls = client.calls.filter(
-      (c) => c.method === "setConfigOption" && c.args[1] === "mode",
-    );
-    expect(optionCalls.map((c) => c.args[0])).toEqual(["fresh-1", "replacement-1"]);
-    expect(backend.getSessionInfo("chat-race-ok")?.sessionId).toBe("replacement-1");
-  });
-
-  it("keeps re-applying across repeated session replacements and never claims a stale success", async () => {
-    const root = createTempDir();
-    const client = new HealingMockAcpClient();
-    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
-
-    await backend.sendTurn({ chatId: "chat-multi-race", cwd: root, text: "boot" });
-    expect(backend.getSessionInfo("chat-multi-race")?.sessionId).toBe("fresh-1");
-
-    // Replace the session *during* every RPC, twice in a row. A single
-    // post-await recheck would apply to B while the live session is already C.
-    const gates = new Map<string, ReturnType<typeof deferred>>();
-    client.setConfigGate = (sid) => {
-      if (!gates.has(sid)) gates.set(sid, deferred());
-      return gates.get(sid)!.promise;
-    };
-
-    const pending = backend.setMode("chat-multi-race", "plan");
-    await new Promise((r) => setTimeout(r, 0));
-    await backend.attachSession("chat-multi-race", "replacement-1", root);
-    gates.get("fresh-1")!.resolve();
-
-    await waitFor(() => client.calls.some((c) => c.method === "setConfigOption" && c.args[0] === "replacement-1"));
-    await backend.attachSession("chat-multi-race", "replacement-2", root);
-    gates.get("replacement-1")!.resolve();
-
-    await waitFor(() => client.calls.some((c) => c.method === "setConfigOption" && c.args[0] === "replacement-2"));
-    gates.get("replacement-2")!.resolve();
-    await pending;
-
-    const applied = client.calls
-      .filter((c) => c.method === "setConfigOption" && c.args[1] === "mode")
-      .map((c) => c.args[0]);
-    expect(applied).toEqual(["fresh-1", "replacement-1", "replacement-2"]);
-    expect(backend.getSessionInfo("chat-multi-race")?.sessionId).toBe("replacement-2");
-  });
-
-  it("does not persist an empty sessionId over a replacement stored while /mode was awaiting ACP", async () => {
-    const root = createTempDir();
+  function makeRouter(root: string) {
     const dataDir = path.join(root, "data");
     const client = new HealingMockAcpClient();
-    const config = makeConfig(dataDir, root, { DEFAULT_MODEL: "gemini-4-neon" });
+    const config = makeConfig(dataDir, root);
     const backend = new AgyAgentBackend(config, { client });
     const store = new GatewayStore(dataDir);
-    await store.load();
     const sent: OutboundMessage[] = [];
     const channel: ChannelAdapter = {
       name: "telegram",
       start: async () => {},
       stop: async () => {},
       isConnected: () => true,
-      sendMessage: async (msg) => {
-        sent.push(msg);
-        return { messageId: `m-${sent.length}` };
-      },
+      sendMessage: async (msg) => { sent.push(msg); return { messageId: `m-${sent.length}` }; },
     };
-    const scheduler = new LoopScheduler({ store, channel });
     const router = new GatewayRouter({
-      config,
-      channel,
-      backend,
-      store,
-      scheduler,
+      config, channel, backend, store,
+      scheduler: new LoopScheduler({ store, channel }),
       quotaFetcher: async () => ({ available: false, fetchedAt: Date.now(), groups: [] }),
     });
-    const chatId = "telegram::chat-race-store";
-    const msg = (text: string): InboundMessage => ({
-      id: `in-${Date.now()}-${Math.random()}`,
-      channel: "telegram",
-      chatId,
-      senderId: "u1",
-      isGroup: false,
-      text,
-      attachments: [],
-      timestamp: Date.now(),
+    const msg = (chatId: string, text: string): InboundMessage => ({
+      id: `in-${Math.random()}`, channel: "telegram", chatId, senderId: "u1",
+      isGroup: false, text, attachments: [], timestamp: Date.now(),
     });
+    return { client, backend, store, sent, router, msg, load: () => store.load() };
+  }
 
-    await router.handleInbound(msg("hello"));
-    expect(store.getSession(chatId)?.sessionId).toBe("fresh-1");
+  it("C1: a session replacement cannot land while a config RPC is in flight", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+    await backend.sendTurn({ chatId: "chat-c1", cwd: root, text: "boot" });
 
     const hold = deferred();
     client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
-    client.setConfigError = (sid) =>
-      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
+    const applying = backend.setMode("chat-c1", "plan");
+    const replacing = backend.attachSession("chat-c1", "replacement-1", root);
 
-    const pending = router.handleInbound(msg("/mode plan"));
-    await new Promise((r) => setTimeout(r, 0));
-    // A replacement lands live and in state.json while /mode is still waiting.
-    await backend.attachSession(chatId, "replacement-1", root);
-    const existing = store.getSession(chatId)!;
-    await store.upsertSession({ ...existing, sessionId: "replacement-1" });
+    // The replacement is queued, not concurrent: it must not have taken effect
+    // while the config RPC is still outstanding.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(backend.getSessionInfo("chat-c1")?.sessionId).toBe("fresh-1");
 
     hold.resolve();
+    expect(await applying).toBe("applied");
+    await replacing;
+    expect(backend.getSessionInfo("chat-c1")?.sessionId).toBe("replacement-1");
+    // Exactly one RPC, for the session that was live when it ran. No re-apply.
+    expect(
+      client.calls.filter((c) => c.method === "setConfigOption" && c.args[1] === "mode")
+        .map((c) => c.args[0]),
+    ).toEqual(["fresh-1"]);
+  });
+
+  it("C1: a stale error clears only the session that actually failed", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+    await backend.sendTurn({ chatId: "chat-stale", cwd: root, text: "boot" });
+
+    client.setConfigError = (sid) =>
+      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
+    expect(await backend.setMode("chat-stale", "plan")).toBe("failed");
+    expect(backend.getSessionInfo("chat-stale")?.sessionId).toBe("");
+
+    // A replacement that lands afterwards survives; its own failure clears it.
+    await backend.attachSession("chat-stale", "replacement-1", root);
+    client.setConfigError = (sid) =>
+      sid === "replacement-1"
+        ? { code: -32002, message: "Session not found: replacement-1" }
+        : undefined;
+    expect(await backend.setMode("chat-stale", "auto")).toBe("failed");
+    expect(backend.getSessionInfo("chat-stale")?.sessionId).toBe("");
+  });
+
+  it("C2: no live session reports saved", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+    expect(await backend.setMode("chat-no-session", "plan")).toBe("saved");
+    expect((await backend.setModel("chat-no-session", "hydrogen")).status).toBe("saved");
+    expect(await backend.setEffort("chat-no-session", "xhigh")).toBe("saved");
+  });
+
+  it("C2 + C4: across interleaving timings, a saved apply never claims 'set to'", async () => {
+    const root = createTempDir();
+    const ctx = makeRouter(root);
+    await ctx.load();
+    const chatId = "telegram::chat-c2";
+    await ctx.router.handleInbound(ctx.msg(chatId, "hello"));
+
+    for (const waitMs of TIMINGS) {
+      // Each iteration clears the live session, so only the preference is saved.
+      await ctx.backend.resetSession(chatId);
+      ctx.client.setConfigError = undefined;
+      const hold = deferred();
+      ctx.client.setConfigGate = () => hold.promise;
+      const pending = ctx.router.handleInbound(ctx.msg(chatId, "/mode plan"));
+      await new Promise((r) => setTimeout(r, waitMs));
+      hold.resolve();
+      await pending;
+      const text = ctx.sent.at(-1)?.text ?? "";
+      expect(text).toContain("Mode saved for the next session");
+      expect(text).not.toContain("Mode set to");
+    }
+  });
+
+  it("C2: a stale live apply produces a failure reply, not 'Mode set to'", async () => {
+    const root = createTempDir();
+    const ctx = makeRouter(root);
+    await ctx.load();
+    const chatId = "telegram::chat-c2-stale";
+    await ctx.router.handleInbound(ctx.msg(chatId, "hello"));
+    ctx.client.setConfigError = (sid) =>
+      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
+    await ctx.router.handleInbound(ctx.msg(chatId, "/mode plan"));
+    const text = ctx.sent.at(-1)?.text ?? "";
+    expect(text).toContain("Couldn't apply");
+    expect(text).not.toContain("Mode set to");
+    expect(ctx.backend.getSessionInfo(chatId)?.sessionId).toBe("");
+    expect(ctx.store.getSession(chatId)?.sessionId).toBe("");
+  });
+
+  it("C1: a replacement queued behind a command keeps state.json consistent", async () => {
+    const root = createTempDir();
+    const ctx = makeRouter(root);
+    await ctx.load();
+    const chatId = "telegram::chat-c1-store";
+    await ctx.router.handleInbound(ctx.msg(chatId, "hello"));
+
+    const hold = deferred();
+    ctx.client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
+    const pending = ctx.router.handleInbound(ctx.msg(chatId, "/mode plan"));
+    await new Promise((r) => setTimeout(r, 10));
+    const replacing = ctx.backend.attachSession(chatId, "replacement-1", root);
+    hold.resolve();
     await pending;
-    expect(sent.at(-1)?.text).toBe("Mode set to: plan");
-    expect(backend.getSessionInfo(chatId)?.sessionId).toBe("replacement-1");
-    expect(store.getSession(chatId)?.sessionId).toBe("replacement-1");
-    expect(store.getSession(chatId)?.mode).toBe("plan");
+    await replacing;
+
+    expect(ctx.sent.at(-1)?.text).toBe("Mode set to: plan");
+    expect(ctx.backend.getSessionInfo(chatId)?.sessionId).toBe("replacement-1");
+    // `attachSession` updates the live backend, not state.json; the command
+    // must not have written an empty id over the stored one.
+    expect(ctx.store.getSession(chatId)?.sessionId).toBe("fresh-1");
+    expect(ctx.store.getSession(chatId)?.mode).toBe("plan");
   });
 });
 

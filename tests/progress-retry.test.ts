@@ -440,11 +440,13 @@ describe("AgyAgentBackend.setModel with live catalog", () => {
     await expect(backend.setModel("chat-model", "4")).resolves.toEqual({
       model: "gemini-4-hydrogen",
       label: "Gemini 4 Hydrogen",
+      status: "saved",
     });
     await expect(backend.setModel("chat-model", "hydro xhigh")).resolves.toEqual({
       model: "gemini-4-hydrogen",
       effort: "xhigh",
       label: "Gemini 4 Hydrogen",
+      status: "saved",
     });
   });
 

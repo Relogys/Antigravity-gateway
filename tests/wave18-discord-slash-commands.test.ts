@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GatewayConfig } from "../src/config.js";
 import { loadConfig } from "../src/config.js";
 import type { InboundMessage } from "../src/types.js";
-import { DiscordChannelAdapter } from "../src/channels/discord.js";
+import { DiscordChannelAdapter, awaitUntil } from "../src/channels/discord.js";
 import {
   DISCORD_GATEWAY_COMMANDS,
   buildChoicePicker,
@@ -65,6 +65,8 @@ class FakeClient extends EventEmitter {
   /** Every `set` attempt, including rejected ones. */
   attempts = 0;
   readyOnLogin = true;
+  /** When true, `login()` never settles. */
+  hangLogin = false;
   /** When set, every `set` call waits on its own deferred before landing. */
   holdSets = false;
   /** Only hold the first `set` (used to interleave a newer command update). */
@@ -97,6 +99,10 @@ class FakeClient extends EventEmitter {
     },
   };
   async login() {
+    if (this.hangLogin) {
+      await new Promise<void>(() => {});
+      return;
+    }
     if (this.readyOnLogin) {
       queueMicrotask(() => this.emit("clientReady"));
     }
@@ -318,6 +324,32 @@ describe("Discord native command adapter", () => {
     );
     expect((client.sets[1]!.commands as any[]).map((c) => c.name).join(",")).not.toBe(firstKey);
     await adapter.stop();
+  });
+
+  it("C3: a never-settling login returns within the startup budget", async () => {
+    const client = new FakeClient();
+    client.hangLogin = true;
+    const adapter = new DiscordChannelAdapter(makeConfig(), {
+      clientFactory: () => client,
+      download: async () => Buffer.from(""),
+      readyTimeoutMs: 120,
+    });
+    const begun = Date.now();
+    await adapter.start(() => {});
+    expect(Date.now() - begun).toBeLessThan(3000);
+    expect(adapter.getStats().lastError).toMatch(/login timed out/);
+    await adapter.stop();
+  });
+
+  it("C3: an exhausted deadline returns false without awaiting the promise", async () => {
+    const never = new Promise<void>(() => {});
+    const begun = Date.now();
+    // Deadline in the past: must resolve immediately, not await `never`.
+    expect(await awaitUntil(never, Date.now() - 1)).toBe(false);
+    expect(Date.now() - begun).toBeLessThan(200);
+    // A live deadline still races correctly.
+    expect(await awaitUntil(Promise.resolve(), Date.now() + 1000)).toBe(true);
+    expect(await awaitUntil(new Promise<void>(() => {}), Date.now() + 30)).toBe(false);
   });
 
   it("start() is bounded even when commands.set never returns", async () => {

@@ -306,6 +306,13 @@ export interface AcpSessionSummary {
   updatedAt?: string;
 }
 
+/**
+ * C2: outcome of a config command — `applied` (sent to the live session),
+ * `saved` (no live session; persisted preference only), or `failed` (a live
+ * session existed but the apply failed). Only `applied` permits a "set to" reply.
+ */
+export type ConfigApplyStatus = "applied" | "saved" | "failed";
+
 export interface AgentBackend {
   start?(): Promise<void>;
   stop(): Promise<void>;
@@ -320,8 +327,8 @@ export interface AgentBackend {
   resetSession(chatId: string): Promise<void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   attachSession?(chatId: string, sessionId: string, cwd: string): Promise<void>;
-  setConfigOption?(chatId: string, configId: string, value: string): Promise<void>;
-  setMode?(chatId: string, modeId: string): Promise<void>;
+  setConfigOption?(chatId: string, configId: string, value: string): Promise<ConfigApplyStatus | void>;
+  setMode?(chatId: string, modeId: string): Promise<ConfigApplyStatus | void>;
   getSessionContextUsage?(chatId: string): SessionContextUsage | undefined;
 }
 
