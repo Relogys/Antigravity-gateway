@@ -69,6 +69,8 @@ class FakeClient extends EventEmitter {
   holdSets = false;
   /** Only hold the first `set` (used to interleave a newer command update). */
   holdFirstSet = false;
+  /** When true, a held `set` is never released (simulates a hung Discord API). */
+  hangFirstSet = false;
   pendingSets: Array<{ commands: unknown[]; release: () => void }> = [];
   inFlight = 0;
   maxInFlight = 0;
@@ -83,6 +85,9 @@ class FakeClient extends EventEmitter {
         if (this.holdSets || (this.holdFirstSet && this.sets.length === 0 && this.inFlight === 0)) {
           this.inFlight += 1;
           this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+          if (this.hangFirstSet && this.sets.length === 0) {
+            await new Promise<void>(() => {}); // never resolves
+          }
           await new Promise<void>((release) => this.pendingSets.push({ commands, release }));
           this.inFlight -= 1;
         }
@@ -312,6 +317,22 @@ describe("Discord native command adapter", () => {
       4000,
     );
     expect((client.sets[1]!.commands as any[]).map((c) => c.name).join(",")).not.toBe(firstKey);
+    await adapter.stop();
+  });
+
+  it("start() is bounded even when commands.set never returns", async () => {
+    const client = new FakeClient();
+    client.holdFirstSet = true;
+    client.hangFirstSet = true;
+    const adapter = new DiscordChannelAdapter(makeConfig(), {
+      clientFactory: () => client,
+      download: async () => Buffer.from(""),
+      readyTimeoutMs: 120,
+    });
+    const begun = Date.now();
+    await adapter.start(() => {});
+    expect(Date.now() - begun).toBeLessThan(3000);
+    expect(adapter.getStats().lastError).toMatch(/timed out|did not become ready/);
     await adapter.stop();
   });
 

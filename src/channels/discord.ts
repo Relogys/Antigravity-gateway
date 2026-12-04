@@ -41,6 +41,31 @@ const MAX_CACHED_MESSAGES = 500;
 const READY_WAIT_MS = 15_000;
 /** Background attempts to register the slash picker before giving up until the next trigger. */
 const COMMAND_SYNC_MAX_ATTEMPTS = 6;
+
+/**
+ * Await `promise` but never past `deadlineAt` (epoch ms). The timer is always
+ * cleared, so a settled promise leaves nothing behind. Resolves `false` on
+ * timeout — the caller must not claim readiness it did not observe.
+ */
+function awaitUntil(promise: Promise<unknown>, deadlineAt: number): Promise<boolean> {
+  const remaining = Math.max(0, deadlineAt - Date.now());
+  if (remaining === 0) {
+    return Promise.resolve(promise).then(
+      () => false,
+      () => false,
+    );
+  }
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), remaining);
+    timer.unref?.();
+  });
+  const settled = Promise.resolve(promise).then(
+    () => true,
+    () => true,
+  );
+  return Promise.race([settled, timeout]).finally(() => clearTimeout(timer));
+}
 const EPHEMERAL_FLAG = 64;
 
 /** Ids the adapter mints for interactions (`int:` buttons, `slash:` commands) are not Discord message ids. */
@@ -265,7 +290,8 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     this.handler = onMessage;
     const client = await this.clientFactory({ token: this.token });
     this.client = client;
-    let commandSync: Promise<void> | undefined;
+    // One total budget for readiness plus every command-sync generation.
+    const startDeadlineAt = Date.now() + this.readyTimeoutMs;
     let readyHandled = false;
 
     const onReady = () => {
@@ -275,16 +301,15 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       readyHandled = true;
       this.readyFired = true;
       this.setConnected(true);
-      // Command registration is part of becoming ready: await the first
-      // attempt so a caller that sees `start()` resolve can rely on the picker
-      // already being in sync. A rejected call leaves the adapter unsynced —
-      // the next advertised-command update or the background retry below
-      // re-registers it — rather than failing an otherwise usable channel.
-      commandSync = this.syncNativeCommands(client).catch((err) => {
+      this.setConnected(true);
+      // A rejected registration leaves the adapter unsynced; the background
+      // retry and the next advertised-command update re-register it, rather
+      // than failing an otherwise usable channel.
+      void this.syncNativeCommands(client).catch((err) => {
         this.noteError(err);
         this.scheduleCommandResync(client, 0);
       });
-      void commandSync.finally(finish);
+      finish();
     };
 
     let finish!: () => void;
@@ -340,19 +365,25 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       // fire, so drive the same readiness work explicitly.
       this.cancelReadyWait?.();
       onReady();
-    } else {
-      await ready;
     }
-    // An `available_commands_update` may have queued a newer generation while
-    // the initial sync was in flight. Readiness means the *latest* requested
-    // payload is registered, so drain until no newer generation is pending.
-    // A bounded wait keeps a stuck Discord API from hanging startup forever.
-    const deadline = Date.now() + this.readyTimeoutMs;
-    while (Date.now() < deadline) {
+    // One budget covers readiness, the initial sync, and every generation
+    // queued while it was in flight. `awaitUntil` races each wait against the
+    // same absolute deadline, so a `commands.set()` that never returns cannot
+    // hang startup (a `while (Date.now() < deadline)` guard alone cannot: it
+    // is never re-checked while the awaited promise is pending).
+    const deadlineAt = startDeadlineAt;
+    if (!(await awaitUntil(ready, deadlineAt)) && !readyHandled) {
+      this.noteError(new Error("Discord client did not become ready in time"));
+      return;
+    }
+    for (;;) {
       const latest = this.commandSyncChain;
-      await latest.catch(() => undefined);
+      if (!(await awaitUntil(latest, deadlineAt))) {
+        this.noteError(new Error("Discord command registration timed out"));
+        return;
+      }
       if (latest === this.commandSyncChain) {
-        break;
+        return;
       }
     }
   }

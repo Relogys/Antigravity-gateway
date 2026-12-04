@@ -578,6 +578,14 @@ describe("Wave 18 stale setConfigOption answers racing a replacement session", (
     return { promise, resolve };
   }
 
+  async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+    const start = Date.now();
+    while (!check()) {
+      if (Date.now() - start > timeoutMs) throw new Error("waitFor timed out");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  }
+
   it("does not clear a replacement session when a stale answer for the old one arrives late", async () => {
     const root = createTempDir();
     const client = new HealingMockAcpClient();
@@ -639,6 +647,42 @@ describe("Wave 18 stale setConfigOption answers racing a replacement session", (
     );
     expect(optionCalls.map((c) => c.args[0])).toEqual(["fresh-1", "replacement-1"]);
     expect(backend.getSessionInfo("chat-race-ok")?.sessionId).toBe("replacement-1");
+  });
+
+  it("keeps re-applying across repeated session replacements and never claims a stale success", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+
+    await backend.sendTurn({ chatId: "chat-multi-race", cwd: root, text: "boot" });
+    expect(backend.getSessionInfo("chat-multi-race")?.sessionId).toBe("fresh-1");
+
+    // Replace the session *during* every RPC, twice in a row. A single
+    // post-await recheck would apply to B while the live session is already C.
+    const gates = new Map<string, ReturnType<typeof deferred>>();
+    client.setConfigGate = (sid) => {
+      if (!gates.has(sid)) gates.set(sid, deferred());
+      return gates.get(sid)!.promise;
+    };
+
+    const pending = backend.setMode("chat-multi-race", "plan");
+    await new Promise((r) => setTimeout(r, 0));
+    await backend.attachSession("chat-multi-race", "replacement-1", root);
+    gates.get("fresh-1")!.resolve();
+
+    await waitFor(() => client.calls.some((c) => c.method === "setConfigOption" && c.args[0] === "replacement-1"));
+    await backend.attachSession("chat-multi-race", "replacement-2", root);
+    gates.get("replacement-1")!.resolve();
+
+    await waitFor(() => client.calls.some((c) => c.method === "setConfigOption" && c.args[0] === "replacement-2"));
+    gates.get("replacement-2")!.resolve();
+    await pending;
+
+    const applied = client.calls
+      .filter((c) => c.method === "setConfigOption" && c.args[1] === "mode")
+      .map((c) => c.args[0]);
+    expect(applied).toEqual(["fresh-1", "replacement-1", "replacement-2"]);
+    expect(backend.getSessionInfo("chat-multi-race")?.sessionId).toBe("replacement-2");
   });
 
   it("does not persist an empty sessionId over a replacement stored while /mode was awaiting ACP", async () => {
