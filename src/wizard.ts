@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 
@@ -182,6 +182,37 @@ export function serializeEnvUpdates(
     out.pop();
   }
   return out.length === 0 ? "" : `${out.join("\n")}\n`;
+}
+
+/**
+ * Atomically replace `.env` with `content` through a 0600 temp file.
+ *
+ * `writeFile(..., { mode: 0o600 })` only applies when the file is created, so an
+ * existing group/world-readable `.env` would keep its old mode while receiving
+ * secrets. Writing a fresh temp file and renaming it over the destination gives
+ * the replacement the tight mode; the explicit chmod also covers filesystems
+ * that ignore POSIX modes at creation time.
+ */
+export async function writeEnvFileSecure(filePath: string, content: string): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+    try {
+      await chmod(tmp, 0o600);
+    } catch {
+      // Windows and some filesystems ignore POSIX modes; best effort only.
+    }
+    await rename(tmp, filePath);
+    try {
+      await chmod(filePath, 0o600);
+    } catch {
+      // Same as above.
+    }
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 interface ChannelField {
@@ -587,13 +618,11 @@ export async function runSetupWizard(options: SetupWizardOptions = {}): Promise<
     const content = serializeEnvUpdates(parsed, updates);
     const wrote = !exists || content !== existingContent;
     if (wrote) {
-      await mkdir(path.dirname(envPath), { recursive: true });
-      await writeFile(envPath, content, { encoding: "utf8", mode: 0o600 });
-      try {
-        await chmod(envPath, 0o600);
-      } catch {
+      await writeEnvFileSecure(envPath, content);
+    } else {
+      await chmod(envPath, 0o600).catch(() => {
         // Windows and some filesystems ignore POSIX modes; best effort only.
-      }
+      });
     }
     prompter.print(`  [OK] ${wrote ? "Wrote" : "Kept"} ${envPath}`);
     prompter.print("");

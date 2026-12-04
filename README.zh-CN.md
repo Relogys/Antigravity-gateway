@@ -10,7 +10,7 @@
 
 ### 在任何聊天软件里，驱动你本机的 Google Antigravity Agent。
 
-一个自托管进程，把你自己的 **`agy acp`** 接到 **20 个聊天平台**（iMessage、Telegram、Discord、Slack、飞书、钉钉、QQ、企业微信、Matrix 等），支持工具审批、实时进度、会话管理和定时任务。大多数平台**无需公网域名、端口转发或反向代理**。
+一个自托管进程，把你自己的 **`agy acp`** 接到 **21 个聊天平台**（iMessage、Telegram、Discord、Slack、飞书、钉钉、QQ、微信、企业微信、Matrix 等），支持工具审批、实时进度、会话管理和定时任务。大多数平台**无需公网域名、端口转发或反向代理**。
 
 <p>
   <a href="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml"><img src="https://github.com/Relogys/Antigravity-gateway/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -112,7 +112,7 @@
 
 ### 聊天平台条款
 
-你接入的每个平台都有自己的服务条款、开发者政策、机器人与自动化规则、速率限制和内容规则，你必须全部遵守。包括 Apple（iMessage）与 Photon、Telegram、Discord、Slack、飞书/Lark、钉钉、QQ、企业微信、LINE、WhatsApp（Meta）、Microsoft Teams、Google Chat、Matrix 服务器、Mattermost、Zulip、Rocket.Chat、Signal 及 IRC 网络。
+你接入的每个平台都有自己的服务条款、开发者政策、机器人与自动化规则、速率限制和内容规则，你必须全部遵守。包括 Apple（iMessage）与 Photon、Telegram、Discord、Slack、飞书/Lark、钉钉、QQ、微信（通过腾讯 iLink Bot API 接入的个人微信）、企业微信、LINE、WhatsApp（Meta）、Microsoft Teams、Google Chat、Matrix 服务器、Mattermost、Zulip、Rocket.Chat、Signal 及 IRC 网络。
 
 ### 责任与免责
 
@@ -164,7 +164,7 @@
 ```mermaid
 flowchart LR
     subgraph Chat["💬 你的聊天软件"]
-        A["14 个主动连接渠道<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>无需开放入站端口</i>"]
+        A["15 个主动连接渠道<br/>iMessage · Telegram · Discord · Slack<br/>Feishu · DingTalk · QQ · Matrix · …<br/><i>无需开放入站端口</i>"]
         B["6 个回调渠道<br/>Webhook · WeCom · LINE · WhatsApp<br/>Teams · Google Chat<br/><i>默认仅监听 127.0.0.1</i>"]
     end
 
@@ -218,6 +218,7 @@ flowchart LR
 | 💬 **Zulip** | `zulip` | 实时事件长轮询 | 否 |
 | 🚀 **Rocket.Chat** | `rocketchat` | DDP WebSocket + REST | 否 |
 | 🔒 **Signal**（signal-cli-rest-api） | `signal` | WebSocket，轮询兜底 | 否 |
+| 💚 **微信（个人号）**，经腾讯 iLink Bot API，仅私聊（不是企业微信） | `weixin` | iLink `getupdates` 长轮询 + AES-128-ECB 加密 CDN 媒体 | 否 |
 | 🔗 **通用 Webhook / HTTP API** | `webhook` | `POST /v1/messages`，SSE `/v1/events` | 回环 `:18791` |
 | 🏢 **企业微信**（自建应用） | `wecom` | 加密回调 + REST 推送 | 回环 `:18792` |
 | 🟢 **LINE** | `line` | Messaging API webhook | 回环 `:18793` |
@@ -225,7 +226,10 @@ flowchart LR
 | 🟣 **Microsoft Teams** | `teams` | Bot Framework / 传出 webhook | 回环 `:18795` |
 | 🔵 **Google Chat** | `googlechat` | Chat 应用事件 / 传入 webhook | 回环 `:18796` |
 
-只有 5 个平台使用 SDK（`spectrum-ts`、`discord.js`、`@slack/bolt`、`@larksuiteoapi/node-sdk`、`dingtalk-stream`）。其余 15 个是零依赖适配器，基于 Node 自带的 `fetch`、`WebSocket`、`net`/`tls` 和 `crypto` 实现。
+只有 5 个平台使用 SDK（`spectrum-ts`、`discord.js`、`@slack/bolt`、`@larksuiteoapi/node-sdk`、`dingtalk-stream`）。其余 16 个是零依赖适配器，基于 Node 自带的 `fetch`、`WebSocket`、`net`/`tls` 和 `crypto` 实现。
+
+> [!NOTE]
+> `weixin` 是**个人微信**，通过腾讯 iLink Bot API 接入（与腾讯官方 `openclaw-weixin` 插件使用同一后端）。运行 `pnpm cli weixin-login` 并用微信扫码即可。**仅支持私聊**：iLink 机器人账号收不到普通群聊消息。企业微信自建应用请使用 `wecom`。
 
 > [!TIP]
 > 第一次用？**Telegram 上手最快**：一个 bot token，无需公网域名。所有平台的配置方法见 **[docs/QUICKSTART.md](docs/QUICKSTART.md)**。
@@ -427,6 +431,7 @@ pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
 pnpm cli send --channel telegram --to <chatId> "Hi"
+pnpm cli weixin-login [--save]    # 个人微信扫码登录（打印或保存 WEIXIN_* 配置）
 
 pnpm cli pair list | clear
 pnpm cli pair approve <CODE>
@@ -500,6 +505,7 @@ LOG_FORMAT=text                # text | json
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`，**或** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`，**或** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | `GOOGLECHAT_WEBHOOK_URL`、`GOOGLECHAT_ACCESS_TOKEN`、`GOOGLECHAT_VERIFICATION_TOKEN` 任选其一 | `GOOGLECHAT_AUDIENCE`（推荐）, `GOOGLECHAT_WEBHOOK_*` |
+| `weixin` | `WEIXIN_BOT_TOKEN`（由 `pnpm cli weixin-login` 获取） | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 每个平台也都支持 `<CHANNEL>_ALLOWED_USERS`，会与 `ALLOWED_SENDERS` 和已配对的发送者合并。
@@ -666,7 +672,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 44 test files
+pnpm test           # vitest, 51 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
@@ -679,7 +685,7 @@ CI 在 Ubuntu（Node 22 和 24）、macOS（Apple Silicon，Node 24）、Windows
 ```
 src/
 ├── acp/           # agy acp client, sessions, permissions, quota
-├── channels/      # 20 adapters + hub, registry, formatting, media
+├── channels/      # 21 adapters + hub, registry, formatting, media
 ├── gateway/       # router, turn executor, burst coalescing, progress, scheduler, store
 │   └── commands/  # session, system, loop and Photon slash commands
 ├── photon/        # iMessage adapter, formatting, staleness probe

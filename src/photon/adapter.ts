@@ -6,6 +6,7 @@ import {
   MAX_INBOUND_MEDIA_BYTES,
   readBinaryResponseWithinLimit,
 } from "../channels/media.js";
+import { isPrivateOrLoopbackHost, isPrivateOrReservedIp } from "../channels/utils.js";
 import {
   type Content,
   type ContentInput,
@@ -126,83 +127,7 @@ function resolveBackgroundPreset(input: string): (typeof PHOTON_BACKGROUND_PRESE
 const MAX_BACKGROUND_REDIRECTS = 3;
 const BACKGROUND_FETCH_TIMEOUT_MS = 15_000;
 
-/**
- * Checks whether a literal IPv4 or IPv6 address belongs to a loopback, private,
- * link-local, CGNAT, multicast, reserved, or IPv4-mapped private range.
- */
-export function isPrivateOrReservedIp(rawIp: string): boolean {
-  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
-  const version = net.isIP(ip);
-  if (version === 4) {
-    const octets = ip.split(".").map((part) => Number(part));
-    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b, c] = octets as [number, number, number, number];
-    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
-    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
-    if (a === 192 && b === 168) return true; // RFC 1918
-    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
-    if (a === 198 && (b === 18 || b === 19)) return true; // Benchmarking
-    if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-    if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-    return false;
-  }
-
-  if (version === 6) {
-    if (ip === "::" || ip === "::1" || /^0(?::0){7}$/.test(ip) || /^0(?::0){6}:0*1$/.test(ip)) {
-      return true;
-    }
-    // IPv4-mapped IPv6: dotted (::ffff:127.0.0.1) or hex (::ffff:7f00:1)
-    if (ip.startsWith("::ffff:")) {
-      const tail = ip.slice("::ffff:".length);
-      if (net.isIP(tail) === 4) {
-        return isPrivateOrReservedIp(tail);
-      }
-      const hexParts = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-      if (hexParts) {
-        const hi = Number.parseInt(hexParts[1]!, 16);
-        const lo = Number.parseInt(hexParts[2]!, 16);
-        const mappedV4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-        return isPrivateOrReservedIp(mappedV4);
-      }
-      return true;
-    }
-    if (ip.startsWith("64:ff9b:")) return true; // NAT64 well-known prefix
-    if (/^f[cd][0-9a-f]{0,2}:/.test(ip)) return true; // Unique local fc00::/7
-    if (/^fe[89ab][0-9a-f]{0,2}:/.test(ip)) return true; // Link-local fe80::/10
-    if (/^ff[0-9a-f]{0,2}:/.test(ip)) return true; // Multicast ff00::/8
-    if (ip.startsWith("2001:db8:")) return true; // Documentation
-    return false;
-  }
-
-  return true;
-}
-
-/**
- * Rejects loopback/private/link-local hosts so `/bg <https-url>` cannot be used
- * to probe internal network resources (SSRF).
- */
-function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (!host) {
-    return true;
-  }
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local") ||
-    host.endsWith(".internal")
-  ) {
-    return true;
-  }
-  if (net.isIP(host) !== 0) {
-    return isPrivateOrReservedIp(host);
-  }
-  return false;
-}
+export { isPrivateOrReservedIp };
 
 export interface BackgroundImageFetchDeps {
   lookup?: (
