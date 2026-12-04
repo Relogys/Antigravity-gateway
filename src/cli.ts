@@ -266,12 +266,12 @@ async function isPortAvailable(host: string, port: number): Promise<boolean> {
   });
 }
 
-async function runPairCommand(args: string[], dataDir: string): Promise<number> {
+export async function runPairCommand(args: string[], dataDir: string): Promise<number> {
   const sub = (args[0] ?? "").toLowerCase();
   const store = new GatewayStore(dataDir);
-  await store.load();
 
   if (sub === "list") {
+    await store.load();
     const pending = store.listPendingPairings();
     const approved = store.listApprovedSenders();
     console.log(`Approved senders (${approved.length}):`);
@@ -303,7 +303,7 @@ async function runPairCommand(args: string[], dataDir: string): Promise<number> 
       console.error("Usage: pnpm cli pair approve <CODE>");
       return 1;
     }
-    const result = await store.approvePairing(code);
+    const result = await store.mutateAtomic(() => store.approvePairing(code));
     if (result.ok) {
       console.log(`Approved sender: ${result.senderId}`);
       return 0;
@@ -325,13 +325,17 @@ async function runPairCommand(args: string[], dataDir: string): Promise<number> 
       console.error("Usage: pnpm cli pair revoke <sender>");
       return 1;
     }
-    const removed = await store.revokeApprovedSender(sender);
+    const removed = await store.mutateAtomic(() =>
+      store.revokeApprovedSender(sender),
+    );
     console.log(removed ? `Revoked sender: ${sender}` : `Sender not found: ${sender}`);
     return removed ? 0 : 1;
   }
 
   if (sub === "clear") {
-    const cleared = await store.clearPendingPairings();
+    const cleared = await store.mutateAtomic(() =>
+      store.clearPendingPairings(),
+    );
     console.log(`Cleared ${cleared} pending pairing(s).`);
     return 0;
   }
@@ -944,13 +948,20 @@ async function runImportCommand(args: string[], dataDir: string): Promise<number
 
   const parsed = JSON.parse(fs.readFileSync(resolved, "utf8")) as unknown;
   const store = new GatewayStore(dataDir);
-  await store.load();
-  const summary = await importGatewayBundle(store, parsed, {
+  if (dryRun) await store.load();
+  const importOptions = {
     dryRun,
     overwrite,
     includeAuth,
     remapCwd,
-  });
+  };
+  // Serialize the whole import with the running daemon (and other CLI writers)
+  // so its per-field saves cannot interleave with pairing changes.
+  const summary = dryRun
+    ? await importGatewayBundle(store, parsed, importOptions)
+    : await store.mutateAtomic(() =>
+        importGatewayBundle(store, parsed, importOptions),
+      );
 
   console.log(
     `${summary.dryRun ? "[DRY RUN] " : ""}Import summary (${resolved}):\n` +

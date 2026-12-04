@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Pairing approvals, revocations, and pending-code changes made by the CLI are visible to the running gateway without a restart and survive subsequent gateway writes.
 - Queued messages retain their sender, quote, reply target, and attachments, including image-only messages.
 - **Discord outbound messages no longer ping**: every message the gateway sends sets `allowedMentions: { parse: [] }`, so `@everyone`, `@here`, role or user mentions in agent output are rendered but never notify.
 - **Discord attachments that cannot be read are no longer dropped silently**: a failed download or an oversize file adds `[Attachment not received: <name> (too large | download failed)]` to the inbound text, so attachment-only messages still reach the agent (through the normal authorization and group gating) and it can tell the sender.
