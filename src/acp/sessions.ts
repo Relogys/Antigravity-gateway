@@ -17,12 +17,15 @@ import type {
   TurnActivitySnapshot,
 } from "../types.js";
 import { AgyAcpClient, type AcpPermissionHandler, type NewSessionInfo } from "./client.js";
+import { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
 import {
   PermissionManager,
   type PermissionDecision,
   type PermissionResolveActor,
   type PermissionResolveResult,
 } from "./permissions.js";
+
+export { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
 
 export interface AgyAcpClientLike {
   ensureStarted(): Promise<unknown>;
@@ -249,37 +252,107 @@ export function resolveModelSelection(
   return { ok: true, model: split.model, effort: effort ?? split.effort };
 }
 
-function isTransientTurnError(error: unknown): boolean {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code;
-    return TRANSIENT_TURN_ERROR_RE.test(
-      `${error.message} ${code !== undefined ? String(code) : ""}`,
-    );
-  }
-  return TRANSIENT_TURN_ERROR_RE.test(String(error));
+interface ExtractedErrorDetails {
+  message: string;
+  code?: string | number;
+  dataText: string;
+  combined: string;
 }
 
-function isStaleSessionError(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+function serializeErrorData(data: unknown): string {
+  if (data === undefined || data === null) {
+    return "";
+  }
+  if (typeof data === "string") {
+    return data;
+  }
+  try {
+    return JSON.stringify(data);
+  } catch {
+    return String(data);
+  }
+}
+
+export function extractErrorDetails(error: unknown): ExtractedErrorDetails {
+  if (error instanceof Error) {
+    const record = error as Error & { code?: unknown; data?: unknown };
+    const code =
+      typeof record.code === "number" || typeof record.code === "string"
+        ? record.code
+        : undefined;
+    const dataText = serializeErrorData(record.data);
+    const message = error.message || (code !== undefined ? `RPC error ${code}` : "");
+    const combined = [code !== undefined ? String(code) : "", message, dataText]
+      .filter(Boolean)
+      .join(" ");
+    return { message, code, dataText, combined };
+  }
+
+  if (error && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const nested =
+      record.error && typeof record.error === "object"
+        ? (record.error as Record<string, unknown>)
+        : undefined;
+    const rawCode = record.code !== undefined ? record.code : nested?.code;
+    const code =
+      typeof rawCode === "number" || typeof rawCode === "string" ? rawCode : undefined;
+    const rawMsg =
+      typeof record.message === "string"
+        ? record.message
+        : typeof nested?.message === "string"
+          ? nested.message
+          : "";
+    const rawData = record.data !== undefined ? record.data : nested?.data;
+    const dataText = serializeErrorData(rawData);
+    const message =
+      rawMsg ||
+      (code !== undefined ? `RPC error ${code}` : serializeErrorData(error)) ||
+      String(error);
+    const combined = [code !== undefined ? String(code) : "", message, dataText]
+      .filter(Boolean)
+      .join(" ");
+    return { message, code, dataText, combined };
+  }
+
+  const message = String(error);
+  return { message, dataText: "", combined: message };
+}
+
+export function isTransientTurnError(error: unknown): boolean {
+  return TRANSIENT_TURN_ERROR_RE.test(extractErrorDetails(error).combined);
+}
+
+export function isStaleSessionError(error: unknown): boolean {
+  const details = extractErrorDetails(error);
+  if (details.code === -32002 || String(details.code) === "-32002") {
+    return true;
+  }
+  if (typeof details.code === "string" && details.code.toLowerCase() === "not_found") {
+    return true;
+  }
+  const combined = details.combined.toLowerCase();
   return (
-    msg.includes("session not found") ||
-    msg.includes("unknown session") ||
-    msg.includes("invalid session") ||
-    msg.includes("session closed") ||
-    msg.includes("session expired") ||
-    msg.includes("not_found") ||
-    msg.includes("-32002")
+    combined.includes("session not found") ||
+    combined.includes("unknown session") ||
+    combined.includes("invalid session") ||
+    combined.includes("session closed") ||
+    combined.includes("session expired") ||
+    combined.includes("not_found") ||
+    combined.includes("-32002")
   );
 }
 
 function isCancellationLike(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error);
-  return /\b(cancel|cancelled|canceled|aborted)\b/i.test(msg);
+  return /\b(cancel|cancelled|canceled|aborted)\b/i.test(
+    extractErrorDetails(error).combined,
+  );
 }
 
-function conciseReason(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error);
-  return msg.split(/\r?\n/)[0]?.trim().slice(0, 200) || "unknown error";
+export function conciseReason(error: unknown): string {
+  const { message, dataText } = extractErrorDetails(error);
+  const base = message || dataText;
+  return base.split(/\r?\n/)[0]?.trim().slice(0, 200) || "unknown error";
 }
 
 function delayWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -362,7 +435,7 @@ export class AgyAgentBackend implements AgentBackend {
         info: {
           chatId,
           sessionId: "",
-          cwd: cwd ?? this.config.defaultCwd,
+          cwd: normalizeAcpCwd(cwd ?? this.config.defaultCwd),
           model: initialModel?.model,
           effort: this.config.defaultEffort ?? initialModel?.effort,
           approvalMode: this.config.approvalMode,
@@ -487,7 +560,7 @@ export class AgyAgentBackend implements AgentBackend {
   async getModelCatalog(): Promise<ModelCatalogEntry[]> {
     if (this.client.ensureCatalogLoaded) {
       try {
-        return await this.client.ensureCatalogLoaded(this.config.defaultCwd);
+        return await this.client.ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd));
       } catch {
         return this.client.getModelCatalog?.() ?? [];
       }
@@ -576,9 +649,10 @@ export class AgyAgentBackend implements AgentBackend {
     state: ChatSessionState,
     cwd: string,
   ): Promise<void> {
-    const created = await this.client.newSession(cwd);
+    const normalizedCwd = normalizeAcpCwd(cwd);
+    const created = await this.client.newSession(normalizedCwd);
     state.info.sessionId = created.sessionId;
-    state.info.cwd = cwd;
+    state.info.cwd = normalizedCwd;
 
     if (state.info.model) {
       await this.client.setConfigOption(
@@ -603,17 +677,84 @@ export class AgyAgentBackend implements AgentBackend {
     }
   }
 
+  private async applyTurnConfigWithSelfHeal(
+    state: ChatSessionState,
+    input: AgentTurnInput,
+    cwd: string,
+    createdFreshSession: boolean,
+  ): Promise<void> {
+    let desiredModel: string | undefined;
+    let desiredEffort: string | undefined;
+    if (input.model) {
+      const split = splitModelAndEffort(
+        input.model,
+        this.client.getAvailableBaseModels(),
+      );
+      desiredModel = split.model;
+      desiredEffort = input.effort ?? split.effort;
+    } else if (input.effort) {
+      desiredEffort = input.effort;
+    }
+
+    if (desiredModel === undefined && desiredEffort === undefined) {
+      return;
+    }
+
+    const needsModelUpdate =
+      desiredModel !== undefined &&
+      (!createdFreshSession || state.info.model !== desiredModel);
+    const needsEffortUpdate =
+      desiredEffort !== undefined &&
+      (!createdFreshSession || state.info.effort !== desiredEffort);
+
+    if (!needsModelUpdate && !needsEffortUpdate) {
+      return;
+    }
+
+    try {
+      if (needsModelUpdate && desiredModel !== undefined) {
+        await this.client.setConfigOption(state.info.sessionId, "model", desiredModel);
+        state.info.model = desiredModel;
+      }
+      if (needsEffortUpdate && desiredEffort !== undefined) {
+        await this.client.setConfigOption(
+          state.info.sessionId,
+          "thought_level",
+          desiredEffort,
+        );
+        state.info.effort = desiredEffort;
+      }
+    } catch (err) {
+      if (!isStaleSessionError(err)) {
+        throw err;
+      }
+      const deadId = state.info.sessionId;
+      console.warn(
+        `[acp] Session ${deadId.slice(0, 12)} stale during config update (${conciseReason(err)}); creating a fresh session.`,
+      );
+      state.info.sessionId = "";
+      if (desiredModel !== undefined) {
+        state.info.model = desiredModel;
+      }
+      if (desiredEffort !== undefined) {
+        state.info.effort = desiredEffort;
+      }
+      await this.createAndConfigureSession(state, cwd);
+    }
+  }
+
   private async executeTurn(
     state: ChatSessionState,
     input: AgentTurnInput,
     activity: TurnActivitySnapshot,
     abortSignal: AbortSignal,
   ): Promise<AgentTurnResult> {
-    const cwd = input.cwd || state.info.cwd || this.config.defaultCwd;
+    const cwd = normalizeAcpCwd(input.cwd || state.info.cwd || this.config.defaultCwd);
     if (input.approvalMode) {
       state.info.approvalMode = input.approvalMode;
     }
 
+    let createdFreshSession = false;
     if (input.sessionId && input.sessionId !== state.info.sessionId) {
       try {
         await this.client.loadSession(input.sessionId, cwd);
@@ -627,31 +768,18 @@ export class AgyAgentBackend implements AgentBackend {
         console.warn(
           `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
         );
+        state.info.sessionId = "";
         await this.createAndConfigureSession(state, cwd);
+        createdFreshSession = true;
       }
-    } else if (!state.info.sessionId || state.info.cwd !== cwd) {
+    } else if (!state.info.sessionId || !isSameAcpCwd(state.info.cwd, cwd)) {
+      state.info.sessionId = "";
       await this.createAndConfigureSession(state, cwd);
+      createdFreshSession = true;
     }
 
-    if (input.model) {
-      const split = splitModelAndEffort(
-        input.model,
-        this.client.getAvailableBaseModels(),
-      );
-      await this.client.setConfigOption(state.info.sessionId, "model", split.model);
-      state.info.model = split.model;
-      const eff = input.effort ?? split.effort;
-      if (eff) {
-        await this.client.setConfigOption(state.info.sessionId, "thought_level", eff);
-        state.info.effort = eff;
-      }
-    } else if (input.effort) {
-      await this.client.setConfigOption(
-        state.info.sessionId,
-        "thought_level",
-        input.effort,
-      );
-      state.info.effort = input.effort;
+    if (input.model || input.effort) {
+      await this.applyTurnConfigWithSelfHeal(state, input, cwd, createdFreshSession);
     }
 
     const permissionHandler: AcpPermissionHandler = async (req) => {
@@ -735,12 +863,16 @@ export class AgyAgentBackend implements AgentBackend {
     let recoveredStaleSession = false;
     for (;;) {
       try {
-        return await this.client.prompt(state.info.sessionId, {
+        const result = await this.client.prompt(state.info.sessionId, {
           text: input.text,
           attachments: input.attachments,
           callbacks: wrappedCallbacks,
           permissionHandler,
         });
+        return {
+          ...result,
+          sessionId: result.sessionId || state.info.sessionId,
+        };
       } catch (error) {
         const aborted = abortSignal.aborted;
         if (
@@ -752,8 +884,10 @@ export class AgyAgentBackend implements AgentBackend {
           // Active in-memory session was evicted/pruned upstream before any output streamed:
           // recreate the session once and retry seamlessly instead of wedging the chat.
           recoveredStaleSession = true;
+          const deadId = state.info.sessionId;
+          state.info.sessionId = "";
           console.warn(
-            `[acp] Active session ${state.info.sessionId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
+            `[acp] Active session ${deadId.slice(0, 12)} became stale (${conciseReason(error)}); recreating and retrying once.`,
           );
           await this.createAndConfigureSession(state, cwd);
           continue;
@@ -836,16 +970,55 @@ export class AgyAgentBackend implements AgentBackend {
   }
 
   async listSessions(cwd?: string): Promise<AcpSessionSummary[]> {
-    return this.client.listSessions(cwd ?? this.config.defaultCwd);
+    return this.client.listSessions(normalizeAcpCwd(cwd ?? this.config.defaultCwd));
   }
 
   async attachSession(chatId: string, sessionId: string, cwd: string): Promise<void> {
-    const state = this.getOrCreateChatState(chatId, cwd);
+    const normalizedCwd = normalizeAcpCwd(cwd);
+    const state = this.getOrCreateChatState(chatId, normalizedCwd);
     this.permissions.cancelAllForChat(chatId);
-    await this.client.loadSession(sessionId, cwd);
+    try {
+      await this.client.loadSession(sessionId, normalizedCwd);
+    } catch (err) {
+      if (isStaleSessionError(err)) {
+        if (state.info.sessionId === sessionId) {
+          state.info.sessionId = "";
+        }
+        throw new Error(
+          `Session not found or expired (${sessionId.slice(0, 12)}): ${conciseReason(err)}`,
+        );
+      }
+      if (err instanceof Error) {
+        throw err;
+      }
+      throw new Error(conciseReason(err));
+    }
     state.info.sessionId = sessionId;
-    state.info.cwd = cwd;
+    state.info.cwd = normalizedCwd;
     state.info.updatedAt = Date.now();
+  }
+
+  private async applyLiveConfigOption(
+    state: ChatSessionState,
+    configId: string,
+    value: string,
+  ): Promise<boolean> {
+    if (!state.info.sessionId) {
+      return false;
+    }
+    try {
+      await this.client.setConfigOption(state.info.sessionId, configId, value);
+      return true;
+    } catch (err) {
+      if (!isStaleSessionError(err)) {
+        throw err;
+      }
+      console.warn(
+        `[acp] Session ${state.info.sessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
+      );
+      state.info.sessionId = "";
+      return false;
+    }
   }
 
   async setConfigOption(
@@ -863,18 +1036,14 @@ export class AgyAgentBackend implements AgentBackend {
     }
     state.info.updatedAt = Date.now();
 
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(state.info.sessionId, configId, value);
-    }
+    await this.applyLiveConfigOption(state, configId, value);
   }
 
   async setMode(chatId: string, modeId: string): Promise<void> {
     const state = this.getOrCreateChatState(chatId);
     state.info.mode = modeId;
     state.info.updatedAt = Date.now();
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(state.info.sessionId, "mode", modeId);
-    }
+    await this.applyLiveConfigOption(state, "mode", modeId);
   }
 
   async setModel(
@@ -885,9 +1054,9 @@ export class AgyAgentBackend implements AgentBackend {
 
     let catalog = this.client.getModelCatalog?.() ?? [];
     if (catalog.length === 0 && this.client.ensureCatalogLoaded) {
-      catalog = await this.client.ensureCatalogLoaded(this.config.defaultCwd).catch(
-        () => [],
-      );
+      catalog = await this.client
+        .ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd))
+        .catch(() => []);
     }
 
     const resolved = resolveModelSelection(
@@ -906,19 +1075,13 @@ export class AgyAgentBackend implements AgentBackend {
     }
     state.info.updatedAt = Date.now();
 
-    if (state.info.sessionId) {
-      await this.client.setConfigOption(
-        state.info.sessionId,
-        "model",
-        resolved.model,
-      );
-      if (resolved.effort) {
-        await this.client.setConfigOption(
-          state.info.sessionId,
-          "thought_level",
-          resolved.effort,
-        );
-      }
+    const appliedModel = await this.applyLiveConfigOption(
+      state,
+      "model",
+      resolved.model,
+    );
+    if (appliedModel && resolved.effort) {
+      await this.applyLiveConfigOption(state, "thought_level", resolved.effort);
     }
 
     const result: { model: string; effort?: string; label?: string } = {

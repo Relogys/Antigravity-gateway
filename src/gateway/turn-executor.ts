@@ -1,3 +1,5 @@
+import { normalizeAcpCwd } from "../acp/paths.js";
+import { extractErrorDetails } from "../acp/sessions.js";
 import { stripIdeFileLinks } from "../channels/format.js";
 import { senderKeyFor, type GatewayConfig } from "../config.js";
 import {
@@ -71,7 +73,7 @@ export interface TurnExecutorHost {
 }
 
 function isCancellationError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = extractErrorDetails(err).combined;
   return /\b(cancel|cancelled|canceled|aborted)\b/i.test(msg);
 }
 
@@ -235,7 +237,7 @@ export class TurnExecutor {
     }
 
     const stored = this.host.store.getSession(chatId);
-    const cwd = options.overrideCwd ?? this.host.resolveDefaultCwd(chatId);
+    const cwd = normalizeAcpCwd(options.overrideCwd ?? this.host.resolveDefaultCwd(chatId));
     const approvalMode = this.host.getChatApprovalMode(chatId);
     const model = stored?.model ?? this.host.config.defaultModel;
     const effort = stored?.effort ?? this.host.config.defaultEffort;
@@ -609,7 +611,15 @@ export class TurnExecutor {
       }
 
       if (!wasResetDuringTurn && !wasUserCancelled) {
-        const message = err instanceof Error ? err.message : String(err);
+        if (!isLoop && stored?.sessionId) {
+          const liveSession = this.host.backend.getSessionInfo?.(chatId);
+          if (liveSession && liveSession.sessionId !== stored.sessionId) {
+            await this.host
+              .ensureSessionRecord(chatId, { sessionId: liveSession.sessionId })
+              .catch(() => {});
+          }
+        }
+        const message = extractErrorDetails(err).message || String(err);
         await liveProgress?.finish("failed", message);
         this.host.recordError(message);
         if (
