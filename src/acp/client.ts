@@ -86,6 +86,7 @@ const SENSITIVE_ENV_PREFIXES = [
   "ONEBOT_",
   "WEBHOOK_",
   "WECOM_",
+  "WEIXIN_",
   "QQBOT_",
   "MATRIX_",
   "MATTERMOST_",
