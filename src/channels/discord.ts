@@ -564,7 +564,16 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     if (this.commandsSynced && key === this.lastCommandKey) {
       return;
     }
-    await this.syncNativeCommands().catch((err) => this.noteError(err));
+    await this.syncNativeCommands().catch((err) => {
+      this.noteError(err);
+      // A failed update leaves the picker stale; ACP may never emit another
+      // `available_commands_update`, so drive the same bounded retry as the
+      // initial-ready path instead of waiting for a later one.
+      const client = this.client;
+      if (client) {
+        this.scheduleCommandResync(client, 0);
+      }
+    });
   }
 
   private async handleInteraction(

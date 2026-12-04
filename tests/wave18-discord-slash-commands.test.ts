@@ -281,6 +281,27 @@ describe("Discord native command adapter", () => {
     expect(adapter.isConnected()).toBe(false);
   });
 
+  it("retries a failed update after the first sync already succeeded", async () => {
+    const { client, adapter } = await started(makeConfig());
+    expect(client.sets).toHaveLength(1);
+    const firstKey = (client.sets[0]!.commands as any[]).map((c) => c.name).join(",");
+
+    // A changed set that fails once must still land: ACP may never emit again.
+    client.failSets = 1;
+    await adapter.updateAdvertisedCommands(["frobnicate"]);
+    expect(client.sets).toHaveLength(1);
+    expect(adapter.getStats().lastError).toBe("Discord API unavailable");
+
+    await waitFor(
+      () =>
+        client.sets.length === 2 &&
+        (client.sets[1]!.commands as any[]).some((c) => c.name === "frobnicate"),
+      4000,
+    );
+    expect((client.sets[1]!.commands as any[]).map((c) => c.name).join(",")).not.toBe(firstKey);
+    await adapter.stop();
+  });
+
   it("registers commands when login reports an already-ready client", async () => {
     // A reconnect fast path: the client is already up, so `clientReady` never
     // fires and `start()` must still register the picker itself.

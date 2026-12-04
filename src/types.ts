@@ -84,11 +84,19 @@ export interface ChannelCapabilities {
   readonly reactions?: boolean;
   /** Optional explicit override for live message editing (otherwise inferred from `typeof adapter.editMessage === "function"`). */
   readonly editMessage?: boolean;
+  /** Extensions the adapter renders as a voice bubble (a distinct form from a plain audio file). */
+  readonly voiceExtensions?: readonly string[];
 }
 
 /** Fully resolved capabilities (declarations merged with runtime method reflection). */
 export interface ResolvedChannelCapabilities {
   readonly outboundMedia: readonly OutboundMediaCategory[];
+  /**
+   * Extensions this channel sends as a voice bubble. The voice bubble is a
+   * distinct outbound form, so its extensions stay blocked unless `voice` is
+   * allowed, even when the same extension is also a plain audio file.
+   */
+  readonly voiceExtensions?: readonly string[];
   readonly messageEffects: boolean;
   readonly reactions: boolean;
   readonly editMessage: boolean;

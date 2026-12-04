@@ -418,6 +418,12 @@ export interface OutboundMediaPolicy {
   readonly allowedCategories: readonly OutboundMediaCategory[];
   /** Explicit extension allowlist; `["*"]` accepts any extension. */
   readonly allowedExtensions?: readonly string[];
+  /**
+   * Extensions the channel renders as a voice bubble rather than a plain audio
+   * file. They are only sent when `voice` itself is allowed, since the bubble is
+   * a different outbound form from an audio attachment.
+   */
+  readonly voiceExtensions?: readonly string[];
 }
 
 /** Intersect channel-declared categories with `OUTBOUND_MEDIA_ALLOW_TYPES`. */
@@ -437,7 +443,10 @@ export function getEffectiveOutboundMediaCategories(
 
 /** Build a policy row from resolved channel capabilities plus live config. */
 export function buildOutboundMediaPolicy(
-  capabilities: { readonly outboundMedia: readonly OutboundMediaCategory[] },
+  capabilities: {
+    readonly outboundMedia: readonly OutboundMediaCategory[];
+    readonly voiceExtensions?: readonly string[];
+  },
   config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
 ): OutboundMediaPolicy {
   return {
@@ -446,7 +455,21 @@ export function buildOutboundMediaPolicy(
       config,
     ),
     allowedExtensions: config.outboundMediaAllowExtensions,
+    voiceExtensions: capabilities.voiceExtensions,
   };
+}
+
+/**
+ * The outbound form a file takes on a channel. For passive files this is the
+ * extension's category; Photon additionally turns `.m4a`/`.caf` into a voice
+ * bubble, so the decision is made on what is actually sent rather than on
+ * which categories happen to share an extension.
+ */
+export interface OutboundMediaTarget {
+  /** Effective output kind; `other` is any extension no category claims. */
+  readonly category: OutboundMediaCategory | "other";
+  /** Multiple categories claim this extension (e.g. `.m4a` in audio and voice). */
+  readonly ambiguous: boolean;
 }
 
 function categoriesForExtension(ext: string): OutboundMediaCategory[] {
@@ -460,6 +483,34 @@ function categoriesForExtension(ext: string): OutboundMediaCategory[] {
     }
   }
   return matches;
+}
+
+/**
+ * Resolve the effective output kind for `filePath`.
+ *
+ * An extension listed under several categories is only unambiguous when every
+ * category that claims it can express it the same way. `audio` and `voice`
+ * share `.m4a`/`.ogg`/`.opus`, and channels that render voice bubbles (Photon
+ * does for `.m4a`/`.caf`) put the file in a different attachment form than a
+ * plain audio file, so those are reported as `ambiguous` and the caller must
+ * require every claiming category to be permitted.
+ */
+export function resolveOutboundMediaTarget(
+  filePath: string,
+  policy?: Pick<OutboundMediaPolicy, "voiceExtensions">,
+): OutboundMediaTarget {
+  const ext = path.extname(path.resolve(expandHomeDir(filePath))).toLowerCase();
+  const categories = categoriesForExtension(ext);
+  // A channel that renders this extension as a voice bubble makes the output
+  // form `voice` regardless of which other category also claims it. This also
+  // covers a voice extension no category table lists (`.caf`).
+  if (policy?.voiceExtensions?.includes(ext)) {
+    return { category: "voice", ambiguous: false };
+  }
+  if (categories.length === 0) {
+    return { category: "other", ambiguous: false };
+  }
+  return { category: categories[0]!, ambiguous: categories.length > 1 };
 }
 
 /**
@@ -495,9 +546,20 @@ export function isAllowedOutboundMediaExtension(
   // allowed. An extension no category claims (`.ts`, `.json`, `.db`) counts as
   // `file`, so `OUTBOUND_MEDIA_ALLOW_TYPES=image` still blocks it under `*`.
   // Without `*` and without an explicit listing, such extensions stay blocked.
-  const knownCategories = categoriesForExtension(ext);
-  if (knownCategories.length > 0) {
-    return knownCategories.some((category) => policy.allowedCategories.includes(category))
+  //
+  // The check follows the *effective* output form. An extension several
+  // categories share (`.m4a` is both `audio` and `voice`) must satisfy all of
+  // them, and an extension the channel renders as a voice bubble is `voice`
+  // outright — otherwise `OUTBOUND_MEDIA_ALLOW_TYPES=audio` would still emit a
+  // voice message.
+  const target = resolveOutboundMediaTarget(resolved, policy);
+  if (target.category !== "other") {
+    const permitted = target.ambiguous
+      ? categoriesForExtension(ext).every((category) =>
+          policy.allowedCategories.includes(category),
+        )
+      : policy.allowedCategories.includes(target.category);
+    return permitted
       ? { allowed: true }
       : { allowed: false, reason: "category_not_allowed" };
   }

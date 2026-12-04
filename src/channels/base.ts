@@ -49,6 +49,9 @@ export function resolveAdapterCapabilities(
     outboundMedia: declared
       ? [...(declared.outboundMedia ?? [])]
       : [...ALL_OUTBOUND_MEDIA_CATEGORIES],
+    voiceExtensions: declared?.voiceExtensions
+      ? [...declared.voiceExtensions]
+      : undefined,
     messageEffects: declared?.messageEffects ?? nativePhotonSurface,
     reactions: declared?.reactions ?? typeof adapter?.react === "function",
     editMessage: declared?.editMessage ?? typeof adapter?.editMessage === "function",

@@ -701,6 +701,51 @@ describe("Wave 18 — Auto-Declared Channel Capabilities & Configurable Outbound
     ).toEqual(["image"]);
   });
 
+  it("does not emit a Photon voice bubble under an audio-only policy", async () => {
+    const root = await makeTempDir();
+    const audioOnly = loadConfig(
+      { OUTBOUND_MEDIA_ALLOW_TYPES: "audio" },
+      { loadDotenv: false },
+    );
+    const caps = {
+      outboundMedia: ["image", "audio", "voice", "video", "file"] as const,
+      voiceExtensions: [".m4a", ".caf"],
+    };
+    const policy = buildOutboundMediaPolicy(caps, audioOnly);
+
+    // `.m4a` is both `audio` and `voice`; Photon renders it as a voice bubble,
+    // so an audio-only policy must refuse it rather than send the bubble.
+    expect(isAllowedOutboundMediaExtension(path.join(root, "note.m4a"), policy)).toEqual({
+      allowed: false,
+      reason: "category_not_allowed",
+    });
+    expect(isAllowedOutboundMediaExtension(path.join(root, "note.caf"), policy)).toEqual({
+      allowed: false,
+      reason: "category_not_allowed",
+    });
+    // A plain audio file still goes out; an audio-only policy is not a veto.
+    expect(isAllowedOutboundMediaExtension(path.join(root, "song.mp3"), policy).allowed).toBe(true);
+    expect(isAllowedOutboundMediaExtension(path.join(root, "song.wav"), policy).allowed).toBe(true);
+
+    // Allow voice and the same file is permitted.
+    const withVoice = buildOutboundMediaPolicy(
+      caps,
+      loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "audio,voice" }, { loadDotenv: false }),
+    );
+    expect(isAllowedOutboundMediaExtension(path.join(root, "note.m4a"), withVoice).allowed).toBe(true);
+
+    // `extractOutboundMedia` blocks it end to end and strips the directive.
+    const res = extractOutboundMedia(
+      `voice\nMEDIA:${path.join(root, "note.m4a")}`,
+      root,
+      [],
+      policy,
+    );
+    expect(res.mediaPaths).toEqual([]);
+    expect(res.blockedCount).toBe(1);
+    expect(res.cleanText).toBe("voice");
+  });
+
   it("rejects an unknown OUTBOUND_MEDIA_ALLOW_TYPES category instead of widening to all", () => {
     expect(() => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "imgae" }, { loadDotenv: false })).toThrow(
       /OUTBOUND_MEDIA_ALLOW_TYPES: unknown category imgae/,

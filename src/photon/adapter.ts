@@ -355,6 +355,9 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   readonly name = "photon";
   readonly capabilities: ChannelCapabilities = {
     outboundMedia: ["image", "audio", "voice", "video", "file"],
+    // `isAudioVoiceAttachment` sends these as a voice bubble, not as a plain
+    // audio file, so they must not pass an audio-only media policy.
+    voiceExtensions: [".m4a", ".caf"],
     messageEffects: true,
   };
 
