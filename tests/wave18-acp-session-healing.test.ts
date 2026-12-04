@@ -71,6 +71,8 @@ class HealingMockAcpClient implements AgyAcpClientLike {
   calls: Array<{ method: string; args: unknown[] }> = [];
   loadSessionError?: unknown;
   setConfigError?: (sessionId: string, configId: string, value: string) => unknown;
+  /** Optional hold before `newSession` answers, to interleave a `/stop`. */
+  newSessionGate?: () => Promise<void> | undefined;
   /** Optional hold before `setConfigOption` answers, to interleave a concurrent heal. */
   setConfigGate?: (sessionId: string, configId: string, value: string) => Promise<void> | undefined;
   promptHandler?: (
@@ -91,6 +93,7 @@ class HealingMockAcpClient implements AgyAcpClientLike {
   async stop(): Promise<void> {}
 
   async newSession(cwd: string): Promise<NewSessionInfo> {
+    await this.newSessionGate?.();
     this.sessionSeq += 1;
     const sessionId = `fresh-${this.sessionSeq}`;
     this.calls.push({ method: "newSession", args: [cwd, sessionId] });
@@ -636,6 +639,44 @@ describe("Session mutation serialization and config apply status (C1/C2)", () =>
       client.calls.filter((c) => c.method === "setConfigOption" && c.args[1] === "mode")
         .map((c) => c.args[0]),
     ).toEqual(["fresh-1"]);
+  });
+
+  it("C1/C2: /stop during queued stale-session recovery sends no second prompt", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+
+    let promptCalls = 0;
+    client.promptHandler = async (sid) => {
+      promptCalls += 1;
+      if (promptCalls === 1) {
+        throw { code: -32002, message: "Session not found: fresh-1" };
+      }
+      return { sessionId: sid, text: "should not be sent", stopReason: "end_turn" };
+    };
+    const hold = deferred();
+    let newSessionCalls = 0;
+    client.newSessionGate = () => {
+      newSessionCalls += 1;
+      // Only hold the *recovery* session creation, not the initial one.
+      return newSessionCalls > 1 ? hold.promise : undefined;
+    };
+
+    const turn = backend.sendTurn({ chatId: "chat-stop", cwd: root, text: "boot" });
+    // Wait until the stale recovery is waiting on newSession().
+    for (let i = 0; i < 100 && newSessionCalls < 2; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(promptCalls).toBe(1);
+    expect(newSessionCalls).toBe(2);
+
+    // `/stop` aborts the turn while recovery is still in flight.
+    await backend.cancelTurn("chat-stop");
+    hold.resolve();
+
+    await expect(turn).rejects.toThrow(/Turn cancelled/);
+    expect(promptCalls).toBe(1);
+    expect(client.calls.filter((c) => c.method === "prompt")).toHaveLength(1);
   });
 
   it("C1: a stale error clears only the session that actually failed", async () => {

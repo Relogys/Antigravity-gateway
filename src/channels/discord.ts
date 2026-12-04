@@ -292,14 +292,26 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     // One total budget for readiness plus every command-sync generation.
     const startDeadlineAt = Date.now() + this.readyTimeoutMs;
     let readyHandled = false;
+    let startupInvalidated = false;
+    /** Drop all listeners from a client we have decided not to use. */
+    const invalidate = () => {
+      startupInvalidated = true;
+      const removable = client as { removeAllListeners?: () => void };
+      try {
+        removable.removeAllListeners?.();
+      } catch {
+        // Some client implementations do not expose EventEmitter methods.
+      }
+    };
 
     const onReady = () => {
-      if (readyHandled) {
-        return; // `isReady()` plus a late `clientReady` must not sync twice
+      // A late `clientReady` from a timed-out, stopped or replaced client must
+      // not reconnect the adapter or start syncing commands on a dead client.
+      if (readyHandled || startupInvalidated || this.client !== client) {
+        return;
       }
       readyHandled = true;
       this.readyFired = true;
-      this.setConnected(true);
       this.setConnected(true);
       // A rejected registration leaves the adapter unsynced; the background
       // retry and the next advertised-command update re-register it, rather
@@ -353,6 +365,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
         },
       );
     if (!(await awaitUntil(loginDone, startDeadlineAt))) {
+      invalidate();
       this.cancelReadyWait?.();
       this.noteError(new Error("Discord login timed out"));
       // Cleanup is best-effort and must not introduce another unbounded await.
@@ -362,6 +375,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       return;
     }
     if (loginError !== undefined) {
+      invalidate();
       this.cancelReadyWait?.();
       this.noteError(loginError);
       this.client = undefined;
@@ -374,6 +388,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       throw loginError;
     }
     if (!this.client) {
+      invalidate();
       this.cancelReadyWait?.();
       return;
     }

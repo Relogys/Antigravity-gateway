@@ -326,6 +326,26 @@ describe("Discord native command adapter", () => {
     await adapter.stop();
   });
 
+  it("C3: a late clientReady cannot revive a client discarded after login timeout", async () => {
+    const client = new FakeClient();
+    client.hangLogin = true;
+    const adapter = new DiscordChannelAdapter(makeConfig(), {
+      clientFactory: () => client,
+      download: async () => Buffer.from(""),
+      readyTimeoutMs: 80,
+    });
+    await adapter.start(() => {});
+    expect(adapter.getStats().lastError).toMatch(/login timed out/);
+
+    // A clientReady event queued just before cleanup must not reconnect the
+    // adapter or register commands on the discarded client.
+    client.emit("clientReady");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(adapter.isConnected()).toBe(false);
+    expect(client.sets).toHaveLength(0);
+    expect(adapter.getStats().lastError).toMatch(/login timed out/);
+  });
+
   it("C3: a never-settling login returns within the startup budget", async () => {
     const client = new FakeClient();
     client.hangLogin = true;

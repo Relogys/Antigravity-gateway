@@ -913,12 +913,22 @@ export class AgyAgentBackend implements AgentBackend {
           );
           await enqueue(state, async () => {
             // A config command may have queued behind this turn's mutation;
-            // only clear if the dead id is still the live one.
+            // only clear if the dead id is still the live one. A `/stop` may
+            // have arrived while we waited for our turn: do not recreate a
+            // session for a prompt that must never be sent.
+            if (abortSignal.aborted) {
+              return;
+            }
             if (state.info.sessionId === deadId) {
               state.info.sessionId = "";
             }
             await this.createAndConfigureSession(state, cwd);
           });
+          // Cancellation can also land while the queued recovery is running.
+          // Re-check immediately before retrying so no second prompt is sent.
+          if (abortSignal.aborted) {
+            throw new Error(`Turn cancelled: ${conciseReason(error)}`);
+          }
           continue;
         }
         const canRetry =
