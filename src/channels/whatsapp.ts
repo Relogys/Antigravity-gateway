@@ -6,6 +6,7 @@ import type { GatewayConfig, WhatsAppConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundAttachment,
@@ -187,6 +188,9 @@ class HttpError extends Error {
 
 export class WhatsAppChannelAdapter extends BaseChannelAdapter {
   readonly name = "whatsapp";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "video", "file"],
+  };
 
   private readonly whatsappConfig: WhatsAppConfig;
   private readonly fetchImpl: typeof fetch;

@@ -4,6 +4,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundMessage,
@@ -170,6 +171,9 @@ function decodeSlackText(text: string): string {
 
 export class SlackChannelAdapter extends BaseChannelAdapter {
   readonly name = "slack";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+  };
 
   private readonly botToken: string;
   private readonly appToken: string;

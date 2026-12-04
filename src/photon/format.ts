@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stripIdeFileLinks } from "../channels/format.js";
-import { normalizeSenderId } from "../config.js";
+import { normalizeSenderId, type GatewayConfig } from "../config.js";
+import type { OutboundMediaCategory } from "../types.js";
 
 /** iOS Messages folds long bubbles behind a `>` chevron past this size. */
 export const DEFAULT_PHOTON_MAX_CHUNK_CHARS = 1600;
@@ -382,28 +383,180 @@ export function buildDefaultMediaAllowDirs(
 }
 
 /**
+ * Built-in safe extensions per outbound media category. Anything outside this
+ * map (`.ts`, `.js`, `.json`, `.db`, `.sh`, `.exe`, ...) is blocked unless the
+ * operator opts in explicitly via `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` or `*`.
+ */
+export const DEFAULT_MEDIA_EXTENSIONS: Readonly<
+  Record<OutboundMediaCategory, readonly string[]>
+> = {
+  image: [".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".avif", ".tif", ".tiff"],
+  audio: [".mp3", ".wav", ".ogg", ".opus", ".aac", ".flac", ".m4a"],
+  voice: [".m4a", ".ogg", ".opus", ".amr"],
+  video: [".mp4", ".mov", ".webm", ".m4v", ".mkv"],
+  file: [
+    ".pdf",
+    ".txt",
+    ".md",
+    ".csv",
+    ".tsv",
+    ".rtf",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".ppt",
+    ".pptx",
+    ".zip",
+    ".tar",
+    ".gz",
+  ],
+};
+
+export interface OutboundMediaPolicy {
+  /** Categories both the channel and configuration allow (`[]` = media disabled). */
+  readonly allowedCategories: readonly OutboundMediaCategory[];
+  /** Explicit extension allowlist; `["*"]` accepts any extension. */
+  readonly allowedExtensions?: readonly string[];
+}
+
+/** Intersect channel-declared categories with `OUTBOUND_MEDIA_ALLOW_TYPES`. */
+export function getEffectiveOutboundMediaCategories(
+  channelCategories: readonly OutboundMediaCategory[],
+  config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
+): OutboundMediaCategory[] {
+  if (channelCategories.length === 0) {
+    return [];
+  }
+  const configured = config.outboundMediaAllowTypes;
+  if (!configured) {
+    return [...channelCategories];
+  }
+  return channelCategories.filter((category) => configured.includes(category));
+}
+
+/** Build a policy row from resolved channel capabilities plus live config. */
+export function buildOutboundMediaPolicy(
+  capabilities: { readonly outboundMedia: readonly OutboundMediaCategory[] },
+  config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
+): OutboundMediaPolicy {
+  return {
+    allowedCategories: getEffectiveOutboundMediaCategories(
+      capabilities.outboundMedia,
+      config,
+    ),
+    allowedExtensions: config.outboundMediaAllowExtensions,
+  };
+}
+
+function categoriesForExtension(ext: string): OutboundMediaCategory[] {
+  const matches: OutboundMediaCategory[] = [];
+  for (const [category, extensions] of Object.entries(DEFAULT_MEDIA_EXTENSIONS) as [
+    OutboundMediaCategory,
+    readonly string[],
+  ][]) {
+    if (extensions.includes(ext)) {
+      matches.push(category);
+    }
+  }
+  return matches;
+}
+
+/**
+ * Decide whether an outbound media file may be attached under `policy`.
+ * Sensitive paths (`.env`, `.ssh`, keys, credentials, transcripts) are always
+ * rejected first, even with `*`. Without a policy the check is permissive
+ * (legacy behaviour; sensitive-path screening still happens during extraction).
+ */
+export function isAllowedOutboundMediaExtension(
+  filePath: string,
+  policy?: OutboundMediaPolicy,
+): { allowed: boolean; reason?: string } {
+  const resolved = path.resolve(expandHomeDir(filePath));
+  if (isSensitiveMediaPath(resolved)) {
+    return { allowed: false, reason: "sensitive_path" };
+  }
+  if (!policy) {
+    return { allowed: true };
+  }
+  if (policy.allowedCategories.length === 0) {
+    return { allowed: false, reason: "channel_unsupported" };
+  }
+
+  const ext = path.extname(resolved).toLowerCase();
+  const configured = policy.allowedExtensions;
+  if (configured) {
+    if (configured.includes("*")) {
+      return { allowed: true };
+    }
+    if (!configured.includes(ext)) {
+      return { allowed: false, reason: "extension_not_allowed" };
+    }
+    const knownCategories = categoriesForExtension(ext);
+    const compatible = knownCategories.some((category) =>
+      policy.allowedCategories.includes(category),
+    );
+    return knownCategories.length > 0 && !compatible
+      ? { allowed: false, reason: "category_not_allowed" }
+      : { allowed: true };
+  }
+
+  const knownCategories = categoriesForExtension(ext);
+  if (knownCategories.length > 0) {
+    const compatible = knownCategories.some((category) =>
+      policy.allowedCategories.includes(category),
+    );
+    return compatible
+      ? { allowed: true }
+      : { allowed: false, reason: "category_not_allowed" };
+  }
+  const safeUnion = new Set(
+    policy.allowedCategories.flatMap((category) => DEFAULT_MEDIA_EXTENSIONS[category]),
+  );
+  return safeUnion.has(ext)
+    ? { allowed: true }
+    : { allowed: false, reason: "unsafe_extension" };
+}
+
+/**
  * Extract `MEDIA:<path>` directives from outbound agent text while blocking
  * sensitive secret paths (`.env`, `.ssh`, private keys, transcripts) and paths
- * outside the allowed roots.
+ * outside the allowed roots. When `policy` is supplied, the file type must also
+ * be permitted by the channel + configuration media policy.
  *
  * Leading `~/` and `~\` targets expand against the user home directory. When
  * `allowedRoot` and/or `extraAllowedRoots` are provided, a target must live
  * inside at least one of them; existing targets are additionally verified via
- * `realpath` so symlinks cannot escape the allowed roots.
+ * `realpath` so symlinks cannot escape the allowed roots. Every directive is
+ * stripped from `cleanText` whether or not it was accepted; blocked directives
+ * increment `blockedCount` and add a sanitized reason (never the raw path).
  */
 export function extractOutboundMedia(
   text: string,
   allowedRoot?: string,
   extraAllowedRoots?: readonly string[],
-): { cleanText: string; mediaPaths: string[] } {
+  policy?: OutboundMediaPolicy,
+): {
+  cleanText: string;
+  mediaPaths: string[];
+  blockedCount: number;
+  blockedReasons: string[];
+} {
   if (!text) {
-    return { cleanText: "", mediaPaths: [] };
+    return { cleanText: "", mediaPaths: [], blockedCount: 0, blockedReasons: [] };
   }
 
   const mediaPaths: string[] = [];
   const seen = new Set<string>();
+  const blockedReasons = new Set<string>();
+  let blockedCount = 0;
   const baseDir = allowedRoot ? path.resolve(allowedRoot) : process.cwd();
   const allowedRoots = collectAllowedRoots(allowedRoot, extraAllowedRoots);
+  const block = (reason: string): string => {
+    blockedCount += 1;
+    blockedReasons.add(reason);
+    return "";
+  };
 
   const stripped = text.replace(
     MEDIA_DIRECTIVE_RE,
@@ -419,14 +572,14 @@ export function extractOutboundMedia(
         : path.resolve(baseDir, expanded);
 
       if (isSensitiveMediaPath(resolved)) {
-        return "";
+        return block("sensitive_path");
       }
 
       if (
         allowedRoots.length > 0 &&
         !allowedRoots.some((root) => isWithinRoot(resolved, root))
       ) {
-        return "";
+        return block("outside_allowed_roots");
       }
 
       if (fs.existsSync(resolved)) {
@@ -437,10 +590,17 @@ export function extractOutboundMedia(
           real = resolved;
         }
         if (isSensitiveMediaPath(real)) {
-          return "";
+          return block("sensitive_path");
         }
         if (allowedRoots.length > 0 && !isWithinAnyRealRoot(real, allowedRoots)) {
-          return "";
+          return block("outside_allowed_roots");
+        }
+      }
+
+      if (policy) {
+        const verdict = isAllowedOutboundMediaExtension(resolved, policy);
+        if (!verdict.allowed) {
+          return block(verdict.reason ?? "extension_not_allowed");
         }
       }
 
@@ -460,5 +620,10 @@ export function extractOutboundMedia(
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  return { cleanText, mediaPaths };
+  return {
+    cleanText,
+    mediaPaths,
+    blockedCount,
+    blockedReasons: [...blockedReasons],
+  };
 }

@@ -477,6 +477,47 @@ describe("LINE channel", () => {
     expect(headers.Authorization).toBe(`Bearer ${LINE_TOKEN}`);
   });
 
+  it("falls back to push when /message/reply fails with HTTP 400 (expired/used replyToken)", async () => {
+    const calls: LineFetchCall[] = [];
+    const fetchImpl = (async (input: unknown, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url.endsWith("/v2/bot/message/reply")) {
+        return new Response(JSON.stringify({ message: "Invalid reply token" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ sentMessages: [{ id: "push-fallback-1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const { adapter, port, messages } = await startLine({
+      calls,
+      fetchImpl,
+      apiCalls: () => calls.filter((c) => c.url.startsWith("https://api.line.me/")),
+      contentCalls: () => calls.filter((c) => c.url.startsWith("https://api-data.line.me/")),
+    });
+    await postLineWebhook(port, {
+      destination: "Ubot",
+      events: [lineEvent({ message: { id: "m-rt-400", type: "text", text: "ping" } })],
+    });
+    await waitFor(() => messages.length === 1);
+
+    const result = await adapter.sendMessage({ chatId: "U123", text: "fallback reply" });
+    expect(result).toEqual({ messageId: "push-fallback-1" });
+    expect(calls.map((c) => c.url)).toEqual([
+      "https://api.line.me/v2/bot/message/reply",
+      "https://api.line.me/v2/bot/message/push",
+    ]);
+    expect(JSON.parse(String(calls[1]!.init?.body))).toEqual({
+      to: "U123",
+      messages: [{ type: "text", text: "fallback reply" }],
+    });
+  });
+
   it("surfaces LINE API send failures through lastError", async () => {
     const api = makeLineApi({ sendError: true });
     const { adapter } = await startLine(api);
@@ -499,9 +540,21 @@ describe("LINE channel", () => {
 class FakeIrcSocket extends EventEmitter implements IrcSocketLike {
   readonly written: string[] = [];
   destroyed = false;
+  autoWelcome = true;
+  private welcomed = false;
 
   write(data: string): boolean {
     this.written.push(data);
+    if (this.autoWelcome && !this.welcomed && data.startsWith("USER ")) {
+      this.welcomed = true;
+      const nickWrite = this.written.find((w) => w.startsWith("NICK "));
+      const nick = nickWrite ? nickWrite.slice(5).trim() : IRC_NICK;
+      queueMicrotask(() => {
+        if (!this.destroyed) {
+          this.feed(`:server 001 ${nick} :Welcome\r\n`);
+        }
+      });
+    }
     return true;
   }
 
@@ -527,11 +580,12 @@ class FakeIrcSocket extends EventEmitter implements IrcSocketLike {
   }
 }
 
-function makeIrcHarness() {
+function makeIrcHarness(options: { autoWelcome?: boolean } = {}) {
   const sockets: FakeIrcSocket[] = [];
   const tlsFlags: boolean[] = [];
   const factory: IrcSocketFactory = (_host, _port, useTls) => {
     const socket = new FakeIrcSocket();
+    socket.autoWelcome = options.autoWelcome ?? true;
     sockets.push(socket);
     tlsFlags.push(useTls);
     queueMicrotask(() => {
@@ -546,14 +600,15 @@ function makeIrcHarness() {
 
 async function startIrc(
   overrides: Partial<GatewayConfig> = {},
-  options: Partial<IrcAdapterOptions> = {},
+  options: Partial<IrcAdapterOptions> & { autoWelcome?: boolean } = {},
 ) {
-  const harness = makeIrcHarness();
+  const { autoWelcome, ...adapterOptions } = options;
+  const harness = makeIrcHarness({ autoWelcome });
   const adapter = new IrcChannelAdapter(makeConfig(overrides), {
     socketFactory: harness.factory,
     reconnectDelay: () => 1,
     startupTimeoutMs: 200,
-    ...options,
+    ...adapterOptions,
   });
   stops.push(() => adapter.stop());
   const messages = collector();
@@ -624,6 +679,9 @@ describe("parseIrcLine", () => {
     expect(parseIrcLine("   ")).toBeNull();
     expect(parseIrcLine(":prefixonly")).toBeNull();
     expect(parseIrcLine("@tags-only")).toBeNull();
+    expect(
+      parseIrcLine("@time=2020-01-01T00:00:00Z;msgid=msg-42 :nick!u@h PRIVMSG #c :hi"),
+    ).toMatchObject({ msgId: "msg-42", command: "PRIVMSG" });
   });
 });
 
@@ -634,19 +692,42 @@ describe("IRC channel", () => {
   });
 
   it("connects with TLS by default and registers NICK/USER", async () => {
-    const { socket, tlsFlags, adapter } = await startIrc();
+    const { socket, tlsFlags, adapter } = await startIrc({}, { autoWelcome: false, startupTimeoutMs: 30 });
     expect(tlsFlags).toEqual([true]);
-    expect(adapter.isConnected()).toBe(true);
+    expect(adapter.isConnected()).toBe(false);
     expect(socket.lines()).toEqual([
       `NICK ${IRC_NICK}`,
       `USER ${IRC_NICK} 0 * :Antigravity Gateway`,
     ]);
+    socket.feed(`:server 001 ${IRC_NICK} :Welcome\r\n`);
+    expect(adapter.isConnected()).toBe(true);
+  });
+
+  it("handles 433 nick collision with bounded retries and tracks the active nick", async () => {
+    const { socket, adapter, messages } = await startIrc({}, { autoWelcome: false, startupTimeoutMs: 30 });
+    expect(adapter.isConnected()).toBe(false);
+
+    socket.feed(`:server 433 * ${IRC_NICK} :Nickname is already in use\r\n`);
+    expect(socket.lines()).toContain(`NICK ${IRC_NICK}_`);
+    expect(adapter.isConnected()).toBe(false);
+
+    socket.feed(`:server 001 ${IRC_NICK}_ :Welcome\r\n`);
+    expect(adapter.isConnected()).toBe(true);
+    expect(socket.written).toContain("JOIN #general\r\n");
+
+    socket.feed(`:alice!u@h PRIVMSG ${IRC_NICK}_ :hello alt nick\r\n`);
+    socket.feed(`:${IRC_NICK}_!u@h PRIVMSG #general :self echo\r\n`);
+    await waitFor(() => messages.length === 1);
+    expect(messages[0]).toMatchObject({ chatId: "alice", text: "hello alt nick" });
   });
 
   it("uses a plain socket when tls is disabled and sends PASS before NICK", async () => {
-    const { socket, tlsFlags } = await startIrc({
-      irc: makeIrcConfig({ tls: false, password: "irc-test-password" }),
-    });
+    const { socket, tlsFlags } = await startIrc(
+      {
+        irc: makeIrcConfig({ tls: false, password: "irc-test-password" }),
+      },
+      { autoWelcome: false, startupTimeoutMs: 30 },
+    );
     expect(tlsFlags).toEqual([false]);
     expect(socket.lines()).toEqual([
       "PASS irc-test-password",
@@ -656,7 +737,7 @@ describe("IRC channel", () => {
   });
 
   it("answers PING with PONG and joins configured channels on 001", async () => {
-    const { socket } = await startIrc();
+    const { socket } = await startIrc({}, { autoWelcome: false, startupTimeoutMs: 30 });
     socket.feed("PING :ping-token-9\r\n");
     expect(socket.written).toContain("PONG :ping-token-9\r\n");
 
@@ -701,18 +782,21 @@ describe("IRC channel", () => {
     expect(messages.every((message) => message.chatId === "#general")).toBe(true);
   });
 
-  it("ignores self messages, unrelated DMs, and duplicate lines", async () => {
+  it("ignores self messages and unrelated DMs, allows repeated plain lines, and dedupes @msgid", async () => {
     const { socket, messages } = await startIrc();
     socket.feed(`:${IRC_NICK}!u@h PRIVMSG #general :from myself\r\n`);
     socket.feed(":alice!u@h PRIVMSG someoneelse :private to another user\r\n");
     socket.feed(
-      ":alice!u@h PRIVMSG agytest :dup line\r\n" +
-        ":alice!u@h PRIVMSG agytest :dup line\r\n",
+      ":alice!u@h PRIVMSG agytest :ok\r\n" +
+        ":alice!u@h PRIVMSG agytest :ok\r\n" +
+        "@msgid=irc-m1 :alice!u@h PRIVMSG agytest :tagged\r\n" +
+        "@msgid=irc-m1 :alice!u@h PRIVMSG agytest :tagged\r\n",
     );
-    await waitFor(() => messages.length === 1);
+    await waitFor(() => messages.length === 3);
     await sleep(30);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]!.text).toBe("dup line");
+    expect(messages).toHaveLength(3);
+    expect(messages.map((m) => m.text)).toEqual(["ok", "ok", "tagged"]);
+    expect(messages[2]!.id).toBe("irc-m1");
   });
 
   it("strips CR/LF and writes PRIVMSG payloads", async () => {
@@ -775,6 +859,7 @@ describe("IRC channel", () => {
     await waitFor(() => sockets.length === 2);
     const socket2 = sockets[1]!;
     await waitFor(() => socket2.written.some((write) => write.startsWith("NICK ")));
+    await waitFor(() => adapter.isConnected());
     expect(adapter.isConnected()).toBe(true);
 
     socket2.feed(":alice!u@h PRIVMSG agytest :after reconnect\r\n");

@@ -1,5 +1,8 @@
 import fs from "node:fs/promises";
+import { ALL_OUTBOUND_MEDIA_CATEGORIES } from "../channels/base.js";
 import { isPhotonChannel, type GatewayConfig } from "../config.js";
+import { getEffectiveOutboundMediaCategories } from "../photon/format.js";
+import type { ResolvedChannelCapabilities } from "../types.js";
 
 const DEFAULT_PROMPT_FILE_MAX_CHARS = 16_000;
 
@@ -64,11 +67,15 @@ export async function loadPromptFileContent(
 /**
  * Compact (<= 6 lines) description of active gateway reply features so the
  * model knows which reply markers the gateway will honor on this channel.
+ * `channelCapabilities` is the resolved live surface; when omitted, sensible
+ * defaults are assumed while still honoring the configured media policy.
  */
 export function buildChannelCapabilityHint(
   config: GatewayConfig,
   channel: string,
+  channelCapabilities?: ResolvedChannelCapabilities,
 ): string {
+  const photon = isPhotonChannel(normalizeChannelName(channel));
   const lines: string[] = ["[Gateway reply capabilities]"];
 
   if (config.replySplitMode !== "off") {
@@ -76,18 +83,39 @@ export function buildChannelCapabilityHint(
       "- Reply split: put a standalone [[split]] line (or a standalone --- line) between separate chat bubbles; never inside code fences.",
     );
   }
-  lines.push(
-    "- [[silent]]: end the turn silently without sending any message.",
-    "- [[react:<emoji|love|like|dislike|laugh|emphasize|question>]]: react to the user's message; combine with no text for a react-only reply without triggering a stop icon.",
-  );
-  if (isPhotonChannel(normalizeChannelName(channel))) {
+  lines.push("- [[silent]]: end the turn silently without sending any message.");
+  const reactionsOn = channelCapabilities
+    ? channelCapabilities.reactions && (!photon || config.photon?.reactions !== false)
+    : true;
+  if (reactionsOn) {
+    lines.push(
+      "- [[react:<emoji|love|like|dislike|laugh|emphasize|question>]]: react to the user's message; combine with no text for a react-only reply without triggering a stop icon.",
+    );
+  }
+  const effectsOn = channelCapabilities ? channelCapabilities.messageEffects : photon;
+  if (effectsOn) {
     lines.push(
       "- Apple message effects: [[effect:<name>]] with one of invisible, slam, loud, gentle, confetti, fireworks, echo, heart, lasers, sparkles, spotlight.",
     );
   }
-  lines.push(
-    "- Media: a MEDIA:<path> line sends a local image/audio/file attachment (Photon: .m4a renders as a voice bubble).",
+
+  const mediaCategories = getEffectiveOutboundMediaCategories(
+    channelCapabilities ? channelCapabilities.outboundMedia : ALL_OUTBOUND_MEDIA_CATEGORIES,
+    config,
   );
+  if (mediaCategories.length > 0) {
+    const voiceNote = mediaCategories.includes("voice")
+      ? photon
+        ? " (Photon: .m4a renders as a voice bubble)"
+        : " (.m4a renders as a voice bubble)"
+      : "";
+    const extensionNote = config.outboundMediaAllowExtensions
+      ? ` Allowed extensions: ${config.outboundMediaAllowExtensions.join(", ")}.`
+      : "";
+    lines.push(
+      `- Media: a MEDIA:<path> line sends a local attachment (${mediaCategories.join(", ")}).${voiceNote}${extensionNote}`,
+    );
+  }
 
   return lines.join("\n");
 }
@@ -109,6 +137,8 @@ export interface ComposeOutboundPromptParams {
   isGroup: boolean;
   includeFirstTurnPreamble: boolean;
   isLoop?: boolean;
+  /** Resolved live channel surface used to tailor the capability hints. */
+  channelCapabilities?: ResolvedChannelCapabilities;
 }
 
 export interface ComposedOutboundPrompt {
@@ -125,7 +155,15 @@ export interface ComposedOutboundPrompt {
 export async function composeOutboundPrompt(
   params: ComposeOutboundPromptParams,
 ): Promise<ComposedOutboundPrompt> {
-  const { text, config, channel, isGroup, includeFirstTurnPreamble, isLoop } = params;
+  const {
+    text,
+    config,
+    channel,
+    isGroup,
+    includeFirstTurnPreamble,
+    isLoop,
+    channelCapabilities,
+  } = params;
 
   if (isNativeSlashPrompt(text) || isLoop === true) {
     return { text, preambleInjected: false };
@@ -143,7 +181,7 @@ export async function composeOutboundPrompt(
       }
     }
     if (config.promptCapabilityHints !== false) {
-      preambleSections.push(buildChannelCapabilityHint(config, channel));
+      preambleSections.push(buildChannelCapabilityHint(config, channel, channelCapabilities));
     }
     const preamble = preambleSections.join("\n\n");
     if (preamble) {

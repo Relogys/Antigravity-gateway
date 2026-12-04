@@ -699,6 +699,52 @@ describe("Teams channel", () => {
     ).rejects.toThrow(/cannot send/i);
   });
 
+  it("invalidates cached Bot Framework OAuth token and retries once on HTTP 401", async () => {
+    const { adapter, port, messages } = await startTeams({
+      appId: "teams-app-id-for-tests",
+      appPassword: "teams-app-password-for-tests",
+      tenantId: "tenant-for-tests",
+      incomingWebhookUrl: "",
+    });
+
+    await postTeams(
+      port,
+      JSON.stringify(teamsActivity({ id: "activity-401", text: "<at>Antigravity</at> ping" })),
+    );
+    await waitFor(() => messages.length === 1);
+
+    let tokenSeq = 0;
+    let activityCalls = 0;
+    const tokenUrl = "https://login.microsoftonline.com/tenant-for-tests/oauth2/v2.0/token";
+    const activityUrl = `${TEAMS_SERVICE_URL}/v3/conversations/${encodeURIComponent(
+      TEAMS_CONVERSATION_ID,
+    )}/activities`;
+    mockGlobalFetch(async (url, init) => {
+      if (url === tokenUrl) {
+        tokenSeq += 1;
+        return jsonResponse({
+          token_type: "Bearer",
+          expires_in: 3600,
+          access_token: `bf-tok-${tokenSeq}`,
+        });
+      }
+      if (url === activityUrl) {
+        activityCalls += 1;
+        const headers = init?.headers as Record<string, string>;
+        if (headers.Authorization === "Bearer bf-tok-1") {
+          return jsonResponse({ error: "expired" }, 401);
+        }
+        return jsonResponse({ id: "bf-retried-1" });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const sent = await adapter.sendMessage({ chatId: TEAMS_CONVERSATION_ID, text: "hello" });
+    expect(sent).toEqual({ messageId: "bf-retried-1" });
+    expect(tokenSeq).toBe(2);
+    expect(activityCalls).toBe(2);
+  });
+
   it("stops cleanly", async () => {
     const { adapter } = await startTeams();
     expect(adapter.isConnected()).toBe(true);

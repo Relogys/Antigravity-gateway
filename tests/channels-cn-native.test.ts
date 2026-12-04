@@ -420,6 +420,52 @@ describe("WeComChannelAdapter outbound", () => {
       expect(new URL(call).searchParams.get("access_token")).toBe("wecom-access-1");
     }
   });
+
+  it("invalidates cached access_token and retries once on errcode 42001/40014", async () => {
+    const dir = await makeTempDir();
+    const cfg = makeConfig(dir, {
+      wecom: {
+        corpId: WECOM_CORP_ID,
+        agentId: WECOM_AGENT_ID,
+        secret: WECOM_SECRET,
+        token: WECOM_TOKEN,
+        encodingAesKey: WECOM_AES_KEY,
+        host: "127.0.0.1",
+        port: 0,
+        allowedUsers: new Set(),
+      },
+    });
+
+    let tokenIndex = 0;
+    let sendCalls = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/gettoken") {
+        tokenIndex += 1;
+        return jsonResponse({
+          errcode: 0,
+          errmsg: "ok",
+          access_token: `wecom-tok-${tokenIndex}`,
+          expires_in: 7200,
+        });
+      }
+      if (url.pathname === "/cgi-bin/message/send") {
+        sendCalls += 1;
+        const tok = url.searchParams.get("access_token");
+        if (tok === "wecom-tok-1") {
+          return jsonResponse({ errcode: 42001, errmsg: "access_token expired" });
+        }
+        return jsonResponse({ errcode: 0, errmsg: "ok", msgid: "wecom-retried-1" });
+      }
+      return jsonResponse({ errcode: 404, errmsg: "unexpected" }, 404);
+    }) as unknown as typeof fetch;
+
+    const adapter = new WeComChannelAdapter(cfg, { fetchImpl, mediaDir: path.join(dir, "media") });
+    const res = await adapter.sendMessage({ chatId: "zhangsan", text: "hello" });
+    expect(res?.messageId).toBe("wecom-retried-1");
+    expect(tokenIndex).toBe(2);
+    expect(sendCalls).toBe(2);
+  });
 });
 
 // ============================================================================
@@ -771,5 +817,89 @@ describe("QQBotChannelAdapter", () => {
       /must start with c2c:, group:, or channel:/i,
     );
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("resets lastSequence on Op 9 Invalid Session and refreshes token on HTTP 401", async () => {
+    const dir = await makeTempDir();
+    const cfg = makeConfig(dir, {
+      qqbot: {
+        appId: "102030405",
+        clientSecret: "qqbot-test-client-secret",
+        sandbox: false,
+        allowedUsers: new Set(),
+      },
+    });
+    const { sockets, FakeQQSocket } = makeQQHarness();
+
+    let tokenSeq = 0;
+    let gatewayCalls = 0;
+    let sendCalls = 0;
+    const sentBodies: Array<{ seq: number; auth: string | null }> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://bots.qq.com/app/getAppAccessToken") {
+        tokenSeq += 1;
+        return jsonResponse({ access_token: `qq-tok-${tokenSeq}`, expires_in: 7200 });
+      }
+      if (url === "https://api.sgroup.qq.com/gateway") {
+        gatewayCalls += 1;
+        if (gatewayCalls === 1) {
+          return jsonResponse({ message: "unauthorized" }, 401);
+        }
+        return jsonResponse({ url: "wss://gateway.qq.example/ws" });
+      }
+      if (url === "https://api.sgroup.qq.com/v2/users/u_1/messages") {
+        sendCalls += 1;
+        const headers = new Headers(init?.headers);
+        const body = JSON.parse(String(init?.body)) as { msg_seq: number };
+        sentBodies.push({ seq: body.msg_seq, auth: headers.get("authorization") });
+        if (sendCalls === 1) {
+          return jsonResponse({ message: "token expired" }, 401);
+        }
+        return jsonResponse({ id: "qq-ok-1" });
+      }
+      return jsonResponse({ message: "unexpected" }, 404);
+    }) as unknown as typeof fetch;
+
+    const heartbeats: Array<() => void> = [];
+    const adapter = new QQBotChannelAdapter(cfg, {
+      fetchImpl,
+      WebSocketCtor: FakeQQSocket,
+      reconnectDelay: () => 5,
+      startupTimeoutMs: 2_000,
+      onHeartbeatInterval: (_ms, hb) => heartbeats.push(hb),
+    });
+
+    const startPromise = adapter.start(() => {});
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    expect(gatewayCalls).toBe(2);
+    expect(tokenSeq).toBe(2);
+
+    sockets[0].emit("message", { data: JSON.stringify({ op: 10, s: 7, d: { heartbeat_interval: 30_000 } }) });
+    await startPromise;
+    await vi.waitFor(() => expect(sockets[0].sent).toHaveLength(1));
+
+    // Op 9 Invalid Session resets lastSequence to null before reconnect.
+    sockets[0].emit("message", { data: JSON.stringify({ op: 9, d: false }) });
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1].emit("message", { data: JSON.stringify({ op: 10, d: { heartbeat_interval: 30_000 } }) });
+    await vi.waitFor(() => expect(heartbeats).toHaveLength(2));
+    heartbeats[1]();
+    expect(JSON.parse(sockets[1].sent.at(-1)!)).toEqual({ op: 1, d: null });
+
+    // HTTP 401 during sendMessage invalidates token and retries with the same msg_seq.
+    const sent = await adapter.sendMessage({
+      chatId: "c2c:u_1",
+      text: "hello",
+      replyToMessageId: "inbound-1",
+    });
+    expect(sent?.messageId).toBe("qq-ok-1");
+    expect(tokenSeq).toBe(3);
+    expect(sentBodies).toEqual([
+      { seq: 1, auth: "QQBot qq-tok-2" },
+      { seq: 1, auth: "QQBot qq-tok-3" },
+    ]);
+
+    await adapter.stop();
   });
 });

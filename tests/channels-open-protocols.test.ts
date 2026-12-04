@@ -515,6 +515,47 @@ describe("MatrixChannelAdapter", () => {
       info: { mimetype: "image/png", size: 11 },
     });
   });
+
+  it("swallows sendTyping HTTP errors and clears stale since token on HTTP 400", async () => {
+    let syncStep = 0;
+    const syncSinces: Array<string | null> = [];
+    const { impl } = createFetch((url, init) => {
+      if (url.includes("/account_data/m.direct")) {
+        return json({});
+      }
+      if (url.includes("/typing/")) {
+        return json({ errcode: "M_FORBIDDEN" }, 403);
+      }
+      if (url.includes("/_matrix/client/v3/sync")) {
+        syncStep += 1;
+        const parsed = new URL(url);
+        syncSinces.push(parsed.searchParams.get("since"));
+        if (syncStep === 1) {
+          return json({ next_batch: "bad-token" });
+        }
+        if (syncStep === 2) {
+          return json({ errcode: "M_UNKNOWN_TOKEN" }, 400);
+        }
+        if (syncStep === 3) {
+          return json({ next_batch: "recovered-token" });
+        }
+        return pendingSync(init);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const adapter = new MatrixChannelAdapter(matrixConfig("@bot:example.org"), { fetchImpl: impl });
+    running.push(adapter);
+    await adapter.start(() => undefined);
+
+    await waitFor(() => expect(syncSinces.length).toBeGreaterThanOrEqual(3));
+    expect(syncSinces[0]).toBeNull();
+    expect(syncSinces[1]).toBe("bad-token");
+    expect(syncSinces[2]).toBeNull();
+
+    await expect(adapter.sendTyping("!room:example.org", true)).resolves.toBeUndefined();
+    expect(adapter.getStats().lastError).toMatch(/403/);
+  });
 });
 
 class FakeWebSocket {
@@ -813,5 +854,37 @@ describe("MattermostChannelAdapter", () => {
       message: "",
       file_ids: ["uploaded-file"],
     });
+  });
+
+  it("handles Blob/Uint8Array WS frames, catches sendTyping/react errors, and isolates onmessage errors", async () => {
+    const { impl } = createFetch((url) => {
+      if (url === `${MM_BASE}/api/v4/users/me`) {
+        return json({ id: "bot123", username: "gateway-bot" });
+      }
+      if (url === `${MM_BASE}/api/v4/users/me/typing` || url === `${MM_BASE}/api/v4/reactions`) {
+        return json({ error: "server error" }, 500);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const messages: InboundMessage[] = [];
+    const { adapter, socket } = await startMattermost(impl, messages);
+
+    await expect(adapter.sendTyping("chan3", true)).resolves.toBeUndefined();
+    await expect(adapter.react("chan3", "post1", "thumbsup")).resolves.toBeUndefined();
+    expect(adapter.getStats().lastError).toMatch(/500/);
+
+    const makePosted = (id: string, text: string) =>
+      JSON.stringify({
+        event: "posted",
+        data: { channel_type: "D", post: JSON.stringify({ id, channel_id: "c1", user_id: "u1", message: text }) },
+      });
+
+    socket.onmessage?.({ data: new Blob([makePosted("mm-blob", "from blob")]) });
+    await waitFor(() => expect(messages).toHaveLength(1));
+    socket.onmessage?.({ data: new TextEncoder().encode(makePosted("mm-view", "from view")) });
+
+    await waitFor(() => expect(messages).toHaveLength(2));
+    expect(messages.map((m) => m.text)).toEqual(["from blob", "from view"]);
   });
 });

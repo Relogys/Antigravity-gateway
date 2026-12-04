@@ -146,6 +146,7 @@ describe("Wave 13 workspace bookmarks & isolated cron sessions", () => {
         ALLOWED_SENDERS: "telegram:u1",
         DEFAULT_CWD: baseDir,
         DATA_DIR: path.join(baseDir, "data"),
+        INGRESS_DEBOUNCE_MS: "0",
         ...extraEnv,
       },
       { loadDotenv: false },
@@ -272,6 +273,7 @@ describe("Wave 13 workspace bookmarks & isolated cron sessions", () => {
         TELEGRAM_BOT_TOKEN: "123456:test-token",
         DEFAULT_CWD: root,
         DATA_DIR: path.join(root, "data"),
+        INGRESS_DEBOUNCE_MS: "0",
       },
       { loadDotenv: false },
     );

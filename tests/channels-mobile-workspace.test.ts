@@ -592,6 +592,55 @@ describe("Signal channel", () => {
     expect(aborted).toBe(true);
     expect(adapter.isConnected()).toBe(false);
   });
+
+  it("marks disconnected on poll failure and retries WebSocket after the poll recovery window", async () => {
+    const sockets = makeSignalSockets();
+    let pollCalls = 0;
+    const fetchImpl = (async () => {
+      pollCalls += 1;
+      if (pollCalls === 1) {
+        return new Response("upstream down", { status: 503 });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    const adapter = new SignalChannelAdapter(makeConfig(), {
+      WebSocketCtor: sockets.ctor,
+      fetchImpl,
+      reconnectDelay: () => 5,
+      startupTimeoutMs: 300,
+      wsRetryIntervalMs: 35,
+    });
+    stops.push(() => adapter.stop());
+
+    const messages = collector();
+    const startPromise = adapter.start(messages.handler);
+    sockets.sockets[0]!.serverClose(1006);
+    await startPromise;
+
+    await waitFor(() => pollCalls >= 1);
+    await waitFor(() => adapter.isConnected() === false || pollCalls >= 2);
+    if (pollCalls === 1) {
+      expect(adapter.isConnected()).toBe(false);
+    }
+
+    // After the poll window elapses, runLoop retries WebSocket instead of staying stuck in polling.
+    await waitFor(() => sockets.sockets.length >= 2);
+    sockets.sockets[1]!.open();
+    await waitFor(() => adapter.isConnected());
+    sockets.sockets[1]!.feed(
+      signalEnvelope({
+        sourceNumber: "+15550001009",
+        timestamp: 1_700_000_009_000,
+        message: "recovered ws",
+      }),
+    );
+    await waitFor(() => messages.messages.length === 1);
+    expect(messages.messages[0]?.text).toBe("recovered ws");
+  });
 });
 
 /* ---------------------------------------------------------- Google Chat tests */

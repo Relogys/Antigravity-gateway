@@ -4,6 +4,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
@@ -199,6 +200,9 @@ function isInboundImage(att: DiscordAttachmentLike): boolean {
 
 export class DiscordChannelAdapter extends BaseChannelAdapter {
   readonly name = "discord";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+  };
 
   private readonly token: string;
   private readonly groupMentionPatterns: string[];

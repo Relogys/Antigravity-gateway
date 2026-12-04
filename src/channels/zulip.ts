@@ -1,5 +1,10 @@
 import type { GatewayConfig, ZulipConfig } from "../config.js";
-import type { ChannelAdapter, InboundMessage, OutboundMessage } from "../types.js";
+import type {
+  ChannelAdapter,
+  ChannelCapabilities,
+  InboundMessage,
+  OutboundMessage,
+} from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import {
   BoundedDedupeCache,
@@ -66,6 +71,7 @@ function escapeRegExp(value: string): string {
  */
 export class ZulipChannelAdapter extends BaseChannelAdapter {
   readonly name = "zulip";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: [] };
 
   private readonly cfg: ZulipConfig;
   private readonly fetchImpl: typeof fetch;

@@ -72,8 +72,32 @@ export interface OutboundMessage {
   actions?: OutboundActionButton[];
 }
 
+export type OutboundMediaCategory = "image" | "audio" | "voice" | "video" | "file";
+
+/** Outbound feature declaration every channel adapter exposes for live gateway wiring. */
+export interface ChannelCapabilities {
+  /** Outbound attachment categories natively supported by this adapter (`[]` or omitted = plain-text only). */
+  readonly outboundMedia?: readonly OutboundMediaCategory[];
+  /** True when the adapter supports native message effects (`[[effect:...]]`). */
+  readonly messageEffects?: boolean;
+  /** Optional explicit override for reactions support (otherwise inferred from `typeof adapter.react === "function"`). */
+  readonly reactions?: boolean;
+  /** Optional explicit override for live message editing (otherwise inferred from `typeof adapter.editMessage === "function"`). */
+  readonly editMessage?: boolean;
+}
+
+/** Fully resolved capabilities (declarations merged with runtime method reflection). */
+export interface ResolvedChannelCapabilities {
+  readonly outboundMedia: readonly OutboundMediaCategory[];
+  readonly messageEffects: boolean;
+  readonly reactions: boolean;
+  readonly editMessage: boolean;
+  readonly sendTyping: boolean;
+}
+
 export interface ChannelAdapter {
   readonly name: string;
+  readonly capabilities?: ChannelCapabilities;
   start(onMessage: (msg: InboundMessage) => Promise<void> | void): Promise<void>;
   stop(): Promise<void>;
   sendMessage(msg: OutboundMessage): Promise<{ messageId?: string } | void>;

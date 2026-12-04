@@ -4,6 +4,7 @@ import type { GatewayConfig } from "../config.js";
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundActionButton,
@@ -147,6 +148,7 @@ function isPhotoAttachment(att: OutboundAttachment): boolean {
 
 export class TelegramChannelAdapter extends BaseChannelAdapter {
   readonly name = "telegram";
+  readonly capabilities: ChannelCapabilities = { outboundMedia: ["image", "file"] };
 
   private readonly token: string;
   private readonly pollTimeoutSec: number;

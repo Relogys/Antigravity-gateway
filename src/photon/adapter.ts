@@ -31,6 +31,7 @@ import { normalizeSenderId, type GatewayConfig, type PhotonConfig } from "../con
 import type {
   AttachmentKind,
   ChannelAdapter,
+  ChannelCapabilities,
   InboundAttachment,
   InboundMessage,
   OutboundAttachment,
@@ -352,6 +353,10 @@ interface ExtractedInboundContent {
 
 export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabilities {
   readonly name = "photon";
+  readonly capabilities: ChannelCapabilities = {
+    outboundMedia: ["image", "audio", "voice", "video", "file"],
+    messageEffects: true,
+  };
 
   private readonly config: GatewayConfig;
   private readonly photon: PhotonConfig;
@@ -538,13 +543,17 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       this.loopPromise = undefined;
     }
 
-    this.spacesByChatId.clear();
-    this.messagesById.clear();
+    this.clearConnectionCaches();
     this.lastServiceByChatId.clear();
     this.lastUrlAtByChatId.clear();
     this.lastTypingAtByChatId.clear();
-    this.activeReactionsByMessageId.clear();
     this.lastOutboundMessageIdByChatId.clear();
+  }
+
+  private clearConnectionCaches(): void {
+    this.spacesByChatId.clear();
+    this.messagesById.clear();
+    this.activeReactionsByMessageId.clear();
   }
 
   /**
@@ -554,6 +563,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   private async resetConnection(reason: string): Promise<void> {
     this.lastError = reason;
     this.connected = false;
+    this.clearConnectionCaches();
     const currentApp = this.app;
     this.app = undefined;
     if (currentApp) {
@@ -659,6 +669,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
           : rawMessage;
       } finally {
         this.connected = false;
+        this.clearConnectionCaches();
         const currentApp = this.app;
         this.app = undefined;
         if (currentApp) {

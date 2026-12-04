@@ -6,6 +6,7 @@ import type {
   ApprovalMode,
   BusyMode,
   LogLevel,
+  OutboundMediaCategory,
   PhotonNativeCommandName,
   ReplySplitMode,
   ToolProgressMode,
@@ -314,6 +315,76 @@ function parsePathListEnv(raw: string | undefined): string[] {
     .map((entry) => path.resolve(expandHomePath(entry)));
 }
 
+export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
+  "image",
+  "audio",
+  "voice",
+  "video",
+  "file",
+];
+
+/**
+ * Parse `OUTBOUND_MEDIA_ALLOW_TYPES`:
+ * - unset / blank -> `undefined` (all five categories)
+ * - `none` / `off` / `false` / `0` -> `[]` (disable outbound attachments)
+ * - comma/space-separated list -> only the listed valid categories
+ */
+export function parseOutboundMediaTypes(
+  raw: string | undefined,
+): OutboundMediaCategory[] | undefined {
+  const cleaned = cleanEnv(raw)?.toLowerCase();
+  if (!cleaned) {
+    return undefined;
+  }
+  if (["none", "off", "false", "0"].includes(cleaned)) {
+    return [];
+  }
+  const valid = new Set<string>(OUTBOUND_MEDIA_CATEGORIES);
+  const selected: OutboundMediaCategory[] = [];
+  for (const token of cleaned.split(/[,;\s]+/)) {
+    if (valid.has(token) && !selected.includes(token as OutboundMediaCategory)) {
+      selected.push(token as OutboundMediaCategory);
+    }
+  }
+  return selected.length > 0 ? selected : undefined;
+}
+
+/**
+ * Parse `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` into lowercase dotted extensions
+ * (`.jpg`, `.png`). `*` allows every non-sensitive extension. Blank -> `undefined`.
+ */
+export function parseOutboundMediaExtensions(
+  raw: string | undefined,
+): string[] | undefined {
+  const cleaned = cleanEnv(raw);
+  if (!cleaned) {
+    return undefined;
+  }
+  const extensions: string[] = [];
+  for (const token of cleaned.split(/[,;\s]+/)) {
+    let ext = token.trim().toLowerCase();
+    if (!ext) {
+      continue;
+    }
+    if (ext === "*") {
+      if (!extensions.includes("*")) {
+        extensions.push("*");
+      }
+      continue;
+    }
+    if (!ext.startsWith(".")) {
+      ext = `.${ext}`;
+    }
+    if (!/^\.[a-z0-9][a-z0-9._-]*$/.test(ext)) {
+      continue;
+    }
+    if (!extensions.includes(ext)) {
+      extensions.push(ext);
+    }
+  }
+  return extensions.length > 0 ? extensions : undefined;
+}
+
 const optionalString = z.string().optional();
 
 /** Numeric env that treats blank strings as "unset" (so `FOO=` falls back to the default). */
@@ -366,6 +437,10 @@ const envSchema = z.object({
   PROMPT_CAPABILITY_HINTS: optionalString,
   OUTBOUND_MEDIA_ALLOW_DIRS: optionalString,
   OUTBOUND_MEDIA_ALLOW_BRAIN: optionalString,
+  OUTBOUND_MEDIA_ALLOW_TYPES: optionalString,
+  OUTBOUND_MEDIA_ALLOW_EXTENSIONS: optionalString,
+  CONFIG_WATCH_ENV: optionalString,
+  CONFIG_WATCH_DEBOUNCE_MS: numberEnv(100, 30_000, 500),
   QUOTA_WARN_THRESHOLD: z.coerce.number().min(0).max(100).default(15),
   PROGRESS_SILENCE_MS: numberEnv(0, 3_600_000, 120_000),
   SESSION_STALL_TIMEOUT_MS: numberEnv(0, 3_600_000, 300_000),
@@ -765,6 +840,14 @@ export interface GatewayConfig {
   outboundMediaAllowDirs?: string[];
   /** Allow outbound `MEDIA:` paths inside Antigravity brain artifact/scratch folders (default true; sensitive paths still blocked). */
   outboundMediaAllowBrain?: boolean;
+  /** Outbound media categories the gateway may attach (`OUTBOUND_MEDIA_ALLOW_TYPES`; unset = all five, `none` = []). */
+  outboundMediaAllowTypes?: OutboundMediaCategory[];
+  /** Explicit lowercase extension allowlist for outbound media (`OUTBOUND_MEDIA_ALLOW_EXTENSIONS`; `*` allows all non-sensitive). */
+  outboundMediaAllowExtensions?: string[];
+  /** Watch `.env` and auto hot-reload supported settings on change (default false). */
+  configWatchEnv: boolean;
+  /** Debounce window (ms) for `.env` change events before reloading (default 500). */
+  configWatchDebounceMs: number;
   defaultModel?: string;
   defaultEffort?: string;
   geminiApiKey?: string;
@@ -1028,6 +1111,12 @@ export function loadConfig(
     promptCapabilityHints: parseBoolEnv(parsed.PROMPT_CAPABILITY_HINTS, true),
     outboundMediaAllowDirs: parsePathListEnv(parsed.OUTBOUND_MEDIA_ALLOW_DIRS),
     outboundMediaAllowBrain: parseBoolEnv(parsed.OUTBOUND_MEDIA_ALLOW_BRAIN, true),
+    outboundMediaAllowTypes: parseOutboundMediaTypes(parsed.OUTBOUND_MEDIA_ALLOW_TYPES),
+    outboundMediaAllowExtensions: parseOutboundMediaExtensions(
+      parsed.OUTBOUND_MEDIA_ALLOW_EXTENSIONS,
+    ),
+    configWatchEnv: parseBoolEnv(parsed.CONFIG_WATCH_ENV, false),
+    configWatchDebounceMs: parsed.CONFIG_WATCH_DEBOUNCE_MS,
     defaultModel: parsed.DEFAULT_MODEL || undefined,
     defaultEffort: parsed.DEFAULT_EFFORT || undefined,
     geminiApiKey: parsed.GEMINI_API_KEY || undefined,

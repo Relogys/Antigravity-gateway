@@ -200,6 +200,7 @@ async function setupRouterWithHub(options: {
         DEFAULT_CWD: dir,
         PROMPT_DYNAMIC_HEADER: "false",
         PROMPT_CAPABILITY_HINTS: "false",
+        INGRESS_DEBOUNCE_MS: "0",
       },
       { loadDotenv: false },
     ),
