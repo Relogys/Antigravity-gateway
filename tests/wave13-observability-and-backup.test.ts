@@ -12,7 +12,6 @@ import {
 import { formatConfigError } from "../src/cli.js";
 import { GatewayStore } from "../src/gateway/store.js";
 import { HealthServer, formatPrometheusMetrics } from "../src/health.js";
-import { RotatingFileLogger } from "../src/logger.js";
 import type { HealthSnapshot } from "../src/types.js";
 
 const tempDirs: string[] = [];
@@ -35,7 +34,7 @@ afterEach(async () => {
   }
 });
 
-describe("Wave 13 Prometheus /metrics & structured JSON logging", () => {
+describe("Wave 13 Prometheus /metrics", () => {
   const sampleSnapshot: HealthSnapshot = {
     status: "ok",
     startedAt: Date.now() - 65_000,
@@ -101,30 +100,6 @@ describe("Wave 13 Prometheus /metrics & structured JSON logging", () => {
     expect(body).toContain("antigravity_gateway_up 1");
   });
 
-  it("writes redacted single-line JSON logs when RotatingFileLogger format is json", () => {
-    const dir = createTempDir();
-    const logFile = path.join(dir, "gateway.log");
-    const logger = new RotatingFileLogger({ logFile, format: "json" });
-
-    logger.write("warn", "Failed with Authorization: Bearer super-secret-xyz", {
-      channel: "telegram",
-      detail: "token=my-secret-value",
-    });
-
-    const lines = fs.readFileSync(logFile, "utf8").trim().split(/\r?\n/);
-    expect(lines).toHaveLength(1);
-    const parsed = JSON.parse(lines[0]) as {
-      ts: string;
-      level: string;
-      msg: string;
-      meta?: Record<string, string>;
-    };
-    expect(parsed.level).toBe("warn");
-    expect(parsed.msg).toContain("Bearer ***");
-    expect(parsed.msg).not.toContain("super-secret-xyz");
-    expect(parsed.meta?.channel).toBe("telegram");
-    expect(parsed.meta?.detail).toBe("token=***");
-  });
 });
 
 describe("Wave 13 portable export/import backup & doctor config formatting", () => {

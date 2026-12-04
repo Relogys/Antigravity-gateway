@@ -104,9 +104,8 @@ export const RESTART_REQUIRED_FIELDS: readonly string[] = [
   // Copied into adapter-private fields / registration payloads at construction.
   "groupMentionPatterns",
   "acpPassthroughCommands",
-  // Fixed in the logger and the Photon connection options at startup.
+  // Fixed in the Photon connection options at startup.
   "logLevel",
-  "logFormat",
 ];
 
 /** Per-channel keys that can be hot-applied on ALREADY-ENABLED channels. */
