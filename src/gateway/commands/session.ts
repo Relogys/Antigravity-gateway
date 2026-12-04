@@ -99,10 +99,17 @@ function clearedStaleSessionPatch(
   chatId: string,
   prevSessionId: string | undefined,
 ): Partial<SessionInfo> {
-  if (prevSessionId && ctx.backend.getSessionInfo?.(chatId)?.sessionId === "") {
-    return { sessionId: "" };
+  if (!prevSessionId || ctx.backend.getSessionInfo?.(chatId)?.sessionId !== "") {
+    return {};
   }
-  return {};
+  // Only erase the stored id when it is still the one that went stale (or
+  // already empty). A replacement session persisted while the command was
+  // awaiting ACP must survive a late stale answer about the old session.
+  const stored = ctx.store.getSession(chatId)?.sessionId;
+  if (stored && stored !== prevSessionId) {
+    return {};
+  }
+  return { sessionId: "" };
 }
 
 /** Handles session, model, permission, and queue commands. Returns `true` when consumed. */

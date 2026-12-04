@@ -332,6 +332,8 @@ export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
  * A non-blank value with no recognized category (e.g. a typo like `imgae`) is
  * rejected instead of silently widening back to "all categories": the setting
  * narrows a permission, so failing open on a typo would be a security bug.
+ * The same holds for separator-only input (`,,,`, `; ;`), which names no
+ * category at all.
  */
 export function parseOutboundMediaTypes(
   raw: string | undefined,
@@ -364,7 +366,15 @@ export function parseOutboundMediaTypes(
         `${unknown.join(", ")} (expected ${OUTBOUND_MEDIA_CATEGORIES.join(", ")}, or "none")`,
     );
   }
-  return selected.length > 0 ? selected : undefined;
+  if (selected.length === 0) {
+    // Separator-only input such as `,,,` names nothing; treating it as unset
+    // would fail open to every category, so reject it like a typo.
+    throw new Error(
+      `OUTBOUND_MEDIA_ALLOW_TYPES: no category given in ${JSON.stringify(raw)} ` +
+        `(expected ${OUTBOUND_MEDIA_CATEGORIES.join(", ")}, or "none"; leave it blank to allow all)`,
+    );
+  }
+  return selected;
 }
 
 /**

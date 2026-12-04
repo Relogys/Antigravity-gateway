@@ -71,6 +71,8 @@ class HealingMockAcpClient implements AgyAcpClientLike {
   calls: Array<{ method: string; args: unknown[] }> = [];
   loadSessionError?: unknown;
   setConfigError?: (sessionId: string, configId: string, value: string) => unknown;
+  /** Optional hold before `setConfigOption` answers, to interleave a concurrent heal. */
+  setConfigGate?: (sessionId: string, configId: string, value: string) => Promise<void> | undefined;
   promptHandler?: (
     sessionId: string,
     input: {
@@ -113,6 +115,7 @@ class HealingMockAcpClient implements AgyAcpClientLike {
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
     this.calls.push({ method: "setConfigOption", args: [sessionId, configId, value] });
+    await this.setConfigGate?.(sessionId, configId, value);
     const err = this.setConfigError?.(sessionId, configId, value);
     if (err !== undefined) {
       throw err;
@@ -563,6 +566,113 @@ describe("Wave 18 stale session healing in setModel, setEffort, setMode, setConf
     await router.handleInbound(msg("second"));
     expect(sent.at(-1)?.text).toContain("Error: Model quota exhausted");
     expect(store.getSession("telegram::chat-sync-err")?.sessionId).toBe("fresh-2");
+  });
+});
+
+describe("Wave 18 stale setConfigOption answers racing a replacement session", () => {
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  it("does not clear a replacement session when a stale answer for the old one arrives late", async () => {
+    const root = createTempDir();
+    const client = new HealingMockAcpClient();
+    const backend = new AgyAgentBackend(makeConfig(path.join(root, "data"), root), { client });
+
+    await backend.sendTurn({ chatId: "chat-race", cwd: root, text: "boot" });
+    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("fresh-1");
+
+    const hold = deferred();
+    client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
+    client.setConfigError = (sid) =>
+      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
+
+    const pending = backend.setMode("chat-race", "plan");
+    await new Promise((r) => setTimeout(r, 0));
+    // While the request for fresh-1 is in flight the chat moves to a replacement.
+    await backend.attachSession("chat-race", "replacement-1", root);
+    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("replacement-1");
+
+    hold.resolve();
+    await pending;
+    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("replacement-1");
+    expect(backend.getSessionInfo("chat-race")?.mode).toBe("plan");
+
+    // Without a replacement the stale session is still cleared as before.
+    client.setConfigGate = undefined;
+    client.setConfigError = (sid) =>
+      sid === "replacement-1"
+        ? { code: -32002, message: "Session not found: replacement-1" }
+        : undefined;
+    await backend.setMode("chat-race", "auto");
+    expect(backend.getSessionInfo("chat-race")?.sessionId).toBe("");
+  });
+
+  it("does not persist an empty sessionId over a replacement stored while /mode was awaiting ACP", async () => {
+    const root = createTempDir();
+    const dataDir = path.join(root, "data");
+    const client = new HealingMockAcpClient();
+    const config = makeConfig(dataDir, root, { DEFAULT_MODEL: "gemini-4-neon" });
+    const backend = new AgyAgentBackend(config, { client });
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    const sent: OutboundMessage[] = [];
+    const channel: ChannelAdapter = {
+      name: "telegram",
+      start: async () => {},
+      stop: async () => {},
+      isConnected: () => true,
+      sendMessage: async (msg) => {
+        sent.push(msg);
+        return { messageId: `m-${sent.length}` };
+      },
+    };
+    const scheduler = new LoopScheduler({ store, channel });
+    const router = new GatewayRouter({
+      config,
+      channel,
+      backend,
+      store,
+      scheduler,
+      quotaFetcher: async () => ({ available: false, fetchedAt: Date.now(), groups: [] }),
+    });
+    const chatId = "telegram::chat-race-store";
+    const msg = (text: string): InboundMessage => ({
+      id: `in-${Date.now()}-${Math.random()}`,
+      channel: "telegram",
+      chatId,
+      senderId: "u1",
+      isGroup: false,
+      text,
+      attachments: [],
+      timestamp: Date.now(),
+    });
+
+    await router.handleInbound(msg("hello"));
+    expect(store.getSession(chatId)?.sessionId).toBe("fresh-1");
+
+    const hold = deferred();
+    client.setConfigGate = (sid) => (sid === "fresh-1" ? hold.promise : undefined);
+    client.setConfigError = (sid) =>
+      sid === "fresh-1" ? { code: -32002, message: "Session not found: fresh-1" } : undefined;
+
+    const pending = router.handleInbound(msg("/mode plan"));
+    await new Promise((r) => setTimeout(r, 0));
+    // A replacement lands live and in state.json while /mode is still waiting.
+    await backend.attachSession(chatId, "replacement-1", root);
+    const existing = store.getSession(chatId)!;
+    await store.upsertSession({ ...existing, sessionId: "replacement-1" });
+
+    hold.resolve();
+    await pending;
+    expect(sent.at(-1)?.text).toBe("Mode set to: plan");
+    expect(backend.getSessionInfo(chatId)?.sessionId).toBe("replacement-1");
+    expect(store.getSession(chatId)?.sessionId).toBe("replacement-1");
+    expect(store.getSession(chatId)?.mode).toBe("plan");
   });
 });
 

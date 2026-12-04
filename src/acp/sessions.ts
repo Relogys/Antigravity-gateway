@@ -1003,18 +1003,28 @@ export class AgyAgentBackend implements AgentBackend {
     configId: string,
     value: string,
   ): Promise<boolean> {
-    if (!state.info.sessionId) {
+    // Capture the id this request targets: a concurrent turn may heal the
+    // chat onto a replacement session while the RPC is in flight, and a stale
+    // answer about the old session must not clear the new one.
+    const requestedSessionId = state.info.sessionId;
+    if (!requestedSessionId) {
       return false;
     }
     try {
-      await this.client.setConfigOption(state.info.sessionId, configId, value);
+      await this.client.setConfigOption(requestedSessionId, configId, value);
       return true;
     } catch (err) {
       if (!isStaleSessionError(err)) {
         throw err;
       }
+      if (state.info.sessionId !== requestedSessionId) {
+        console.warn(
+          `[acp] Session ${requestedSessionId.slice(0, 12)} stale during setConfigOption(${configId}), but the chat already moved to ${state.info.sessionId ? state.info.sessionId.slice(0, 12) : "(none)"}; leaving it (${conciseReason(err)}).`,
+        );
+        return false;
+      }
       console.warn(
-        `[acp] Session ${state.info.sessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
+        `[acp] Session ${requestedSessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
       );
       state.info.sessionId = "";
       return false;

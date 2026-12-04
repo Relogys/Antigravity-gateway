@@ -65,6 +65,11 @@ class FakeClient extends EventEmitter {
   /** Every `set` attempt, including rejected ones. */
   attempts = 0;
   readyOnLogin = true;
+  /** When set, every `set` call waits on its own deferred before landing. */
+  holdSets = false;
+  pendingSets: Array<{ commands: unknown[]; release: () => void }> = [];
+  inFlight = 0;
+  maxInFlight = 0;
   application = {
     commands: {
       set: async (commands: unknown[], guildId?: string) => {
@@ -72,6 +77,12 @@ class FakeClient extends EventEmitter {
         if (this.failSets > 0) {
           this.failSets -= 1;
           throw new Error("Discord API unavailable");
+        }
+        if (this.holdSets) {
+          this.inFlight += 1;
+          this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+          await new Promise<void>((release) => this.pendingSets.push({ commands, release }));
+          this.inFlight -= 1;
         }
         this.sets.push({ commands, guildId });
         return commands;
@@ -483,6 +494,42 @@ describe("Discord picker follows the router's passthrough allowlist", () => {
     expect((client.sets[1]!.commands as any[]).some((c) => c.name === "frobnicate")).toBe(true);
     await adapter.updateAdvertisedCommands(["frobnicate"]);
     expect(client.sets).toHaveLength(2);
+    await adapter.stop();
+  });
+
+  it("lets only the newest command set win when registrations would finish out of order", async () => {
+    const { client, adapter } = await started(makeConfig());
+    expect(client.sets).toHaveLength(1);
+    client.holdSets = true;
+    const names = (entry: { commands: unknown[] }) => (entry.commands as any[]).map((c) => c.name);
+
+    // An older update is in flight when a newer one arrives.
+    const older = adapter.updateAdvertisedCommands(["alpha"]);
+    await waitFor(() => client.pendingSets.length === 1);
+    const newer = adapter.updateAdvertisedCommands(["beta"]);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Finish registrations newest-first: an unserialized adapter would let the
+    // obsolete "alpha" payload land last and record it as synced.
+    while (client.pendingSets.length > 0) {
+      client.pendingSets.pop()!.release();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await Promise.all([older, newer]);
+
+    expect(client.maxInFlight).toBe(1);
+    const last = client.sets.at(-1)!;
+    expect(names(last)).toContain("beta");
+    expect(names(last)).not.toContain("alpha");
+
+    // The recorded key is the newest set: re-advertising it is a no-op, while
+    // the obsolete set is treated as a change.
+    client.holdSets = false;
+    const count = client.sets.length;
+    await adapter.updateAdvertisedCommands(["beta"]);
+    expect(client.sets).toHaveLength(count);
+    await adapter.updateAdvertisedCommands(["alpha"]);
+    expect(client.sets).toHaveLength(count + 1);
     await adapter.stop();
   });
 

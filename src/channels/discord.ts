@@ -223,6 +223,10 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private commandsSynced = false;
   private readyFired = false;
   private lastCommandKey?: string;
+  /** Tail of the serialized command-registration queue. */
+  private commandSyncChain: Promise<void> = Promise.resolve();
+  /** Bumped per requested sync; only the newest queued request runs. */
+  private commandSyncGeneration = 0;
   private resyncTimer?: ReturnType<typeof setTimeout>;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
@@ -464,7 +468,27 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
    * via DISCORD_COMMAND_GUILD_IDS is instant and clears the global set so the
    * picker does not list every command twice.
    */
-  async syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+  syncNativeCommands(client: DiscordClientLike | undefined = this.client): Promise<void> {
+    // Registrations are serialized: every `available_commands_update`, the
+    // ready sync, and the background retry queue behind the one in flight, and
+    // each builds its payload from the latest advertised set when it runs. An
+    // older `commands.set()` can therefore never finish after a newer one and
+    // overwrite the picker (or record its obsolete key as synced). A queued
+    // sync that a newer one has already superseded is skipped.
+    const generation = ++this.commandSyncGeneration;
+    const run = this.commandSyncChain
+      .catch(() => undefined)
+      .then(() => {
+        if (generation !== this.commandSyncGeneration) {
+          return;
+        }
+        return this.runNativeCommandSync(client);
+      });
+    this.commandSyncChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async runNativeCommandSync(client: DiscordClientLike | undefined): Promise<void> {
     const commands = client?.application?.commands;
     if (!commands || typeof commands.set !== "function") {
       return;

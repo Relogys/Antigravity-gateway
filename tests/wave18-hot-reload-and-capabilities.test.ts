@@ -763,6 +763,19 @@ describe("Wave 18 — Auto-Declared Channel Capabilities & Configurable Outbound
       .outboundMediaAllowTypes).toEqual([]);
   });
 
+  it("rejects separator-only OUTBOUND_MEDIA_ALLOW_TYPES instead of widening to all", () => {
+    for (const raw of [",,,", " , ; ", ";"]) {
+      expect(() => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: raw }, { loadDotenv: false })).toThrow(
+        /OUTBOUND_MEDIA_ALLOW_TYPES: no category given/,
+      );
+    }
+    // Separators around a real category still parse.
+    expect(
+      loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: ",image,," }, { loadDotenv: false })
+        .outboundMediaAllowTypes,
+    ).toEqual(["image"]);
+  });
+
   it("sends a path-free fallback notice when MEDIA: is blocked on a plain-text channel leaving empty text", async () => {
     const dir = await makeTempDir();
     const workspace = path.join(dir, "workspace");
