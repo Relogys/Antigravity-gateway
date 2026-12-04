@@ -1,18 +1,5 @@
 import fs from "node:fs";
-import path from "node:path";
 
-export type LogLevel = "debug" | "info" | "warn" | "error";
-export type LogFormat = "text" | "json";
-
-export interface RotatingFileLoggerOptions {
-  logFile: string;
-  maxBytes?: number;
-  maxFiles?: number;
-  format?: LogFormat;
-}
-
-const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
-const DEFAULT_MAX_FILES = 3;
 const TAIL_WINDOW_BYTES = 1024 * 1024;
 
 /**
@@ -58,71 +45,6 @@ export function redactSecrets(text: string): string {
   return out;
 }
 
-/**
- * Append-only file logger with size-based rotation:
- * gateway.log -> gateway.log.1 -> ... -> gateway.log.<maxFiles>.
- */
-export class RotatingFileLogger {
-  readonly logFile: string;
-  readonly maxBytes: number;
-  readonly maxFiles: number;
-  readonly format: LogFormat;
-
-  constructor(options: RotatingFileLoggerOptions) {
-    if (!options.logFile || !options.logFile.trim()) {
-      throw new Error("RotatingFileLogger requires a non-empty logFile path");
-    }
-    this.logFile = path.resolve(options.logFile);
-    this.maxBytes = normalizePositiveInt(options.maxBytes, DEFAULT_MAX_BYTES);
-    this.maxFiles = normalizePositiveInt(options.maxFiles, DEFAULT_MAX_FILES);
-    this.format = options.format === "json" ? "json" : "text";
-  }
-
-  write(level: LogLevel, message: string, meta?: Record<string, unknown>): void {
-    const safeMessage = redactSecrets(message);
-    const ts = new Date().toISOString();
-    let line: string;
-    if (this.format === "json") {
-      const safeMeta = meta ? sanitizeMeta(meta) : undefined;
-      line = `${JSON.stringify({
-        ts,
-        level,
-        msg: safeMessage,
-        ...(safeMeta && Object.keys(safeMeta).length > 0 ? { meta: safeMeta } : {}),
-      })}\n`;
-    } else {
-      line = `${ts} [${level.toUpperCase()}] ${safeMessage}\n`;
-    }
-    fs.mkdirSync(path.dirname(this.logFile), { recursive: true });
-    this.rotateIfNeeded(Buffer.byteLength(line, "utf8"));
-    fs.appendFileSync(this.logFile, line, { encoding: "utf8" });
-  }
-
-  private rotateIfNeeded(incomingBytes: number): void {
-    let size = 0;
-    try {
-      size = fs.statSync(this.logFile).size;
-    } catch {
-      return;
-    }
-    if (size === 0 || size + incomingBytes <= this.maxBytes) {
-      return;
-    }
-    this.rotate();
-  }
-
-  private rotate(): void {
-    fs.rmSync(`${this.logFile}.${this.maxFiles}`, { force: true });
-    for (let index = this.maxFiles - 1; index >= 1; index -= 1) {
-      const source = `${this.logFile}.${index}`;
-      if (fs.existsSync(source)) {
-        fs.renameSync(source, `${this.logFile}.${index + 1}`);
-      }
-    }
-    fs.renameSync(this.logFile, `${this.logFile}.1`);
-  }
-}
-
 /** Returns the last `lines` lines of a log file, reading only its tail. */
 export function tailLogFile(logFile: string, lines = 100): string {
   const wanted = Number.isFinite(lines) ? Math.max(1, Math.floor(lines)) : 100;
@@ -166,30 +88,4 @@ export function tailLogFile(logFile: string, lines = 100): string {
       }
     }
   }
-}
-
-function sanitizeMeta(meta: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(meta)) {
-    if (typeof value === "string") {
-      out[key] = redactSecrets(value);
-    } else if (typeof value === "number" || typeof value === "boolean" || value === null) {
-      out[key] = value;
-    } else if (Array.isArray(value)) {
-      out[key] = value.map((item) =>
-        typeof item === "string" ? redactSecrets(item) : item,
-      );
-    } else if (value && typeof value === "object") {
-      out[key] = sanitizeMeta(value as Record<string, unknown>);
-    }
-  }
-  return out;
-}
-
-function normalizePositiveInt(value: number | undefined, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-  const rounded = Math.floor(value);
-  return rounded > 0 ? rounded : fallback;
 }

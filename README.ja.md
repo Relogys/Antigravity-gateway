@@ -362,7 +362,6 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 - PID ロックとグレースフル停止を備えたデーモン CLI
 - launchd、systemd `--user`、タスクスケジューラによる自動起動
 - `/healthz`、`/readyz`、`/status`、Prometheus `/metrics` エンドポイント
-- 秘密情報をマスクする JSON ログ（`LOG_FORMAT=json`、任意）
 - 秘密情報を含まないバックアップと移行（`pnpm cli export` / `import`）
 - GHCR の Docker イメージ（`amd64` + `arm64`）
 - 半開きのストリームを再接続する Photon ハートビート監視
@@ -426,7 +425,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.4
 pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
 pnpm cli start [--foreground]     # start (daemon by default)
 pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the rotating log
+pnpm cli logs -n 200              # tail the gateway log
 pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
@@ -476,7 +475,6 @@ AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
-LOG_FORMAT=text                # text | json
 ```
 
 許可リストがすべて空の場合は**すべて拒否**され、DM にはペアリングコードが返されます。

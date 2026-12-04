@@ -42,7 +42,7 @@ RUN pnpm install --frozen-lockfile --prod
 
 COPY --from=build --chown=node:node /app/dist ./dist
 
-# Writable directories for the rotating logger and persisted state. When
+# Writable directories for gateway logs and persisted state. When
 # ./data is bind-mounted from the host it must be writable by UID 1000 (see
 # docker-compose.yml).
 RUN mkdir -p /app/data /app/logs && chown -R node:node /app
@@ -54,7 +54,7 @@ ENV HEALTH_ENABLED=true \
     HEALTH_HOST=0.0.0.0 \
     HEALTH_PORT=18790
 
-# Drop privileges: the gateway and logger run as the unprivileged `node` user.
+# Drop privileges: the gateway runs as the unprivileged `node` user.
 USER node
 
 # Liveness probe on /healthz: returns 200 while at least one channel is live

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Outbound media extension policy fails closed by default**: with `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` unset, extensions outside the built-in per-category allowlist are blocked — including `.json`, `.ts`, `.py`, `.html` and `.log` (unknown extensions are treated as `file`). Operators who need those files can opt in with an explicit extension list or `OUTBOUND_MEDIA_ALLOW_EXTENSIONS=*`; `OUTBOUND_MEDIA_ALLOW_TYPES` still restricts the permitted categories.
 
+### Removed
+
+- **Unimplemented `LOG_FORMAT` daemon logging removed**: the setting was parsed, documented and classified as `/reload` restart-required, but never wired to a file sink, so it did nothing. The dead `RotatingFileLogger` class and its exclusive helpers/tests are gone; CLI `logs`, `tailLogFile` and `redactSecrets` are unchanged. A leftover `LOG_FORMAT` line in an existing `.env` is now ignored through the schema's normal unknown-key stripping, so dotenv files need no edit.
+
 ### Fixed
 
 - Pairing approvals, revocations, and pending-code changes made by the CLI are visible to the running gateway without a restart and survive subsequent gateway writes.
@@ -42,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OUTBOUND_MEDIA_ALLOW_TYPES` that contains only separators (e.g. `,,,`) is rejected at config load instead of meaning "all categories"; blank/unset still allows all and `none` still disables. A `your-*` placeholder copied from an example file is no longer treated as blank for this key, since that would silently widen the policy to all five categories.
 - **Config commands now report what actually happened**: `applied` (sent to the live session), `saved` (no live session; only the persisted preference changed), or `failed` (a live session existed but the apply failed/went stale). `/model`, `/effort` and `/mode` no longer reply "set to …" when the option never reached a live session.
 - Discord `start()` shares one absolute `readyTimeoutMs` budget across login, readiness and every queued command registration; each wait is raced against that deadline, an exhausted budget returns immediately, and a timeout is recorded instead of silently claiming readiness. A client discarded after timeout has its listeners removed, so a late `clientReady` cannot reconnect the adapter or sync commands on a dead client; a no-op `error` listener remains so a late socket error cannot crash the process.
-- `/reload` no longer claims that startup-frozen settings took effect: `APPROVAL_MODE`, `GROUP_MENTION_PATTERNS`, `ACP_PASSTHROUGH_COMMANDS`, `LOG_LEVEL` and `LOG_FORMAT` are classified as restart-required. In particular, tightening `APPROVAL_MODE` cannot remove `--dangerously-skip-permissions` / `--sandbox` from an already-spawned `agy acp` process, so it must never be reported as an applied security change.
+- `/reload` no longer claims that startup-frozen settings took effect: `APPROVAL_MODE`, `GROUP_MENTION_PATTERNS`, `ACP_PASSTHROUGH_COMMANDS` and `LOG_LEVEL` are classified as restart-required. In particular, tightening `APPROVAL_MODE` cannot remove `--dangerously-skip-permissions` / `--sandbox` from an already-spawned `agy acp` process, so it must never be reported as an applied security change.
 - On Windows, a workspace reached through a URL-pathname drive path (a leading slash before the drive letter, as ACP sessions and some ACP clients report it) is now normalized to the native drive path everywhere — client spawn, session create/load, store persistence and the gateway — so the same directory is no longer treated as a different one and a fresh session is no longer re-created on every turn.
 
 ## [0.4.4] - 2026-12-02

@@ -782,15 +782,26 @@ export class GatewayStore {
     }
 
     const pid = typeof meta?.pid === "number" ? meta.pid : undefined;
-    if (pid !== undefined && pid !== process.pid && !isProcessAlive(pid)) {
-      return true;
+    if (pid === process.pid) {
+      // Same process: an untracked same-pid lock is a leftover from a cleanup
+      // that could not delete it and stays reclaimable.
+      return !heldLockPaths.has(this.lockFilePath);
     }
-    // A lockfile owned by this pid but not held by any acquisition is a
-    // leftover from a cleanup that could not delete it.
-    if (pid === process.pid && !heldLockPaths.has(this.lockFilePath)) {
-      return true;
+    if (
+      pid !== undefined &&
+      Number.isInteger(pid) &&
+      pid > 0 &&
+      pid <= 0x7fffffff
+    ) {
+      // A valid owner pid's liveness is authoritative. A live owner keeps
+      // exclusive access for the full duration of its operation, however long
+      // that exceeds the stale window, while a definitively dead owner is
+      // reclaimed immediately. (PID reuse can therefore delay a contender
+      // until the acquire timeout instead of risking an unsafe takeover.)
+      return !isProcessAlive(pid);
     }
 
+    // No usable owner metadata (missing or invalid pid): fall back to age.
     const acquiredAt =
       typeof meta?.acquiredAt === "number" ? meta.acquiredAt : mtimeMs;
     return Date.now() - acquiredAt > staleMs;

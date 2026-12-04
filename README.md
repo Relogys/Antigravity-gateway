@@ -361,7 +361,6 @@ The global command is `antigravity-gateway` (`antigravity-gateway init`, `antigr
 - Daemon CLI with PID lock and graceful stop
 - Autostart via launchd, systemd `--user` or Task Scheduler
 - `/healthz`, `/readyz`, `/status` and Prometheus `/metrics` endpoints
-- Optional JSON logs (`LOG_FORMAT=json`) with secret redaction
 - Secret-free backup and migration (`pnpm cli export` / `import`)
 - Docker image on GHCR (`amd64` + `arm64`)
 - Photon heartbeat watchdog that reconnects half-open streams
@@ -425,7 +424,7 @@ Send `/help` in any chat for the full list. Add `-h` to most commands for usage.
 pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
 pnpm cli start [--foreground]     # start (daemon by default)
 pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the rotating log
+pnpm cli logs -n 200              # tail the gateway log
 pnpm cli status                   # live health + store summary
 pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
 pnpm cli usage                    # 0-token quota check
@@ -475,7 +474,6 @@ AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
-LOG_FORMAT=text                # text | json
 ```
 
 Empty allowlists everywhere mean **deny all**; DMs get a pairing code instead.

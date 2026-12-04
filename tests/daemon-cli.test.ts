@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { isPidAlive, readPidFile } from "../src/cli.js";
-import { RotatingFileLogger, redactSecrets, tailLogFile } from "../src/logger.js";
+import { redactSecrets, tailLogFile } from "../src/logger.js";
 
 const tempDirs: string[] = [];
 
@@ -80,51 +80,6 @@ describe("redactSecrets", () => {
 
   it("does not over-redact identifiers that merely contain 'token'", () => {
     expect(redactSecrets("max_tokens=4096")).toBe("max_tokens=4096");
-  });
-});
-
-describe("RotatingFileLogger", () => {
-  it("creates parent directories and writes timestamped, redacted lines", async () => {
-    const dir = await createTempDir();
-    const logFile = path.join(dir, "nested", "logs", "gateway.log");
-    const logger = new RotatingFileLogger({ logFile, maxBytes: 1024 * 1024 });
-
-    logger.write("info", "hello gateway");
-    logger.write("error", "Authorization: Bearer secret-token-abcdef123456");
-
-    const content = fs.readFileSync(logFile, "utf8");
-    expect(content).toMatch(
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z \[INFO\] hello gateway$/m,
-    );
-    expect(content).toContain("[ERROR] Authorization: Bearer ***");
-    expect(content).not.toContain("secret-token-abcdef123456");
-  });
-
-  it("rotates when maxBytes is exceeded and keeps at most maxFiles backups", async () => {
-    const dir = await createTempDir();
-    const logFile = path.join(dir, "logs", "gateway.log");
-    const logger = new RotatingFileLogger({
-      logFile,
-      maxBytes: 200,
-      maxFiles: 2,
-    });
-
-    for (let i = 0; i < 50; i += 1) {
-      logger.write("info", `line ${String(i).padStart(3, "0")} payload-data-payload-data`);
-    }
-
-    expect(fs.existsSync(logFile)).toBe(true);
-    expect(fs.existsSync(`${logFile}.1`)).toBe(true);
-    expect(fs.existsSync(`${logFile}.2`)).toBe(true);
-    expect(fs.existsSync(`${logFile}.3`)).toBe(false);
-
-    const current = fs.readFileSync(logFile, "utf8");
-    expect(current).toContain("line 049");
-    expect(Buffer.byteLength(current, "utf8")).toBeLessThanOrEqual(200);
-    for (const backup of [`${logFile}.1`, `${logFile}.2`]) {
-      const size = Buffer.byteLength(fs.readFileSync(backup, "utf8"), "utf8");
-      expect(size).toBeLessThanOrEqual(200);
-    }
   });
 });
 

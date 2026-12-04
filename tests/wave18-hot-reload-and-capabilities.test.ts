@@ -461,7 +461,6 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
         "GROUP_MENTION_PATTERNS=@agy",
         "ACP_PASSTHROUGH_COMMANDS=all",
         "LOG_LEVEL=info",
-        "LOG_FORMAT=text",
       ].join("\n"),
       "utf8",
     );
@@ -472,8 +471,8 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
 
     // Tightening approval mode must not be reported as an effective hot update:
     // the running `agy acp` process was already spawned with
-    // --dangerously-skip-permissions. The other four are fixed in adapters,
-    // registration payloads, the logger, or Photon connection options.
+    // --dangerously-skip-permissions. The other three are fixed in adapters,
+    // registration payloads, or Photon connection options.
     await fs.writeFile(
       dotenvPath,
       [
@@ -481,7 +480,6 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
         "GROUP_MENTION_PATTERNS=@bot",
         "ACP_PASSTHROUGH_COMMANDS=none",
         "LOG_LEVEL=debug",
-        "LOG_FORMAT=json",
       ].join("\n"),
       "utf8",
     );
@@ -495,14 +493,12 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
         "groupMentionPatterns",
         "acpPassthroughCommands",
         "logLevel",
-        "logFormat",
       ]),
     );
     expect(config.approvalMode).toBe("auto");
     expect(config.groupMentionPatterns).toEqual(["@agy"]);
     expect(config.acpPassthroughCommands?.has("*")).toBe(true);
     expect(config.logLevel).toBe("info");
-    expect(config.logFormat).toBe("text");
   });
 });
 
