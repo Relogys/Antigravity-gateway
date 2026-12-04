@@ -581,6 +581,13 @@ describe("Wave 18 Windows cwd path normalization & store persistence", () => {
     expect(normalizeAcpCwd("/", "linux")).toBe("/");
     expect(normalizeAcpCwd("/C/not-a-drive/", "linux")).toBe("/C/not-a-drive");
 
+    // A trailing space is a legal POSIX directory name character: trimming it
+    // would silently retarget a persisted cwd. Blank input still maps to "".
+    expect(normalizeAcpCwd("/tmp/workspace ", "linux")).toBe("/tmp/workspace ");
+    expect(isSameAcpCwd("/tmp/workspace ", "/tmp/workspace", "linux")).toBe(false);
+    expect(normalizeAcpCwd("   ", "linux")).toBe("");
+    expect(normalizeAcpCwd("", "win32")).toBe("");
+
     expect(isSameAcpCwd("/C:/Users/example/repo/", "c:\\users\\example\\repo", "win32")).toBe(true);
     expect(isSameAcpCwd("/home/alice/repo/", "/home/alice/repo", "linux")).toBe(true);
     expect(isSameAcpCwd("/home/Alice/repo", "/home/alice/repo", "linux")).toBe(false);

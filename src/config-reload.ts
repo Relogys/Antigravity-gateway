@@ -274,7 +274,12 @@ export class ConfigReloader {
     const base = path.basename(this.dotenvPath);
     try {
       this.watcher = fs.watch(dir, { persistent: false }, (_event, filename) => {
+        // A missing filename is not "no change": FSEvents reports events
+        // without one when the directory entry is replaced (editors that
+        // write-then-rename). Treat those as a possible `.env` edit; the
+        // debounced reload re-reads and diffs, so a stray event is harmless.
         if (!filename) {
+          this.scheduleWatchedReload();
           return;
         }
         const name = String(filename);

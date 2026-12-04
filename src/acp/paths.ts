@@ -18,10 +18,12 @@ export function normalizeAcpCwd(
   rawPath: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) {
+  // Never trim: a trailing space is part of a POSIX path, and these values are
+  // persisted/configured cwds — trimming would silently retarget recovery.
+  if (!rawPath || !rawPath.trim()) {
     return "";
   }
+  const trimmed = rawPath;
 
   if (platform === "win32") {
     const stripped = LEADING_SLASH_WIN_DRIVE_RE.test(trimmed)

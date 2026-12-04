@@ -328,6 +328,10 @@ export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
  * - unset / blank -> `undefined` (all five categories)
  * - `none` / `off` / `false` / `0` -> `[]` (disable outbound attachments)
  * - comma/space-separated list -> only the listed valid categories
+ *
+ * A non-blank value with no recognized category (e.g. a typo like `imgae`) is
+ * rejected instead of silently widening back to "all categories": the setting
+ * narrows a permission, so failing open on a typo would be a security bug.
  */
 export function parseOutboundMediaTypes(
   raw: string | undefined,
@@ -341,10 +345,24 @@ export function parseOutboundMediaTypes(
   }
   const valid = new Set<string>(OUTBOUND_MEDIA_CATEGORIES);
   const selected: OutboundMediaCategory[] = [];
+  const unknown: string[] = [];
   for (const token of cleaned.split(/[,;\s]+/)) {
-    if (valid.has(token) && !selected.includes(token as OutboundMediaCategory)) {
-      selected.push(token as OutboundMediaCategory);
+    if (!token) {
+      continue;
     }
+    if (valid.has(token)) {
+      if (!selected.includes(token as OutboundMediaCategory)) {
+        selected.push(token as OutboundMediaCategory);
+      }
+    } else {
+      unknown.push(token);
+    }
+  }
+  if (unknown.length > 0) {
+    throw new Error(
+      `OUTBOUND_MEDIA_ALLOW_TYPES: unknown categor${unknown.length === 1 ? "y" : "ies"} ` +
+        `${unknown.join(", ")} (expected ${OUTBOUND_MEDIA_CATEGORIES.join(", ")}, or "none")`,
+    );
   }
   return selected.length > 0 ? selected : undefined;
 }

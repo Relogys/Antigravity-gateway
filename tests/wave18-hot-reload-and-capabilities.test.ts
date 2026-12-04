@@ -655,11 +655,67 @@ describe("Wave 18 — Auto-Declared Channel Capabilities & Configurable Outbound
       reason: "sensitive_path",
     });
 
+    // An extension override may widen extensions, never categories: with only
+    // `image` allowed, a known `.pdf` (file) and `.mp3` (audio) stay blocked.
+    const imageStarCfg = loadConfig(
+      { OUTBOUND_MEDIA_ALLOW_TYPES: "image", OUTBOUND_MEDIA_ALLOW_EXTENSIONS: "*" },
+      { loadDotenv: false },
+    );
+    const imageStarPolicy = buildOutboundMediaPolicy(
+      { outboundMedia: [...ALL_OUTBOUND_MEDIA_CATEGORIES] },
+      imageStarCfg,
+    );
+    expect(isAllowedOutboundMediaExtension(jpgPath, imageStarPolicy).allowed).toBe(true);
+    for (const file of [pdfPath, path.join(root, "song.mp3")]) {
+      expect(isAllowedOutboundMediaExtension(file, imageStarPolicy)).toEqual({
+        allowed: false,
+        reason: "category_not_allowed",
+      });
+    }
+    // Code/config/data extensions belong to no category, so the category
+    // intersection blocks them even under `*`.
+    for (const file of [tsPath, jsonPath, dbPath]) {
+      expect(isAllowedOutboundMediaExtension(file, imageStarPolicy)).toEqual({
+        allowed: false,
+        reason: "category_not_allowed",
+      });
+    }
+    expect(isAllowedOutboundMediaExtension(path.join(root, "blob.xyz"), imageStarPolicy)).toEqual({
+      allowed: false,
+      reason: "category_not_allowed",
+    });
+    // Without `*`, an extension no category claims stays blocked outright.
+    expect(isAllowedOutboundMediaExtension(path.join(root, "blob.xyz"), customPolicy)).toEqual({
+      allowed: false,
+      reason: "extension_not_allowed",
+    });
+    expect(isAllowedOutboundMediaExtension(path.join(root, "blob.xyz"), fullPolicy)).toEqual({
+      allowed: false,
+      reason: "unsafe_extension",
+    });
+
     expect(
       getEffectiveOutboundMediaCategories(["image", "audio"], {
         outboundMediaAllowTypes: ["image"],
       }),
     ).toEqual(["image"]);
+  });
+
+  it("rejects an unknown OUTBOUND_MEDIA_ALLOW_TYPES category instead of widening to all", () => {
+    expect(() => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "imgae" }, { loadDotenv: false })).toThrow(
+      /OUTBOUND_MEDIA_ALLOW_TYPES: unknown category imgae/,
+    );
+    expect(
+      () => loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "image,bogus" }, { loadDotenv: false }),
+    ).toThrow(/unknown category bogus/);
+    // Unset and blank still mean "all categories"; `none` still disables.
+    expect(loadConfig({}, { loadDotenv: false }).outboundMediaAllowTypes).toBeUndefined();
+    expect(
+      loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "  " }, { loadDotenv: false })
+        .outboundMediaAllowTypes,
+    ).toBeUndefined();
+    expect(loadConfig({ OUTBOUND_MEDIA_ALLOW_TYPES: "none" }, { loadDotenv: false })
+      .outboundMediaAllowTypes).toEqual([]);
   });
 
   it("sends a path-free fallback notice when MEDIA: is blocked on a plain-text channel leaving empty text", async () => {

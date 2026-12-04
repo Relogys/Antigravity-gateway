@@ -595,10 +595,18 @@ describe("Signal channel", () => {
 
   it("marks disconnected on poll failure and retries WebSocket after the poll recovery window", async () => {
     const sockets = makeSignalSockets();
+    // Hold the first poll open so the disconnect can be asserted before the
+    // poll even returns; a bare `pollCalls >= 2` guard could otherwise race
+    // past the assertion entirely and let the test pass without checking it.
     let pollCalls = 0;
+    let releaseFirstPoll!: () => void;
+    const firstPoll = new Promise<void>((resolve) => {
+      releaseFirstPoll = resolve;
+    });
     const fetchImpl = (async () => {
       pollCalls += 1;
       if (pollCalls === 1) {
+        await firstPoll;
         return new Response("upstream down", { status: 503 });
       }
       return new Response(JSON.stringify([]), {
@@ -621,11 +629,12 @@ describe("Signal channel", () => {
     sockets.sockets[0]!.serverClose(1006);
     await startPromise;
 
-    await waitFor(() => pollCalls >= 1);
-    await waitFor(() => adapter.isConnected() === false || pollCalls >= 2);
-    if (pollCalls === 1) {
-      expect(adapter.isConnected()).toBe(false);
-    }
+    // First poll is in flight and stalled: the adapter must already report
+    // disconnected, with no second poll masking it.
+    await waitFor(() => pollCalls === 1);
+    expect(adapter.isConnected()).toBe(false);
+    expect(pollCalls).toBe(1);
+    releaseFirstPoll();
 
     // After the poll window elapses, runLoop retries WebSocket instead of staying stuck in polling.
     await waitFor(() => sockets.sockets.length >= 2);

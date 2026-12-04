@@ -485,37 +485,28 @@ export function isAllowedOutboundMediaExtension(
 
   const ext = path.extname(resolved).toLowerCase();
   const configured = policy.allowedExtensions;
-  if (configured) {
-    if (configured.includes("*")) {
-      return { allowed: true };
-    }
-    if (!configured.includes(ext)) {
-      return { allowed: false, reason: "extension_not_allowed" };
-    }
-    const knownCategories = categoriesForExtension(ext);
-    const compatible = knownCategories.some((category) =>
-      policy.allowedCategories.includes(category),
-    );
-    return knownCategories.length > 0 && !compatible
-      ? { allowed: false, reason: "category_not_allowed" }
-      : { allowed: true };
+  const wildcard = configured?.includes("*") === true;
+  if (configured && !wildcard && !configured.includes(ext)) {
+    return { allowed: false, reason: "extension_not_allowed" };
   }
 
+  // Category compatibility always applies: an extension override may widen
+  // *which* files of an allowed category go out, never which categories are
+  // allowed. An extension no category claims (`.ts`, `.json`, `.db`) counts as
+  // `file`, so `OUTBOUND_MEDIA_ALLOW_TYPES=image` still blocks it under `*`.
+  // Without `*` and without an explicit listing, such extensions stay blocked.
   const knownCategories = categoriesForExtension(ext);
   if (knownCategories.length > 0) {
-    const compatible = knownCategories.some((category) =>
-      policy.allowedCategories.includes(category),
-    );
-    return compatible
+    return knownCategories.some((category) => policy.allowedCategories.includes(category))
       ? { allowed: true }
       : { allowed: false, reason: "category_not_allowed" };
   }
-  const safeUnion = new Set(
-    policy.allowedCategories.flatMap((category) => DEFAULT_MEDIA_EXTENSIONS[category]),
-  );
-  return safeUnion.has(ext)
+  if (!configured) {
+    return { allowed: false, reason: "unsafe_extension" };
+  }
+  return policy.allowedCategories.includes("file")
     ? { allowed: true }
-    : { allowed: false, reason: "unsafe_extension" };
+    : { allowed: false, reason: "category_not_allowed" };
 }
 
 /**
