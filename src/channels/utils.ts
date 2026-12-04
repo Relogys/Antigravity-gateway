@@ -289,7 +289,12 @@ export async function saveInboundMedia(
 ): Promise<string> {
   const dir = path.join(mediaDir, sanitizeFilename(channel, "channel"));
   await mkdir(dir, { recursive: true });
-  const safeName = `${randomUUID()}-${sanitizeFilename(msgId, "msg").slice(0, 80)}-${sanitizeFilename(filename)}`;
+  const ext = path.extname((filename ?? "").trim().replace(/\\/g, "/"));
+  let name = sanitizeFilename(filename);
+  if (name.length === 120 && /^\.[a-zA-Z0-9]{1,16}$/.test(ext)) {
+    name = name.slice(0, 120 - ext.length) + ext;
+  }
+  const safeName = `${randomUUID()}-${sanitizeFilename(msgId, "msg").slice(0, 80)}-${name}`;
   const target = path.resolve(dir, safeName);
   await writeFile(target, data, { flag: "wx" });
   return target;

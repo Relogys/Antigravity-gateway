@@ -1,3 +1,4 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -259,6 +260,27 @@ describe("senderDeviceId propagation", () => {
 });
 
 describe("Inbound event parsing", () => {
+  it("preserves the extension of a long cached Photon attachment name", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "agw-photon-media-"));
+    try {
+      const adapter = new PhotonChannelAdapter({ ...makeConfig(), dataDir });
+      const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      const result = await (adapter as any).extractInboundContent(CHAT_ID, {
+        type: "attachment",
+        id: "attachment-1",
+        name: `${"image".repeat(28)}.png`,
+        mimeType: "image/png",
+        size: bytes.length,
+        read: async () => bytes,
+      }, Date.now());
+      const cached = result.attachments[0].localPath;
+      expect(cached).toMatch(/\.png$/);
+      expect(await readFile(cached)).toEqual(bytes);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   async function parse(content: any, rawMessage?: any) {
     const adapter = makeAdapter();
     return (adapter as any).extractInboundContent(
