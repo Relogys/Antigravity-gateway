@@ -251,7 +251,9 @@ describe("Wave 18 executeTurn stale-session recovery in setConfigOption", () => 
       method: "setConfigOption",
       args: ["fresh-2", "mode", "plan"],
     });
-  });
+    // First test in this file: on slower CI runners it absorbs the file's
+    // module/temp-dir setup and can exceed vitest's 5s default.
+  }, 15_000);
 
   it("self-heals when setConfigOption('thought_level') fails with SDK RequestError.sessionNotFound", async () => {
     const root = createTempDir();
