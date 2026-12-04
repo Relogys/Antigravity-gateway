@@ -301,38 +301,57 @@ describe("Wave 18 — .env Config Hot-Reload", () => {
     );
     const config = loadConfig(buildReloadEnv(baseEnv, dotenvPath), { loadDotenv: false });
 
-    let resolveReload!: (r: ConfigReloadResult) => void;
-    const watched = new Promise<ConfigReloadResult>((resolve) => {
-      resolveReload = resolve;
-    });
-
+    let settle: ((r: ConfigReloadResult) => void) | undefined;
     const reloader = new ConfigReloader({
       config,
       dotenvPath,
       baseEnv,
       onReload: (res) => {
         if (res.updatedFields.includes("userTimezone")) {
-          resolveReload(res);
+          settle?.(res);
         }
       },
     });
 
     reloader.startWatching();
     try {
-      await fs.writeFile(
-        dotenvPath,
-        "CONFIG_WATCH_ENV=true\nCONFIG_WATCH_DEBOUNCE_MS=100\nUSER_TIMEZONE=Europe/London\n",
-        "utf8",
-      );
-      const res = await Promise.race([
-        watched,
-        new Promise<ConfigReloadResult>((_, reject) =>
-          setTimeout(() => reject(new Error("watcher reload timeout")), 4000),
-        ),
-      ]);
-      expect(res.ok).toBe(true);
-      expect(res.updatedFields).toContain("userTimezone");
-      expect(config.userTimezone).toBe("Europe/London");
+      // `fs.watch` only becomes effective shortly after it returns (FSEvents on
+      // macOS, inotify on Linux), so an edit written immediately afterwards can
+      // be missed entirely. Retry with an always-different value until the
+      // watcher delivers a reload, instead of assuming the first write lands.
+      const zones = [
+        "Europe/London",
+        "Europe/Paris",
+        "Asia/Tokyo",
+        "Asia/Shanghai",
+        "America/New_York",
+      ];
+      let res: ConfigReloadResult | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      for (let attempt = 0; attempt < 10 && !res; attempt += 1) {
+        // Always write a value that differs from the live one: an identical
+        // value would diff to nothing and never resolve the promise below.
+        const timezone = zones.find((zone) => zone !== config.userTimezone)!;
+        const next = new Promise<ConfigReloadResult>((resolve, reject) => {
+          settle = resolve;
+          timer = setTimeout(() => reject(new Error("watcher reload timeout")), 2000);
+          timer.unref?.();
+        });
+        await fs.writeFile(
+          dotenvPath,
+          `CONFIG_WATCH_ENV=true\nCONFIG_WATCH_DEBOUNCE_MS=100\nUSER_TIMEZONE=${timezone}\n`,
+          "utf8",
+        );
+        res = await next.catch(() => undefined);
+        // Never leave a timer behind: it would keep the event loop alive and
+        // leak into the next test file's run.
+        clearTimeout(timer);
+        timer = undefined;
+      }
+
+      expect(res?.ok).toBe(true);
+      expect(res?.updatedFields).toContain("userTimezone");
+      expect(zones).toContain(config.userTimezone);
     } finally {
       reloader.stopWatching();
     }
