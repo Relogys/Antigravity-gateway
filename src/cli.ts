@@ -1252,8 +1252,8 @@ async function runWeixinLoginCommand(args: string[]): Promise<number> {
   if (save) {
     const envPath = path.resolve(process.cwd(), ".env");
     const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, "utf8") : "";
-    const { serializeEnvUpdates } = await import("./wizard.js");
-    fs.writeFileSync(envPath, serializeEnvUpdates(existing, updates), { mode: 0o600 });
+    const { serializeEnvUpdates, writeEnvFileSecure } = await import("./wizard.js");
+    await writeEnvFileSecure(envPath, serializeEnvUpdates(existing, updates));
     console.log(`Saved ${Object.keys(updates).join(", ")} to ${envPath}. Restart the gateway to enable 'weixin'.`);
   } else {
     console.log("Add these lines to your .env (keep WEIXIN_BOT_TOKEN secret), then restart the gateway:\n");

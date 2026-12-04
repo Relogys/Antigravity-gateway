@@ -316,7 +316,7 @@ describe("WeixinChannelAdapter", () => {
     const file = Buffer.from("%PDF-1.4 fake");
     const { impl, calls } = fakeFetch({
       "/download?encrypted_query_param=img-param": () => new Response(new Uint8Array(encryptAesEcb(image, imageKey))),
-      "https://cdn.full/file": () => new Response(new Uint8Array(encryptAesEcb(file, fileKey))),
+      "https://novac2c.cdn.weixin.qq.com/c2c/full/file": () => new Response(new Uint8Array(encryptAesEcb(file, fileKey))),
     });
     const adapter = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: impl });
     const received: InboundMessage[] = [];
@@ -334,7 +334,10 @@ describe("WeixinChannelAdapter", () => {
           file_item: {
             file_name: "report.pdf",
             len: String(file.byteLength),
-            media: { full_url: "https://cdn.full/file", aes_key: Buffer.from(fileKey.toString("hex")).toString("base64") },
+            media: {
+              full_url: "https://novac2c.cdn.weixin.qq.com/c2c/full/file",
+              aes_key: Buffer.from(fileKey.toString("hex")).toString("base64"),
+            },
           },
         },
       ],

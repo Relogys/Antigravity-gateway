@@ -34,6 +34,7 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   chunkText,
   errorMessage,
+  isPrivateOrLoopbackHost,
   readResponseWithinLimit,
   sanitizeFilename,
   saveInboundMedia,
@@ -42,6 +43,14 @@ import {
 
 export const WEIXIN_DEFAULT_BASE_URL = "https://ilinkai.weixin.qq.com";
 export const WEIXIN_DEFAULT_CDN_BASE_URL = "https://novac2c.cdn.weixin.qq.com/c2c";
+/**
+ * Tencent iLink CDN zone. Server-provided `full_url` / `upload_full_url` values
+ * must stay inside this zone; the configured `WEIXIN_CDN_BASE_URL` host is also
+ * accepted so self-hosted/proxied deployments keep working.
+ */
+export const WEIXIN_CDN_HOST_SUFFIX = ".cdn.weixin.qq.com";
+/** iLink API / QR redirect hosts must stay inside Tencent's Weixin zone. */
+export const WEIXIN_API_HOST_SUFFIX = ".weixin.qq.com";
 /**
  * openclaw-weixin plugin version we declare in `base_info.channel_version` and
  * `iLink-App-ClientVersion`. Matches the latest stable npm release of
@@ -184,6 +193,91 @@ export function parseWeixinAesKey(aesKeyBase64: string): Buffer {
 /** `X-WECHAT-UIN`: random uint32 → decimal string → base64. */
 export function randomWechatUin(): string {
   return Buffer.from(String(randomBytes(4).readUInt32BE(0)), "utf8").toString("base64");
+}
+
+/** Lower-case a URL hostname and strip IPv6 brackets / trailing dots. */
+function normalizeWeixinHostname(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function configuredWeixinCdnHost(cdnBaseUrl: string): string {
+  try {
+    const parsed = new URL(cdnBaseUrl);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return "";
+    }
+    return normalizeWeixinHostname(parsed.hostname);
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether a server-provided media URL may be fetched. Only HTTPS URLs on the
+ * Tencent iLink CDN zone (or the operator-configured CDN host) are accepted;
+ * private/loopback targets and embedded credentials are always rejected.
+ */
+export function isAllowedWeixinCdnUrl(
+  rawUrl: string,
+  cdnBaseUrl: string = WEIXIN_DEFAULT_CDN_BASE_URL,
+): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = normalizeWeixinHostname(parsed.hostname);
+  if (isPrivateOrLoopbackHost(host)) {
+    return false;
+  }
+  if (host === WEIXIN_CDN_HOST_SUFFIX.slice(1) || host.endsWith(WEIXIN_CDN_HOST_SUFFIX)) {
+    return true;
+  }
+  const configured = configuredWeixinCdnHost(cdnBaseUrl);
+  return configured !== "" && !isPrivateOrLoopbackHost(configured) && host === configured;
+}
+
+/** Whether a QR-login redirect host belongs to Tencent's Weixin API zone. */
+export function isAllowedWeixinApiHost(rawHost: string): boolean {
+  const host = normalizeWeixinHostname(rawHost);
+  if (!host || host.length > 253 || isPrivateOrLoopbackHost(host)) {
+    return false;
+  }
+  return host === WEIXIN_API_HOST_SUFFIX.slice(1) || host.endsWith(WEIXIN_API_HOST_SUFFIX);
+}
+
+/**
+ * Validate a server-provided `redirect_host`. The host is later sent the QR
+ * identifier and any pending `verify_code`, so it must be a bare DNS name in
+ * the Weixin zone (no scheme, port, userinfo, path or query).
+ */
+export function validateWeixinRedirectHost(rawHost: string): string {
+  const value = rawHost.trim();
+  const bareHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+  if (!bareHost.test(value) || !isAllowedWeixinApiHost(value)) {
+    throw new Error(
+      `Weixin login returned an untrusted redirect_host (${JSON.stringify(value)}); refusing to send credentials there`,
+    );
+  }
+  return normalizeWeixinHostname(value);
+}
+
+/** Whether a confirmed-login `baseurl` is an HTTPS URL inside the Weixin zone. */
+export function isAllowedWeixinApiBaseUrl(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+    return false;
+  }
+  return isAllowedWeixinApiHost(parsed.hostname);
 }
 
 /** `iLink-App-ClientVersion`: `0x00MMNNPP` as a decimal string. */
@@ -834,7 +928,8 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       return { reason: "too large" };
     }
     const media = job.media;
-    const url = media?.full_url?.trim()
+    const fullUrl = media?.full_url?.trim();
+    const url = fullUrl
       || (media?.encrypt_query_param
         ? `${trimTrailingSlash(this.cfg.cdnBaseUrl)}/download?encrypted_query_param=${encodeURIComponent(media.encrypt_query_param)}`
         : "");
@@ -842,7 +937,20 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       return { reason: "download failed" };
     }
     try {
-      const res = await this.fetchImpl(url, { method: "GET", signal: AbortSignal.timeout(CDN_TIMEOUT_MS) });
+      // `full_url` is attacker-influenced server input: never fetch it unless it
+      // stays on the Tencent CDN allowlist. The redirect is disabled explicitly
+      // below so an allowed URL cannot bounce to an internal host.
+      if (!isAllowedWeixinCdnUrl(url, this.cfg.cdnBaseUrl)) {
+        throw new Error(`Weixin CDN download URL rejected by allowlist: ${url}`);
+      }
+      const res = await this.fetchImpl(url, {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(CDN_TIMEOUT_MS),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Weixin CDN download redirect (${res.status}) refused`);
+      }
       if (!res.ok) {
         throw new Error(`Weixin CDN download failed: HTTP ${res.status}`);
       }
@@ -1032,6 +1140,9 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     }
     const url = fullUrl
       || `${trimTrailingSlash(this.cfg.cdnBaseUrl)}/upload?encrypted_query_param=${encodeURIComponent(uploadParam)}&filekey=${encodeURIComponent(filekey)}`;
+    if (!isAllowedWeixinCdnUrl(url, this.cfg.cdnBaseUrl)) {
+      throw new Error("Weixin getuploadurl returned a CDN upload URL outside the allowlist");
+    }
     const ciphertext = encryptAesEcb(plaintext, aesKey);
     let lastError: unknown;
     for (let attempt = 1; attempt <= CDN_UPLOAD_ATTEMPTS; attempt += 1) {
@@ -1039,6 +1150,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       try {
         res = await this.fetchImpl(url, {
           method: "POST",
+          redirect: "manual",
           headers: { "Content-Type": "application/octet-stream" },
           body: new Uint8Array(ciphertext),
           signal: AbortSignal.timeout(CDN_TIMEOUT_MS),
@@ -1046,6 +1158,9 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       } catch (err) {
         lastError = err;
         continue;
+      }
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Weixin CDN upload redirect (${res.status}) refused`);
       }
       if (res.status >= 400 && res.status < 500) {
         const detail = res.headers.get("x-error-message") ?? "";
@@ -1202,10 +1317,16 @@ export async function runWeixinQrLogin(options: WeixinQrLoginOptions = {}): Prom
       if (!botToken || !accountId) {
         throw new Error("Weixin QR login confirmed but credentials were incomplete");
       }
+      const baseUrl = String(status.baseurl ?? "").trim() || WEIXIN_DEFAULT_BASE_URL;
+      if (!isAllowedWeixinApiBaseUrl(baseUrl)) {
+        throw new Error(
+          `Weixin QR login returned an untrusted baseurl (${JSON.stringify(baseUrl)}); refusing to send the bot token there`,
+        );
+      }
       return {
         botToken,
         accountId,
-        baseUrl: String(status.baseurl ?? "") || WEIXIN_DEFAULT_BASE_URL,
+        baseUrl,
         userId: String(status.ilink_user_id ?? ""),
       };
     }
@@ -1223,7 +1344,9 @@ export async function runWeixinQrLogin(options: WeixinQrLoginOptions = {}): Prom
         break;
       case "scaned_but_redirect":
         if (status.redirect_host) {
-          host = `https://${status.redirect_host}`;
+          // Subsequent polls carry the QR identifier and any pending verify_code,
+          // so only allow Tencent's Weixin API zone.
+          host = `https://${validateWeixinRedirectHost(status.redirect_host)}`;
         }
         break;
       case "expired":
