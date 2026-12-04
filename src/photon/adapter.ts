@@ -1,12 +1,12 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import {
   MAX_INBOUND_MEDIA_BYTES,
   readBinaryResponseWithinLimit,
 } from "../channels/media.js";
-import { isPrivateOrLoopbackHost, isPrivateOrReservedIp, resolveInboundMediaDir } from "../channels/utils.js";
+import { isPrivateOrLoopbackHost, isPrivateOrReservedIp, resolveInboundMediaDir, saveInboundMedia } from "../channels/utils.js";
 import {
   type Content,
   type ContentInput,
@@ -301,15 +301,6 @@ function classifyAttachmentKind(mimeType?: string, isVoice = false): AttachmentK
     return "file";
   }
   return "other";
-}
-
-function sanitizeFilename(name: string | undefined, fallbackExt = ".bin"): string {
-  const base = path.basename((name ?? "attachment").trim() || "attachment");
-  const cleaned = base.replace(/[^a-zA-Z0-9._-]/g, "_");
-  if (!cleaned || cleaned === "." || cleaned === "..") {
-    return `attachment${fallbackExt}`;
-  }
-  return cleaned;
 }
 
 function isAudioVoiceAttachment(att: OutboundAttachment): boolean {
@@ -901,10 +892,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
             const data = await rawContent.read();
             if (data.byteLength <= MAX_INLINE_ATTACHMENT_BYTES) {
               inboundAtt.data = data;
-              const safeName = `${now}-${sanitizeFilename(fileName)}`;
-              const targetPath = path.join(this.mediaDir, safeName);
-              await writeFile(targetPath, data);
-              inboundAtt.localPath = targetPath;
+              inboundAtt.localPath = await saveInboundMedia(this.mediaDir, this.name, rawContent.id ?? "msg", fileName, data);
             }
           } catch {
             // Keep metadata-only attachment if download fails or exceeds cap

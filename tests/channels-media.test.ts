@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { GatewayConfig, MatrixConfig, TelegramConfig, WhatsAppConfig } from "../src/config.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "../src/channels/media.js";
-import { pruneInboundMedia } from "../src/channels/utils.js";
+import { pruneInboundMedia, saveInboundMedia } from "../src/channels/utils.js";
 import { TelegramChannelAdapter } from "../src/channels/telegram.js";
 import { WhatsAppChannelAdapter } from "../src/channels/whatsapp.js";
 import { MatrixChannelAdapter } from "../src/channels/matrix.js";
@@ -248,6 +248,20 @@ describe("pruneInboundMedia", () => {
     expect(await exists(rootFresh)).toBe(true);
     expect(await exists(channelOld)).toBe(false);
     expect(await exists(channelFresh)).toBe(true);
+  });
+
+  it("expires an old delivery without replacing it with a redelivered attachment", async () => {
+    const mediaDir = path.join(tmp, "inbound-media");
+    const previous = await saveInboundMedia(mediaDir, "telegram", "same-id", "file.txt", Buffer.from("old"));
+    const old = new Date(Date.now() - OLD_MS);
+    await utimes(previous, old, old);
+    const redelivery = await saveInboundMedia(mediaDir, "telegram", "same-id", "file.txt", Buffer.from("new"));
+
+    expect(redelivery).not.toBe(previous);
+    await pruneInboundMedia(mediaDir);
+
+    expect(await exists(previous)).toBe(false);
+    expect(await readFile(redelivery, "utf8")).toBe("new");
   });
 
   it("resolves cleanly when the media directory does not exist yet", async () => {

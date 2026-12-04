@@ -189,7 +189,7 @@ export async function downloadInboundMedia(
     await mkdir(options.mediaDir, { recursive: true });
     const diskName = `${Date.now().toString(36)}-${randomUUID()}-${name}`;
     const localPath = path.resolve(options.mediaDir, diskName);
-    await writeFile(localPath, buffer);
+    await writeFile(localPath, buffer, { flag: "wx" });
 
     return { localPath, mimeType, sizeBytes: buffer.byteLength, name };
   } finally {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import type http from "node:http";
 import net, { type AddressInfo } from "node:net";
@@ -277,8 +278,7 @@ export function sanitizeFilename(name: string | undefined, fallback = "attachmen
 }
 
 /**
- * Persist inbound media under `<mediaDir>/<channel>/<msgId>-<filename>` (all segments
- * sanitized, no path traversal). Returns the absolute path written.
+ * Write a unique inbound cache entry so a sweep cannot delete a refreshed copy.
  */
 export async function saveInboundMedia(
   mediaDir: string,
@@ -289,9 +289,9 @@ export async function saveInboundMedia(
 ): Promise<string> {
   const dir = path.join(mediaDir, sanitizeFilename(channel, "channel"));
   await mkdir(dir, { recursive: true });
-  const safeName = `${sanitizeFilename(msgId, "msg")}-${sanitizeFilename(filename)}`;
+  const safeName = `${randomUUID()}-${sanitizeFilename(msgId, "msg").slice(0, 80)}-${sanitizeFilename(filename)}`;
   const target = path.resolve(dir, safeName);
-  await writeFile(target, data);
+  await writeFile(target, data, { flag: "wx" });
   return target;
 }
 
