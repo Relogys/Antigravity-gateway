@@ -60,16 +60,28 @@ class FakeClient extends EventEmitter {
   channel = new FakeChannel();
   channels = { fetch: async () => this.channel };
   sets: Array<{ commands: unknown[]; guildId?: string }> = [];
+  /** Number of upcoming `set` calls that reject, simulating a Discord API blip. */
+  failSets = 0;
+  /** Every `set` attempt, including rejected ones. */
+  attempts = 0;
+  readyOnLogin = true;
   application = {
     commands: {
       set: async (commands: unknown[], guildId?: string) => {
+        this.attempts += 1;
+        if (this.failSets > 0) {
+          this.failSets -= 1;
+          throw new Error("Discord API unavailable");
+        }
         this.sets.push({ commands, guildId });
         return commands;
       },
     },
   };
   async login() {
-    queueMicrotask(() => this.emit("clientReady"));
+    if (this.readyOnLogin) {
+      queueMicrotask(() => this.emit("clientReady"));
+    }
   }
   async destroy() {}
   isReady() {
@@ -77,8 +89,17 @@ class FakeClient extends EventEmitter {
   }
 }
 
-async function started(config: GatewayConfig) {
-  const client = new FakeClient();
+async function waitFor(check: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) {
+      throw new Error("waitFor timed out");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function started(config: GatewayConfig, client = new FakeClient()) {
   const adapter = new DiscordChannelAdapter(config, {
     clientFactory: () => client,
     download: async () => Buffer.from(""),
@@ -217,6 +238,58 @@ describe("Discord native command adapter", () => {
       ["555555555555555555", false],
       [undefined, true],
     ]);
+    await adapter.stop();
+  });
+
+  it("does not wedge the picker when the first registration fails", async () => {
+    const client = new FakeClient();
+    client.failSets = 99;
+    const { adapter } = await started(makeConfig(), client);
+    // start() still resolves: a failed registration must not fail the channel.
+    expect(adapter.isConnected()).toBe(true);
+    expect(adapter.getStats().lastError).toBe("Discord API unavailable");
+    // An unchanged command set must still re-register: `commandsSynced` and
+    // `lastCommandKey` are only recorded once the remote call succeeded, so a
+    // failed first sync cannot suppress the retry as "nothing changed".
+    client.failSets = 0;
+    await adapter.updateAdvertisedCommands([]);
+    expect(client.sets).toHaveLength(1);
+    await adapter.stop();
+  });
+
+  it("retries a failed registration in the background", async () => {
+    const client = new FakeClient();
+    client.failSets = 1;
+    const { adapter } = await started(makeConfig(), client);
+    expect(client.sets).toHaveLength(0);
+    // Backoff on attempt 0 is ~250-500ms.
+    await waitFor(() => client.sets.length === 1, 4000);
+    expect(client.sets[0]!.guildId).toBeUndefined();
+    await adapter.stop();
+  });
+
+  it("stops retrying after stop()", async () => {
+    const client = new FakeClient();
+    client.failSets = 99;
+    const { adapter } = await started(makeConfig(), client);
+    const attemptsAtStop = client.attempts;
+    expect(attemptsAtStop).toBe(1);
+    await adapter.stop();
+    // Well past the first backoff: a leaked timer would fire another attempt.
+    await new Promise((r) => setTimeout(r, 900));
+    expect(client.attempts).toBe(attemptsAtStop);
+    expect(adapter.isConnected()).toBe(false);
+  });
+
+  it("registers commands when login reports an already-ready client", async () => {
+    // A reconnect fast path: the client is already up, so `clientReady` never
+    // fires and `start()` must still register the picker itself.
+    const client = new FakeClient();
+    client.readyOnLogin = false;
+    client.isReady = () => true;
+    const { adapter } = await started(makeConfig(), client);
+    expect(client.sets).toHaveLength(1);
+    expect(adapter.isConnected()).toBe(true);
     await adapter.stop();
   });
 

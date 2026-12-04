@@ -29,6 +29,7 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  reconnectDelayMs,
   saveInboundMedia,
   type DownloadOptions,
 } from "./utils.js";
@@ -38,6 +39,8 @@ const DISCORD_EDIT_MAX_TEXT = 2000;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
 const MAX_CACHED_MESSAGES = 500;
 const READY_WAIT_MS = 15_000;
+/** Background attempts to register the slash picker before giving up until the next trigger. */
+const COMMAND_SYNC_MAX_ATTEMPTS = 6;
 const EPHEMERAL_FLAG = 64;
 
 /** Ids the adapter mints for interactions (`int:` buttons, `slash:` commands) are not Discord message ids. */
@@ -218,7 +221,9 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
   private advertisedCommands: string[] = [];
   private readonly commandScopeFile: string;
   private commandsSynced = false;
+  private readyFired = false;
   private lastCommandKey?: string;
+  private resyncTimer?: ReturnType<typeof setTimeout>;
   private readonly dedupe = new BoundedDedupeCache();
   private readonly recentMessages = new Map<
     string,
@@ -257,10 +262,31 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     const client = await this.clientFactory({ token: this.token });
     this.client = client;
     let commandSync: Promise<void> | undefined;
+    let readyHandled = false;
 
+    const onReady = () => {
+      if (readyHandled) {
+        return; // `isReady()` plus a late `clientReady` must not sync twice
+      }
+      readyHandled = true;
+      this.readyFired = true;
+      this.setConnected(true);
+      // Command registration is part of becoming ready: await the first
+      // attempt so a caller that sees `start()` resolve can rely on the picker
+      // already being in sync. A rejected call leaves the adapter unsynced —
+      // the next advertised-command update or the background retry below
+      // re-registers it — rather than failing an otherwise usable channel.
+      commandSync = this.syncNativeCommands(client).catch((err) => {
+        this.noteError(err);
+        this.scheduleCommandResync(client, 0);
+      });
+      void commandSync.finally(finish);
+    };
+
+    let finish!: () => void;
     const ready = new Promise<void>((resolve) => {
       let done = false;
-      const finish = () => {
+      finish = () => {
         if (!done) {
           done = true;
           clearTimeout(timer);
@@ -273,16 +299,7 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       this.cancelReadyWait = finish;
       const timer = setTimeout(finish, this.readyTimeoutMs);
       timer.unref?.();
-      client.once("clientReady", () => {
-        this.setConnected(true);
-        // Command registration is part of becoming ready: await it so a caller
-        // that sees `start()` resolve can rely on the picker already being in
-        // sync, instead of racing a concurrent `void` job.
-        commandSync = this.syncNativeCommands(client).catch((err) =>
-          this.noteError(err),
-        );
-        void commandSync.finally(finish);
-      });
+      client.once("clientReady", onReady);
     });
 
     client.on("messageCreate", (message: DiscordMessageLike) => {
@@ -315,8 +332,10 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       return;
     }
     if (client.isReady?.()) {
+      // Already connected (a reconnect fast path): `clientReady` may never
+      // fire, so drive the same readiness work explicitly.
       this.cancelReadyWait?.();
-      this.setConnected(true);
+      onReady();
     } else {
       await ready;
     }
@@ -325,6 +344,13 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
 
   async stop(): Promise<void> {
     this.cancelReadyWait?.();
+    this.readyFired = false;
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer);
+      this.resyncTimer = undefined;
+    }
+    this.commandsSynced = false;
+    this.lastCommandKey = undefined;
     const client = this.client;
     this.client = undefined;
     this.handler = undefined;
@@ -446,8 +472,10 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     const payload = this.slashCommands
       ? toDiscordCommandPayload(buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands))
       : [];
-    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
-    this.commandsSynced = true;
+    // Any failure below must leave the adapter unsynced so the next
+    // `available_commands_update` (or the background retry) re-registers the
+    // picker instead of a stale `lastCommandKey` suppressing it.
+    this.commandsSynced = false;
 
     // Guilds that got commands on an earlier run. Clearing them when the guild
     // list shrinks, moves to global, or slash commands are disabled keeps the
@@ -468,6 +496,33 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
       await commands.set(payload);
     }
     await this.writeCommandGuilds(target);
+
+    // Recorded only after the remote registration actually succeeded.
+    this.lastCommandKey = JSON.stringify(payload.map((c) => c.name));
+    this.commandsSynced = true;
+  }
+
+  /**
+   * Retry a failed command registration in the background with exponential
+   * backoff. Registration failures are transient (Discord rate limits, API
+   * blips) and must not fail an otherwise usable channel, so this stays
+   * detached from `start()`. The timer is cleared on `stop()`.
+   */
+  private scheduleCommandResync(client: DiscordClientLike, attempt: number): void {
+    if (this.client !== client || attempt >= COMMAND_SYNC_MAX_ATTEMPTS) {
+      return;
+    }
+    if (this.resyncTimer) {
+      clearTimeout(this.resyncTimer);
+    }
+    this.resyncTimer = setTimeout(() => {
+      this.resyncTimer = undefined;
+      void this.syncNativeCommands(client).catch((err) => {
+        this.noteError(err);
+        this.scheduleCommandResync(client, attempt + 1);
+      });
+    }, reconnectDelayMs(attempt));
+    this.resyncTimer.unref?.();
   }
 
   private async readCommandGuilds(): Promise<string[]> {
@@ -496,13 +551,17 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
    */
   async updateAdvertisedCommands(names: readonly string[]): Promise<void> {
     this.advertisedCommands = [...names];
-    if (!this.slashCommands || !this.commandsSynced) {
-      return; // the clientReady sync will pick them up
+    // Before ready there is no registration to compare against; the ready
+    // handler syncs with whatever was advertised by then.
+    if (!this.slashCommands || !this.readyFired) {
+      return;
     }
     const key = JSON.stringify(
       buildDiscordCommandSpecs(this.acpPassthrough, this.advertisedCommands).map((c) => c.name),
     );
-    if (key === this.lastCommandKey) {
+    // `lastCommandKey` is only recorded after a successful registration, so an
+    // adapter whose first sync failed retries here on the next update.
+    if (this.commandsSynced && key === this.lastCommandKey) {
       return;
     }
     await this.syncNativeCommands().catch((err) => this.noteError(err));
