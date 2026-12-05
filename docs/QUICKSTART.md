@@ -1,13 +1,13 @@
-# 🚀 3-Minute Quick Start & Platform Setup Guide
+# 🚀 Quick Start: Install → First Reply / 从安装到第一条回复
 
 > Turn your local **Google Antigravity CLI (`agy acp`)** into an always-on assistant on **21 chat platforms** — no public domain, no port forwarding, no reverse proxy for most channels.
 >
-> 中文提示：本指南面向第一次使用的同学，照抄命令即可。多数平台 3 分钟内就能跑通，所有密钥只写入本地 `.env`，永不提交到 Git。
+> 中文提示：第一次使用按这个顺序走：装好 `agygw` 并用 `agygw --help` 确认 → 登录 `agy`，在同一个实例目录配置并启动一个渠道 → 在聊天里收到真正的一条回复。所有密钥只写入本机 `.env`，永不提交到 Git。
 
 **Contents / 目录**
 
 1. [Before you start / 开始之前](#0-before-you-start--开始之前)
-2. [The 3-Minute Quick Start / 三分钟快速开始](#1-the-3-minute-quick-start--三分钟快速开始)
+2. [Install & first reply / 安装到第一条回复](#1-install--first-reply--安装到第一条回复)
 3. [Credentials + minimal `.env` recipes / 凭据获取与最小配置](#2-credentials--minimal-env-recipes--凭据获取与最小配置)
 4. [Daily operations / 日常运维](#3-daily-operations--日常运维)
 5. [Docker / 容器部署](#4-docker--容器部署)
@@ -20,10 +20,11 @@
 
 | Requirement | Check | Notes |
 | :--- | :--- | :--- |
-| **Node.js >= 22** (24 recommended) | `node --version` | Node 24 is the tested target. |
-| **pnpm** (source checkout only) | `pnpm --version` | A release install needs only Node. For a source build: `corepack enable pnpm`. |
+| **Node.js >= 22** (24 recommended) | `node --version` | Node 24 is the tested target. The CLI and the release installer both need this. |
+| **npm** | `npm --version` | The official installer uses `npm install -g`; a source checkout uses `npm link` after building. |
+| **pnpm** (source checkout only) | `pnpm --version` | If missing, follow the [pnpm installation guide](https://pnpm.io/installation). |
 | **Google Antigravity CLI (`agy`)** | `agy --version` | Run `agy` once interactively to sign in. |
-| **One platform account** | — | Telegram is the fastest (0 public domain needed). |
+| **One platform account** | — | Telegram needs nothing beyond a bot token; see the [channel table](#choose-your-channel--选一个渠道). |
 
 > 中文提示：`agy` 未登录时，网关能启动但无法回复；请先在终端手动运行一次 `agy` 完成登录，或用 `GEMINI_API_KEY` 模式。
 >
@@ -36,61 +37,174 @@
 
 ---
 
-## 1. The 3-Minute Quick Start / 三分钟快速开始
+## 1. Install & first reply / 安装到第一条回复
+
+Three steps, one channel. Install the `agygw` CLI, sign in `agy` and configure one channel inside a single instance directory, then authorize yourself and keep the conversation going.
+
+> 中文提示：三步走——先装 `agygw` 并在任意目录跑通 `agygw --help`；再登录 `agy`，在同一个实例目录配置并启动一个渠道；最后收到一条真正的回复。
+
+### Step 1 — Install `agygw` and check it / 安装并确认 `agygw`
+
+`agygw` is the admin CLI of the gateway package. The installed alias `antigravity-gateway` keeps working and runs exactly the same code.
+
+**From an official Release / 官方发布版** — use the latest stable release that includes `agygw`. Download the installer from that release tag and read it before running it. The installer verifies the release tarball before passing it to npm for global installation.
+
+```bash
+# macOS / Linux — replace RELEASE_TAG with the latest stable tag that includes agygw
+curl -fsSLO https://raw.githubusercontent.com/Relogys/Antigravity-gateway/RELEASE_TAG/scripts/install.sh
+less install.sh
+bash install.sh --version RELEASE_TAG
+```
+
+```powershell
+# Windows (PowerShell) — replace RELEASE_TAG with the same stable tag
+Invoke-WebRequest https://raw.githubusercontent.com/Relogys/Antigravity-gateway/RELEASE_TAG/scripts/install.ps1 -OutFile install.ps1
+notepad .\install.ps1
+.\install.ps1 -Version RELEASE_TAG
+```
+
+After installing, confirm the command exists from **any** directory. You don't need to create an instance to display help:
+
+```bash
+agygw --help
+```
+
+> [!IMPORTANT]
+> **v0.4.4** does not include `agygw`. If no newer compatible build is listed in [GitHub Releases](https://github.com/Relogys/Antigravity-gateway/releases/latest), use the source instructions below.
+>
+> 中文提示：v0.4.4 不包含 `agygw`。如果还没有更新的兼容发布版，先按下面的步骤从源码构建。
+
+If the release installer supports `AGYGW_RELEASE_MIRRORS`, set it to `off` to download directly from GitHub. The installer still needs access to the GitHub API to resolve the version and official checksum.
+
+**From source / 源码构建（当前可用）**
 
 ```bash
 git clone https://github.com/Relogys/Antigravity-gateway.git
 cd Antigravity-gateway
-
-pnpm install && pnpm build && npm link   # one-time source build + `agygw` PATH link
-agygw init        # 1) interactive onboarding wizard (alias: agygw setup)
-agygw doctor      # 2) validate Node, agy, channels, allowlist, ports
-agygw start       # 3) start the background daemon
-agygw logs -n 120
+pnpm install && pnpm build && npm link   # once: builds dist/ and links `agygw` into PATH
+agygw --help                             # any directory
 ```
 
-> 中文提示：`agygw init` 会引导你选择平台并把凭据写入 `.env`。第一行只是源码检出的一次性构建/链接；用 Release 安装脚本装好后 `agygw` 已在 PATH 中，可从 `agygw init` 开始。日常使用不再需要 `pnpm`。
+> 中文提示：`npm link` 只需做一次；之后 `git pull` 完重新 `pnpm build` 即可。源码构建时，仓库根目录同时就是你的网关实例目录（`.env`、`data/`、`logs/` 都在这里）。
 
-**Prefer manual setup? / 想手动配置：**
+**Docker / 容器** — the image ships the compiled CLI on `PATH`; the existing container workflow is documented in [Docker / 容器部署](#4-docker--容器部署) (`docker compose exec gateway agygw --help`).
+
+> Keep configuration, gateway and pairing in the same instance directory. The CLI reads `./.env` from the current directory, but its `start` child runs from the package root, not necessarily that directory. Use the matching startup path below. Never paste a bot token or pairing code into a chat, issue, screenshot or log.
+
+### Step 2 — Sign in `agy`, configure one channel, start / 登录 `agy`，配置并启动一个渠道
+
+For a release install, create and enter a dedicated directory for the instance (or enter an existing instance instead). For a source build, **stay in the checkout root**; do not run the following `mkdir` there.
 
 ```bash
-pnpm install && pnpm build && npm link   # one-time, source checkout
-cp .env.example .env     # Windows PowerShell: Copy-Item .env.example .env
-# edit .env and fill in ONE platform (see section 2)
-agygw doctor
-agygw start
+mkdir my-gateway
+cd my-gateway
 ```
 
-### What each step does / 每一步在做什么
+```bash
+agy --version
+agy                       # run once to sign in (any sign-in agy supports)
+```
 
-| Step | Command | Result |
-| :--- | :--- | :--- |
-| 0 | `pnpm install && pnpm build && npm link` | Source checkout only, once: compiles `src/` to `dist/` and puts `agygw` on PATH. Release installs skip this step. |
-| 1 | `agygw init` (`agygw setup`) | Writes `.env`, picks a channel, sets your allowlist. |
-| 2 | `agygw doctor` | Prints `[OK]` / `[WARN]` / `[FAIL]` for Node, `agy`, all 21 channels, allowlist, health port, and PID lock. Exits non-zero on failures. |
-| 3 | `agygw start` | Launches the gateway detached, writes `data/gateway.pid`, logs to `logs/gateway.log`. |
+If `agy` is not on PATH, use its actual absolute executable path for **both** the version check and sign-in. Replace these illustrative paths with your own:
 
-### Your first conversation / 第一次对话
+```bash
+'/opt/Antigravity CLI/agy' --version
+'/opt/Antigravity CLI/agy'
+# .env: AGY_BIN="/opt/Antigravity CLI/agy"
+```
 
-1. DM your bot from the platform (or `@`-mention it in an allowed group).
-2. With an **empty allowlist**, the gateway registers a **pending pairing request** (the reply still carries the legacy 8-character code; 1-hour validity, 5-attempt lockout for that code path). This is fail-closed by design.
-3. Approve it from an interactive terminal in the gateway instance directory:
+```powershell
+& 'C:\Program Files\Antigravity\agy.exe' --version
+& 'C:\Program Files\Antigravity\agy.exe'
+# .env: AGY_BIN="C:/Program Files/Antigravity/agy.exe"
+```
+
+Run `agygw init` to configure a channel. If you used a full path above, ensure `AGY_BIN` in the instance `.env` points to the same executable, then run `agygw doctor` to check the configuration.
+
+**Start from the instance directory:**
+
+- **Source checkout:** remain in the checkout root and run `agygw start` for the detached daemon. The default PID is `data/gateway.pid`; its CLI log is `logs/gateway.log` (unless `LOG_DIR` overrides it).
+- **Release install:** from the instance directory run the package entry directly in the foreground, using the command for your shell. Leave that terminal open; use Ctrl+C to stop. Open a second terminal in the **same instance directory** for `agygw pair` and other CLI commands.
+
+  ```bash
+  node "$(npm root -g)/antigravity-gateway/dist/index.js"
+  ```
+
+  ```powershell
+  node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')
+  ```
+
+  Watch the foreground terminal for output. Do **not** use `agygw start` or `agygw start --foreground` for a release instance: both spawn the gateway with the package root as its working directory, so it can read a different `.env` and relative `DATA_DIR`. Setting `DATA_DIR` alone does not correct this. The packaged `dist/index.js` is included in the npm package.
+
+The wizard walks four steps: environment check, channel selection, access control and safety, then writing `.env`. Channel numbers are `1` Photon iMessage, `2` Telegram, `3` Discord, `4` Slack, and so on; personal WeChat is **not** in the wizard, it uses `agygw weixin-login` (see the [channel table](#choose-your-channel--选一个渠道)). For a first demo, leave the global `ALLOWED_SENDERS` and the channel's `*_ALLOWED_USERS` **blank**: that is interactive pairing mode, and nothing is routed until you approve the request.
+
+> 中文提示：源码版始终留在仓库根目录启动；发布版进入实例目录，用上面的 Node 命令前台启动，并在同目录的第二个终端配对，Ctrl+C 停止。`agy` 不在 PATH 时，两次调用都使用完整路径，并在实例 `.env` 中设置同一绝对路径的 `AGY_BIN`。首次演示把全局 `ALLOWED_SENDERS` 和渠道自己的 `*_ALLOWED_USERS` 都留空，未授权的消息会触发配对，不会交给 `agy`。
+
+Prefer editing `.env` by hand? The following copy command is for a source checkout with `.env.example` and no existing `.env`. In a release instance, use the wizard to create `.env` or create it yourself from the [channel examples](#2-credentials--minimal-env-recipes--凭据获取与最小配置).
+
+```bash
+cp .env.example .env        # Windows PowerShell: Copy-Item .env.example .env
+# fill in ONE channel from section 2, keep allowlists blank for the first pairing demo
+agygw doctor
+```
+
+Then start using the source or release instructions above, as appropriate.
+
+If `agy` is not signed in, the gateway may start without being able to generate model replies. Sign in with `agy` first; `agygw doctor`'s version check is not a sign-in check. For hot-reload development, use `pnpm dev` from a source checkout.
+
+### Step 3 — Get the first real reply / 收到第一条真正回复
+
+1. From your own platform account, send a **direct message** to the bot.
+2. With an empty allowlist the gateway registers a **pending pairing request** — the reply still carries the legacy 8-character code (1-hour validity, 5-attempt lockout for that code path). This is fail-closed by design: no message is routed to `agy` yet.
+3. In an interactive terminal in the **same instance directory** (a second terminal when the gateway runs in the foreground), approve the request:
 
    ```bash
    agygw pair
    ```
 
-   Pick the request number, then type `y` or `yes`. Enter cancels. The menu shows each request's channel identity and remaining validity instead of a code, and approval re-verifies the request under the state lock (code, sender, creation time, expiry).
+   The menu lists each pending request by channel identity and remaining validity (not by code). Pick the request number, confirm with `y` or `yes`, and it prints `Approved sender: …`. Enter cancels; approval re-verifies the request under the state lock (code, sender, creation time, expiry).
 
-4. Chat normally. `/help` lists every slash command; `/status` shows gateway health.
+4. Send a second message, for example `请回复：接入成功`. Setup is complete when you receive a model-generated reply. If you only see a pairing notice or get no reply, check [troubleshooting](#5-troubleshooting-faq--常见问题).
 
-> 中文提示：也可以提前把平台用户 ID 写入 `ALLOWED_SENDERS`（格式 `<channel>:<userId>`）或对应的 `*_ALLOWED_USERS`，这样就无需配对。旧版带码流程仍保留：`agygw pair list` 查看配对码，`agygw pair approve <CODE>` 按码批准，供脚本兼容使用。
+**Already authorized? / 已授权可跳过配对：** if you filled `ALLOWED_SENDERS` (`<channel>:<userId>`) or the channel's `*_ALLOWED_USERS` up front, step 3 is unnecessary — send a message and check step 4 directly. The legacy script path also still works: `agygw pair list`, then `agygw pair approve <CODE>`.
 
-For hot-reload development / 开发模式：
+> 中文提示：配对菜单需要交互式终端（TTY）；脚本请用旧版 `pair approve <CODE>`。空白名单时 `agygw pair` 会按身份列出待批准请求，而不是让你抄配对码。
 
-```bash
-pnpm dev
-```
+### Telegram, end to end / Telegram 完整示例
+
+<a id="telegram-first-reply"></a>
+
+Telegram is the only channel walked through completely here — it needs one bot token and no public domain. Everything else shares the same three-step spine above.
+
+1. **Create the bot.** In Telegram, message **@BotFather** → `/newbot` → choose a display name and a username ending in `bot` → copy the **bot token**. The token goes **only** into the local wizard (or your local `.env`); never into a chat, issue, screenshot or log.
+2. **Run the wizard in the instance directory.** `agygw init` → select channel `2` (Telegram) → paste the token at `Telegram bot token` → leave `Telegram allowed user IDs` **blank** → at the global access-control step leave `Allowed sender IDs` **blank** (interactive pairing) → keep `APPROVAL_MODE=interactive` (the default).
+3. **Validate and start.** `agygw doctor` should show the Telegram channel as configured and no `[FAIL]` lines; then follow the source or release startup instructions in Step 2. Watch the foreground terminal for a release install, or use `agygw logs -n 120` for the source daemon.
+4. **Send the first DM.** From your own Telegram account, open the bot and send a direct message. Because nothing is authorized yet, the reply is a pending pairing notice (with the legacy code) rather than an `agy` answer.
+5. **Approve it.** In the instance directory run `agygw pair`, select the request whose identity is your Telegram account, and confirm with `y`. It prints `Approved sender: …`.
+6. **Send again.** Try `请回复：接入成功` and wait for the bot's **first real reply**. Follow-up turns, `/help` and `/status` work from the same chat.
+
+If your account is already in `TELEGRAM_ALLOWED_USERS` or `ALLOWED_SENDERS` (`telegram:<userId>`), skip step 5 — step 6 works immediately.
+
+> 中文提示：BotFather 的 `/newbot` 只负责给你 Token；Token 只填进本机向导。首次演示把全局 `ALLOWED_SENDERS` 和 `TELEGRAM_ALLOWED_USERS` 都留空，先发一条私信触发配对，用 `agygw pair` 核对身份并确认，再发一条才会真正到达 `agy`。已授权的话直接发消息即可，不用配对。
+
+### Choose your channel / 选一个渠道
+
+All four paths below need no public domain. They differ only in what you prepare before the DM.
+
+| Channel | Prepare first / 先准备 | Steps |
+| :--- | :--- | :--- |
+| **Personal WeChat / 个人微信** | In the instance directory run `agygw weixin-login --save`: it prints the QR as a **URL** (open it on another screen, or render it with `npx qrcode-terminal '<url>'`), you scan and confirm in WeChat. This is **personal WeChat** through Tencent's iLink Bot API — **not WeCom (企业微信)**. **Direct messages only**, and the bot can only answer someone who messaged it first. | [微信步骤](#channel-weixin) |
+| **Telegram** | Only a **@BotFather** `/newbot` token. Blank allowlists → [pairing](#step-3--get-the-first-real-reply--收到第一条真正回复). | [Telegram 完整示例](#telegram-first-reply) |
+| **Discord** | Discord Developer Portal → Application → **Bot** token; enable **Message Content Intent** under *Privileged Gateway Intents*; invite the bot with the `bot` **and** `applications.commands` scopes plus message permissions. DMs only by default (`DISCORD_ALLOW_GUILDS=false`). | [Discord 步骤](#channel-discord) |
+| **iMessage (Photon)** | Spectrum Dashboard → Project → **Project ID + Project Secret**, and register your Apple Messages handle (E.164 or Apple ID email). **Inbound-first:** send the first message from your Apple device to the project's assigned number, otherwise outbound replies fail with `Target not allowed for this project`. | [Photon 步骤](#channel-imessage) |
+
+For WeChat, `--save` writes the `WEIXIN_*` values into `./.env` (mode `0600`) and, when `WEIXIN_ALLOWED_USERS` is still unset, fills it with the account that scanned the code — so your first DM can skip pairing; restart the gateway afterward. If the QR link no longer opens, re-run `agygw weixin-login`. Full credential lists and every optional variable live in [section 2](#2-credentials--minimal-env-recipes--凭据获取与最小配置).
+
+> 中文提示：四个渠道都不需要公网域名。微信要先扫码（`agygw weixin-login --save`，仅私聊、不是企业微信），Telegram 只要 BotFather 的 Token，Discord 记得开 Message Content Intent 并用两个 scope 邀请，iMessage 要先从你的 Apple 设备发出第一条消息。
+
+### After the first reply / 第一条回复之后
+
+For a source daemon, `agygw logs -n 120` prints the latest lines (not a live tail), and `agygw stop` / `agygw restart` cycle it. For the release foreground process, watch its terminal and stop it with Ctrl+C; restart with the Step 2 Node command. See [Daily operations](#3-daily-operations--日常运维) for scope and service caveats. Everything below applies to the same instance.
 
 ---
 
@@ -99,6 +213,8 @@ pnpm dev
 Only configure the platforms you need. **Blank values = channel disabled.** Never commit `.env`; validate with `agygw doctor` after every edit.
 
 > 中文提示：`*_ALLOWED_USERS` 是逗号分隔的平台用户 ID，按需填入；留空时依靠 8 位配对码授权。
+
+<a id="channel-imessage"></a>
 
 ### 1) Photon iMessage (flagship / 旗舰通道)
 
@@ -137,6 +253,8 @@ What you get / 体验：
 - **Native iMessage commands**: `/poll <question> | <opt1> | <opt2>`, `/bg [preset|clear|list]` (24 presets), `/unsend` (~2-minute window), and `/card` (Share Name and Photo).
 - Images sent to the bot are downloaded and forwarded to `agy` as native image attachments.
 
+<a id="channel-telegram"></a>
+
 ### 2) Telegram (easiest, 0 public domain / 最简单)
 
 1. In Telegram, message **@BotFather** → `/newbot` → choose a name and username → copy the **bot token**.
@@ -151,6 +269,8 @@ TELEGRAM_ALLOWED_USERS=<your-numeric-user-id>
 ```
 
 > 中文提示：Telegram 不需要公网域名或反代，最适合第一次验证。群聊中需 `@` 提及机器人（回复消息也可触发）。
+
+<a id="channel-discord"></a>
 
 ### 3) Discord
 
@@ -244,6 +364,8 @@ ONEBOT_ACCESS_TOKEN=<ws-token-if-configured>
 
 > 中文提示：OneBot 适配器是 **客户端**，由网关主动连接你的 NapCat / LLOneBot / Lagrange，因此同样无需公网域名。QQ 官方机器人请改用 `QQBOT_APP_ID` + `QQBOT_CLIENT_SECRET`。
 
+<a id="channel-weixin"></a>
+
 ### 8) Personal WeChat / 个人微信 (`weixin`, Tencent iLink Bot API)
 
 This connects a **personal WeChat** account through Tencent's **iLink Bot API**, the same backend used by Tencent's official `openclaw-weixin` plugin. It is **not** WeCom (企业微信, see `wecom`). The gateway long-polls `ilinkai.weixin.qq.com`, so no public domain or inbound port is needed.
@@ -326,13 +448,15 @@ TOOL_PROGRESS_EDIT_INTERVAL_MS=1500       # throttle between in-place edits
 
 ## 3. Daily operations / 日常运维
 
+The daemon start/restart commands below are for a source checkout run from its root. For a release instance use the foreground Node command in Step 2, not CLI start/restart; stop with Ctrl+C. Service setup is separate from this first-reply path and is not established here for release instances.
+
 | Command | What it does |
 | :--- | :--- |
-| `agygw start` | Start the gateway as a background daemon (PID in `data/gateway.pid`, logs in `logs/gateway.log`). |
-| `agygw start --foreground` | Run in the foreground (Ctrl+C to stop). |
+| `agygw start` | Source checkout root: start the background daemon (default PID `data/gateway.pid`, log `logs/gateway.log`). |
+| `agygw start --foreground` | Source checkout root only: run in the foreground (Ctrl+C to stop). |
 | `agygw stop` | Graceful shutdown (`SIGTERM`, then `taskkill` fallback on Windows); cleans stale PID files. |
 | `agygw restart` | Stop + start. |
-| `agygw logs -n 200` | Print the last 200 lines of the gateway log file. |
+| `agygw logs -n 200` | Print the last 200 lines of the detached CLI log. Default: source `logs/gateway.log`, npm install `<DATA_DIR>/logs/gateway.log` (default `data/logs/gateway.log`); `LOG_DIR` overrides either. Direct foreground output is in its terminal. |
 | `agygw service install` | Install & start the native OS autostart service (`launchd` on macOS, `systemd --user` on Linux, Task Scheduler on Windows). |
 | `agygw service status` | Check native OS autostart service status (`uninstall` removes it; `print` previews templates). |
 | `agygw status` | Query the live health endpoint (`/status`, supports `HEALTH_TOKEN`) and persisted store summary. |
@@ -350,7 +474,7 @@ TOOL_PROGRESS_EDIT_INTERVAL_MS=1500       # throttle between in-place edits
 
 ### Autostart services (macOS / Linux / Windows) / 跨平台开机自启
 
-The easiest cross-platform method works identically on **macOS (Apple Silicon / Intel)**, **Linux**, and **Windows**:
+For a source checkout, the cross-platform method supports **macOS (Apple Silicon / Intel)**, **Linux**, and **Windows**. Release-instance service setup is outside the verified foreground first-reply path above; do not substitute it for that path:
 
 ```bash
 agygw service install     # Registers launchd / systemd --user / Windows Task
@@ -467,13 +591,13 @@ Work through this checklist in order:
 
 1. **Is the daemon alive?** → `agygw status`
    - Unreachable `/status` usually means the gateway is stopped or `HEALTH_ENABLED=false`.
-2. **Read the logs** → `agygw logs -n 200`
+2. **Read the logs** → release foreground: check its terminal; source daemon: `agygw logs -n 200`.
    - Look for channel connection errors, auth failures, `agy` errors, or a pending approval request.
 3. **Authorization** → `agygw pair`
    - Empty allowlist + no approved sender = **deny all**. The sender's request appears in the menu; approve exactly that identity with `y`/`yes`, and only then will the next DM be routed.
    - Legacy code path: `agygw pair list` to see codes, `agygw pair approve <CODE>` to approve by code.
    - Or pre-approve via `ALLOWED_SENDERS` (`<channel>:<userId>`) / `*_ALLOWED_USERS`.
-4. **Backend** → `agy --version`, then run `agy` once to sign in. Run `agygw doctor`.
+4. **Backend** → `agy --version`, then run `agy` once to sign in. If it is not on PATH, use its absolute path for both commands and set `AGY_BIN` as in Step 2. Run `agygw doctor`.
    - With `GEMINI_API_KEY`, confirm the key is valid; `/usage` quota reporting is disabled in this mode.
 5. **Interactive approval waiting** → the agent may be blocked on a tool permission. Reply `/approve` or `/deny` (or `/yolo` to switch that chat to auto approval).
 6. **Busy queue** → `/queue list`; messages arriving mid-turn follow your busy mode (`queue` / `interrupt` / `steer`).
@@ -504,8 +628,8 @@ PHOTON_PROBE_SPACE_ID=<a-space-where-the-bot-is-active>
 
 - Set `PHOTON_PROBE_SPACE_ID` to a real conversation/space where the bot is active so probes have a valid target.
 - Keep the default timeout; a value of `0` disables the heartbeat probe (not recommended).
-- Look for `heartbeat missing … reconnecting` in `agygw logs` to confirm recovery.
-- If replies never resume, run `agygw restart` and check the Spectrum project/phone registration again.
+- Look for `heartbeat missing … reconnecting` in the foreground terminal or, for the source daemon, in `agygw logs` to confirm recovery.
+- If replies never resume, restart using the matching Step 2 startup path and check the Spectrum project/phone registration again.
 
 > 中文提示：这不是“进程挂了”，而是长连接半开。双层心跳会自动重连；务必配置 `PHOTON_PROBE_SPACE_ID` 才能真正探测“能收到消息”而不只是“连接还在”。
 
@@ -544,10 +668,10 @@ Requirements for all three:
 | Symptom | Fix |
 | :--- | :--- |
 | `pnpm: command not found` | Only a source checkout needs pnpm: `corepack enable pnpm` (or install pnpm 10+). Release installs don't. |
-| `agygw: command not found` | Re-run the release installer; the source path is `pnpm install && pnpm build && npm link` once. Legacy `antigravity-gateway` / `pnpm cli` names still work. |
+| `agygw: command not found` | Upgrade to an official release that includes `agygw` or use the source instructions above. If you already installed a compatible build, check that npm's global command directory is on PATH and retry in a new terminal. |
 | `Built entry point not found` | Source checkout: run `pnpm build` once before `agygw start` (release installs include `dist/`). |
-| `Health port 18790 already in use` | Another instance is running; `agygw stop`, or change `HEALTH_PORT`. |
-| Stale PID / “already running” but nothing responds | `agygw stop` cleans stale PID files; retry `agygw start`. |
+| `Health port 18790 already in use` | Another instance is running; stop it using its own method, or change `HEALTH_PORT`. |
+| Stale PID / “already running” but nothing responds | `agygw stop` cleans stale PID files; then use the matching Step 2 startup path. |
 | Docker `EACCES` writing `./data` | `sudo chown -R 1000:1000 data` (Linux). |
 | `agy: not found` in container | Mount the `agy` binary/credentials or set `GEMINI_API_KEY`. |
 | Emoji reactions missing | Platform or channel disables reactions; set `PHOTON_REACTIONS=true` for Photon. Replies still work. |
