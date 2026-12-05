@@ -189,8 +189,12 @@ describe("Wave 13 portable export/import backup & doctor config formatting", () 
     const ps1 = fs.readFileSync(path.join(repoRoot, "scripts", "install.ps1"), "utf8");
     expect(sh.startsWith("#!/usr/bin/env bash\n")).toBe(true);
     expect(sh.includes("\r\n")).toBe(false);
-    expect(sh).toContain("SHA256SUMS.txt");
-    expect(ps1).toContain("SHA256SUMS.txt");
+    for (const script of [sh, ps1]) {
+      expect(script).toContain("api.github.com/repos/");
+      expect(script).toContain("/releases/latest");
+      expect(script).toContain("sha256:");
+    }
+    expect(sh).toContain('createHash("sha256")');
     expect(ps1).toContain("Get-FileHash");
   });
 });
