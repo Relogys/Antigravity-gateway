@@ -18,6 +18,12 @@ export interface SetupWizardOptions {
   envPath?: string;
   nonInteractive?: boolean;
   presetChannels?: string[];
+  /** Injectable executable probe for tests; defaults to running `<bin> --version` without a shell. */
+  probeCommand?: (bin: string) => Promise<boolean>;
+  /** Environment used for AGY_BIN, PATH, and LOCALAPPDATA lookups; defaults to process.env. */
+  environment?: NodeJS.ProcessEnv;
+  /** Platform override for executable search rules; defaults to process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 export interface SetupWizardResult {
@@ -436,6 +442,178 @@ async function commandAvailable(bin: string): Promise<boolean> {
   });
 }
 
+/** Normalize a Windows executable path to forward slashes so dotenv and the wizard agree. */
+function normalizeExecutablePath(candidate: string, platform: NodeJS.Platform): string {
+  return platform === "win32" ? candidate.replace(/\\/g, "/") : candidate;
+}
+
+function isAbsoluteExecutablePath(value: string, platform: NodeJS.Platform): boolean {
+  if (platform !== "win32") return path.posix.isAbsolute(value);
+  // A lone leading slash is relative to the current drive on Windows.
+  return path.win32.isAbsolute(value) && path.win32.parse(value).root.length > 1;
+}
+
+interface AgyCandidate {
+  path: string;
+  source: "path" | "windows-install";
+}
+
+/**
+ * Candidates come only from absolute PATH entries (plus the verified Windows
+ * install directory). The current directory is never searched, and only the
+ * `agy` / `agy.exe` basenames are probed — never .cmd/.bat wrappers.
+ */
+export function collectAgyCandidates(
+  environment: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): AgyCandidate[] {
+  const separator = platform === "win32" ? ";" : ":";
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const name = platform === "win32" ? "agy.exe" : "agy";
+  const rawPath = environment.PATH ?? environment.Path ?? "";
+  const seen = new Set<string>();
+  const candidates: AgyCandidate[] = [];
+  for (const entry of rawPath.split(separator)) {
+    let dir = entry.trim();
+    if (dir.startsWith('"') && dir.endsWith('"') && dir.length >= 2) {
+      dir = dir.slice(1, -1).trim();
+    }
+    if (!isAbsoluteExecutablePath(dir, platform)) continue;
+    const candidate = pathApi.join(dir, name);
+    const key = platform === "win32" ? candidate.toLowerCase() : candidate;
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push({ path: candidate, source: "path" });
+    }
+  }
+  if (platform === "win32") {
+    const localAppData = environment.LOCALAPPDATA?.trim();
+    if (localAppData && isAbsoluteExecutablePath(localAppData, platform)) {
+      const candidate = pathApi.join(localAppData, "agy", "bin", "agy.exe");
+      if (!seen.has(candidate.toLowerCase())) {
+        candidates.push({ path: candidate, source: "windows-install" });
+      }
+    }
+  }
+  return candidates;
+}
+
+interface AgyChoiceContext {
+  prompter: WizardPrompter;
+  values: Record<string, string>;
+  envPath: string;
+  environment: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  probe: (bin: string) => Promise<boolean>;
+}
+
+function printAgySkipHint(prompter: WizardPrompter): void {
+  prompter.print("         Skipped; set AGY_BIN in this instance's .env before 'agygw start'.");
+}
+
+async function describeConfiguredAgy(
+  prompter: WizardPrompter,
+  configured: string,
+  source: string,
+  platform: NodeJS.Platform,
+  probe: (bin: string) => Promise<boolean>,
+): Promise<void> {
+  const shown = normalizeExecutablePath(configured, platform);
+  if (await probe(shown)) {
+    prompter.print(`  [OK] AGY executable: ${shown} (AGY_BIN from ${source})`);
+  } else {
+    prompter.print(
+      `  [WARN] AGY_BIN from ${source} did not answer --version: ${shown} — verify before 'agygw start'.`,
+    );
+  }
+}
+
+/**
+ * Resolve the AGY executable for a fresh configuration.
+ *
+ * Returns the normalized absolute path to persist as AGY_BIN, or undefined
+ * when the instance already has a setting (process env wins, then .env) or the
+ * user skips / supplies something that fails the version probe.
+ */
+async function chooseAgyExecutable(ctx: AgyChoiceContext): Promise<string | undefined> {
+  const { prompter, values, envPath, environment, platform, probe } = ctx;
+  const normalize = (value: string) => normalizeExecutablePath(value, platform);
+
+  const fromProcess = environment.AGY_BIN?.trim();
+  if (fromProcess) {
+    await describeConfiguredAgy(prompter, fromProcess, "the environment", platform, probe);
+    return undefined;
+  }
+  const fromEnvFile = values.AGY_BIN?.trim();
+  if (fromEnvFile) {
+    await describeConfiguredAgy(prompter, fromEnvFile, ".env", platform, probe);
+    return undefined;
+  }
+
+  const candidates = collectAgyCandidates(environment, platform);
+  let found: AgyCandidate | undefined;
+  for (const candidate of candidates) {
+    if (await probe(candidate.path)) {
+      found = candidate;
+      break;
+    }
+  }
+
+  const windowsHint = platform === "win32" ? " or %LOCALAPPDATA%/agy/bin/agy.exe" : "";
+  if (found) {
+    const where = found.source === "path" ? "trusted PATH" : "Windows install directory";
+    prompter.print(`  [OK] Found AGY executable: ${normalize(found.path)} (${where})`);
+  } else {
+    prompter.print(
+      `  [WARN] No AGY executable found on trusted PATH${windowsHint} — install the Antigravity CLI: ${AGY_INSTALL_URL}`,
+    );
+  }
+
+  const defaultCandidate = found ? normalize(found.path) : "";
+  const question = found
+    ? "Use this AGY executable? Enter to keep, type another absolute path, or '-' to skip"
+    : "AGY executable absolute path (Enter to skip)";
+  const answer = (await prompter.ask(question, defaultCandidate)).trim();
+  if (answer.toLowerCase() === "skip" || answer === "-") {
+    printAgySkipHint(prompter);
+    return undefined;
+  }
+
+  const chosen = answer || defaultCandidate;
+  if (!chosen) {
+    printAgySkipHint(prompter);
+    return undefined;
+  }
+
+  const usingDetected = found !== undefined && chosen === defaultCandidate;
+  if (!usingDetected) {
+    if (!isAbsoluteExecutablePath(chosen, platform)) {
+      prompter.print(`  [WARN] '${chosen}' is not an absolute path — AGY_BIN not saved.`);
+      printAgySkipHint(prompter);
+      return undefined;
+    }
+    if (/\.(cmd|bat)$/i.test(chosen)) {
+      prompter.print(`  [WARN] '${chosen}' is a .cmd/.bat wrapper, which is never executed — AGY_BIN not saved.`);
+      printAgySkipHint(prompter);
+      return undefined;
+    }
+    const probePath = normalize(chosen);
+    if (!(await probe(probePath))) {
+      prompter.print(`  [WARN] '${chosen}' did not answer --version — AGY_BIN not saved.`);
+      printAgySkipHint(prompter);
+      return undefined;
+    }
+  }
+
+  const finalPath = usingDetected ? defaultCandidate : normalize(chosen);
+  const shouldWrite = await prompter.confirm(`Write AGY_BIN=${finalPath} to ${envPath}?`, true);
+  if (!shouldWrite) {
+    prompter.print("  [INFO] AGY_BIN not written; configure it before 'agygw start'.");
+    return undefined;
+  }
+  return finalPath;
+}
+
 function createReadlinePrompter(): { prompter: WizardPrompter; close: () => void } {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return {
@@ -500,15 +678,21 @@ export async function runSetupWizard(options: SetupWizardOptions = {}): Promise<
         `  [WARN] Node.js ${process.version} is below the required >=22.0.0 (https://nodejs.org/en/download)`,
       );
     }
-    if (!nonInteractive && usingDefaultPrompter) {
-      const agyBin = process.env.AGY_BIN?.trim() || "agy";
-      if (await commandAvailable(agyBin)) {
-        prompter.print(`  [OK] Found '${agyBin}' on PATH`);
-      } else {
-        prompter.print(
-          `  [WARN] '${agyBin}' was not found on PATH — install the Antigravity CLI: ${AGY_INSTALL_URL}`,
-        );
-        prompter.print("         (continuing; configure it before 'agygw start')");
+    // Probe only for the built-in CLI prompter, or when a test injects a probe;
+    // embedded custom prompters stay side-effect free unless they opt in.
+    if (!nonInteractive && (usingDefaultPrompter || options.probeCommand !== undefined)) {
+      const environment = options.environment ?? process.env;
+      const platform = options.platform ?? process.platform;
+      const agyBin = await chooseAgyExecutable({
+        prompter,
+        values,
+        envPath,
+        environment,
+        platform,
+        probe: options.probeCommand ?? commandAvailable,
+      });
+      if (agyBin !== undefined) {
+        updates.AGY_BIN = agyBin;
       }
     }
     prompter.print("");

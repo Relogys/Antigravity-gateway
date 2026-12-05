@@ -1,9 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parse as parseDotenv } from "dotenv";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import {
+  collectAgyCandidates,
   parseEnvFile,
   runSetupWizard,
   serializeEnvUpdates,
@@ -20,11 +22,13 @@ async function createTempDir(): Promise<string> {
 
 class MockPrompter implements WizardPrompter {
   readonly printed: string[] = [];
+  readonly questions: string[] = [];
   private index = 0;
 
   constructor(private readonly answers: Array<string | boolean>) {}
 
-  async ask(_question: string, defaultValue?: string): Promise<string> {
+  async ask(question: string, defaultValue?: string): Promise<string> {
+    this.questions.push(question);
     const next = this.answers[this.index++];
     if (next === undefined) return defaultValue ?? "";
     if (typeof next === "boolean") {
@@ -33,7 +37,8 @@ class MockPrompter implements WizardPrompter {
     return next;
   }
 
-  async confirm(_question: string, defaultYes = false): Promise<boolean> {
+  async confirm(question: string, defaultYes = false): Promise<boolean> {
+    this.questions.push(question);
     const next = this.answers[this.index++];
     if (next === undefined || (typeof next === "string" && next.trim() === "")) {
       return defaultYes;
@@ -162,6 +167,187 @@ describe("runSetupWizard", () => {
     const cfg = loadConfig(values, { loadDotenv: false });
     expect(cfg.webhook?.enabled).toBe(true);
     expect(cfg.webhook?.token).toBe(values.WEBHOOK_TOKEN);
+  });
+});
+
+describe("runSetupWizard AGY discovery", () => {
+  const telegramAnswers = ["123:fake-telegram-token", "", "", "", ""];
+
+  function agyQuestions(prompter: MockPrompter): string[] {
+    return prompter.questions.filter(
+      (question) => question.includes("AGY executable") || question.includes("Write AGY_BIN"),
+    );
+  }
+
+  it("collects only absolute agy candidates and the Windows install directory", () => {
+    const candidates = collectAgyCandidates(
+      { PATH: ".;relative;\\drive-relative;E:\\Tools;e:\\tools;", LOCALAPPDATA: "E:\\LocalAppData" },
+      "win32",
+    );
+    expect(candidates).toHaveLength(2);
+    expect(candidates[0]!.source).toBe("path");
+    expect(candidates[0]!.path).toBe("E:\\Tools\\agy.exe");
+    expect(candidates[1]!.source).toBe("windows-install");
+    expect(candidates[1]!.path).toBe("E:\\LocalAppData\\agy\\bin\\agy.exe");
+    expect(candidates.some((candidate) => /\.(cmd|bat)$/i.test(candidate.path))).toBe(false);
+  });
+
+  it("keeps an explicit AGY_BIN from .env and never asks to replace it", async () => {
+    const cwd = await createTempDir();
+    const envPath = path.join(cwd, ".env");
+    const configured = path.join(cwd, "some dir", "agy.exe").replace(/\\/g, "/");
+    await fs.writeFile(envPath, `AGY_BIN=${configured}\n`, "utf8");
+
+    const prompter = new MockPrompter(telegramAnswers);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async (bin) => bin === configured,
+      environment: {},
+      platform: "win32",
+    });
+
+    expect(result.channels).toEqual(["telegram"]);
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(prompter.printed.join("\n")).toContain("(AGY_BIN from .env)");
+    expect(agyQuestions(prompter)).toHaveLength(0);
+
+    const values = parseDotenv(await fs.readFile(envPath, "utf8"));
+    expect(values.AGY_BIN).toBe(configured);
+  });
+
+  it("prefers AGY_BIN from the environment over discovery and leaves .env untouched", async () => {
+    const cwd = await createTempDir();
+    const fromProcess = "C:/tools/agy.exe";
+    const prompter = new MockPrompter(telegramAnswers);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async (bin) => bin === fromProcess,
+      environment: { AGY_BIN: fromProcess },
+      platform: "win32",
+    });
+
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(prompter.printed.join("\n")).toContain("(AGY_BIN from the environment)");
+    expect(agyQuestions(prompter)).toHaveLength(0);
+    expect(result.values.AGY_BIN).toBeUndefined();
+  });
+
+  it("finds a synthetic agy on PATH, confirms it, and writes a normalized AGY_BIN", async () => {
+    const cwd = await createTempDir();
+    const installDir = "C:\\CLI tools\\工具";
+    const synthetic = path.win32.join(installDir, "agy.exe");
+
+    const prompter = new MockPrompter([
+      "", // keep the detected executable
+      "y", // confirm writing AGY_BIN
+      ...telegramAnswers,
+    ]);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async (bin) => bin === synthetic,
+      environment: {
+        PATH: `.;relative;${installDir};${path.join(cwd, "nowhere")}`,
+        LOCALAPPDATA: "",
+      },
+      platform: "win32",
+    });
+
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(prompter.printed.join("\n")).toContain("Found AGY executable");
+    const expected = synthetic.replace(/\\/g, "/");
+    expect(result.values.AGY_BIN).toBe(expected);
+    expect(parseDotenv(await fs.readFile(path.join(cwd, ".env"), "utf8")).AGY_BIN).toBe(expected);
+    expect(loadConfig(result.values, { loadDotenv: false }).agyBin).toBe(expected);
+  });
+
+  it("accepts a custom absolute executable path with spaces and Unicode", async () => {
+    const cwd = await createTempDir();
+    const customNative = "C:\\Opt 目录 with space\\agy.exe";
+    const normalizedCustom = customNative.replace(/\\/g, "/");
+
+    const prompter = new MockPrompter([
+      customNative,
+      "y",
+      ...telegramAnswers,
+    ]);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async (bin) => bin === normalizedCustom,
+      environment: { PATH: path.join(cwd, "empty"), LOCALAPPDATA: "" },
+      platform: "win32",
+    });
+
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(result.values.AGY_BIN).toBe(normalizedCustom);
+    expect(parseDotenv(await fs.readFile(path.join(cwd, ".env"), "utf8")).AGY_BIN).toBe(
+      normalizedCustom,
+    );
+  });
+
+  it("does not save a custom path when the version probe fails", async () => {
+    const cwd = await createTempDir();
+    const badPath = "C:\\missing dir\\agy.exe";
+    const prompter = new MockPrompter([badPath, ...telegramAnswers]);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async () => false,
+      environment: { PATH: path.join(cwd, "empty"), LOCALAPPDATA: "" },
+      platform: "win32",
+    });
+
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(result.values.AGY_BIN).toBeUndefined();
+    const output = prompter.printed.join("\n");
+    expect(output).toContain("did not answer --version");
+    expect(output).toContain("AGY_BIN not saved");
+    expect(prompter.questions.some((question) => question.includes("Write AGY_BIN"))).toBe(false);
+  });
+
+  it("honors an explicit skip even when an AGY executable was found", async () => {
+    const cwd = await createTempDir();
+    const prompter = new MockPrompter(["-", ...telegramAnswers]);
+    const result = await runSetupWizard({
+      cwd,
+      prompter,
+      presetChannels: ["telegram"],
+      probeCommand: async (bin) => bin === "C:\\Tools\\agy.exe",
+      environment: { PATH: "C:\\Tools" },
+      platform: "win32",
+    });
+
+    expect(prompter.remainingAnswers).toBe(0);
+    expect(result.values.AGY_BIN).toBeUndefined();
+    expect(agyQuestions(prompter)).toHaveLength(1);
+    expect(prompter.printed.join("\n")).toContain("before 'agygw start'");
+  });
+
+  it("does not probe or prompt for AGY in non-interactive mode", async () => {
+    const cwd = await createTempDir();
+    let probed = false;
+    const prompter = new MockPrompter([]);
+    await runSetupWizard({
+      cwd,
+      prompter,
+      nonInteractive: true,
+      presetChannels: ["telegram"],
+      probeCommand: async () => {
+        probed = true;
+        return true;
+      },
+    });
+
+    expect(probed).toBe(false);
+    expect(prompter.questions).toHaveLength(0);
   });
 });
 
