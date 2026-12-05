@@ -1385,14 +1385,15 @@ function hasPairingInstanceContext(dataDir: string): boolean {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] ?? "help").toLowerCase();
+  if (cmd === "init" || cmd === "setup") {
+    // The wizard reads its own target file, which can differ from ./.env.
+    process.exitCode = await runInitCommand(args.slice(1));
+    return;
+  }
   const info = getSafeEnvPaths();
 
   let exitCode = 0;
   switch (cmd) {
-    case "init":
-    case "setup":
-      exitCode = await runInitCommand(args.slice(1));
-      break;
     case "pair":
       if (args.length === 1) {
         if (!info.config) {
