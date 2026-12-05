@@ -228,7 +228,7 @@ A channel turns on automatically once its credentials are in `.env`. Run any com
 Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). The other 16 are dependency-free adapters built on Node's own `fetch`, `WebSocket`, `net`/`tls` and `crypto`.
 
 > [!NOTE]
-> `weixin` is **personal WeChat**, connected through Tencent's iLink Bot API (the same backend as Tencent's official `openclaw-weixin` plugin). Run `pnpm cli weixin-login` and scan the QR code with WeChat. It handles **direct messages only**: an iLink bot account does not receive ordinary group messages. For a company WeChat (企业微信) app, use `wecom` instead.
+> `weixin` is **personal WeChat**, connected through Tencent's iLink Bot API (the same backend as Tencent's official `openclaw-weixin` plugin). Run `agygw weixin-login --save` and scan the QR code with WeChat. It handles **direct messages only**: an iLink bot account does not receive ordinary group messages. For a company WeChat (企业微信) app, use `wecom` instead.
 
 > [!TIP]
 > New to this? **Telegram is the quickest start**: one bot token, no public domain. Setup for every platform is in **[docs/QUICKSTART.md](docs/QUICKSTART.md)**.
@@ -239,7 +239,7 @@ Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksu
 
 ## 🚀 Quick start
 
-**You need:** Node.js **22+** (24 recommended), `pnpm` (`corepack enable pnpm`), the Antigravity CLI `agy` on your `PATH` and authenticated (`agy --version`; any sign-in `agy` supports works; see [compliance](#compliance)), plus credentials for at least one channel.
+**You need:** Node.js **22+** (24 recommended), `npm` (`pnpm` via `corepack enable pnpm` for source checkouts only), the Antigravity CLI `agy` authenticated (`agy --version`; any sign-in `agy` supports works, or set `AGY_BIN` to its absolute path if it is not on `PATH`; see [compliance](#compliance)), plus credentials for at least one channel.
 
 ### 🤖 Let your AI agent deploy it
 
@@ -250,44 +250,20 @@ Only 5 channels use an SDK (`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksu
 Deploy Antigravity Gateway (https://github.com/Relogys/Antigravity-gateway) on this machine for me.
 
 1. Read README.md, especially the "Terms of Service & Compliance" section, and docs/QUICKSTART.md before doing anything. Follow them exactly.
-2. Check prerequisites: Node.js 22+ (24 recommended), pnpm (run `corepack enable pnpm` if missing), and the official Antigravity CLI `agy` on PATH (`agy --version`). If `agy` is not signed in, ask me to run `agy` once and sign in myself. Never read, copy or move its credentials.
-3. Clone the repo, then run `pnpm install` and `pnpm build`.
-4. Ask me which chat platform to use (suggest Telegram if I'm unsure) and for that platform's credentials. Write them to `.env` only, based on `.env.example`. Never commit `.env` or print secrets back to me.
-5. Keep it single-user and safe: set `ALLOWED_SENDERS` (or use pairing) so only I can talk to it, keep `APPROVAL_MODE=interactive`, leave all ports bound to 127.0.0.1, and leave `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` unset.
+2. Check prerequisites: Node.js 22+ (24 recommended), npm (and pnpm via `corepack enable pnpm` for a source checkout), and the official Antigravity CLI `agy` (`agy --version`, or its full executable path with `AGY_BIN` in `.env`). If `agy` is not signed in, ask me to run `agy` once and sign in myself. Never read, copy or move its credentials.
+3. For a source checkout, clone the repo and run `pnpm install && pnpm build && npm link` (or install from the official v0.4.5 release tag and verify with `agygw --help`).
+4. Ask me which chat platform to use (suggest Telegram if I'm unsure) and for that platform's credentials. Write them to `.env` in the instance directory only. Never commit `.env` or print secrets back to me.
+5. Keep it single-user and safe: set `ALLOWED_SENDERS` (or leave allowlists blank for interactive pairing) so only I can talk to it, keep `APPROVAL_MODE=interactive`, leave all ports bound to 127.0.0.1, and leave `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN` unset.
 6. Do not modify `agy`, do not add any model or proxy API, and do not share my account with anyone else.
-7. Run `pnpm cli doctor` and fix what it reports, then `pnpm cli start` and `pnpm cli logs -n 120`.
-8. Tell me how to send my first message and approve the pairing code, and ask whether I want autostart (`pnpm cli service install`).
+7. Run `agygw doctor` in the instance directory and fix what it reports. For a source checkout, run `agygw start` and `agygw logs -n 120` from the repo root; for a release install, stay in the instance directory and run `node "$(npm root -g)/antigravity-gateway/dist/index.js"` (PowerShell: `node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')`) in the foreground, because `agygw start` spawns the child process with the package root as its working directory.
+8. Tell me how to send my first message and approve the request with `agygw pair`, and (for a source checkout only) ask whether I want autostart (`agygw service install`).
 ```
 
-### From source
+### Step 1 — Install `agygw` and confirm with `agygw --help`
 
-```bash
-git clone https://github.com/Relogys/Antigravity-gateway.git
-cd Antigravity-gateway
+**From a release (installer pinned to `v0.4.5`):**
 
-pnpm setup          # interactive wizard: pick channels, write .env
-pnpm build          # compile once
-pnpm cli doctor     # check Node, agy, channels, allowlist and ports
-pnpm cli start      # start the background daemon
-pnpm cli logs -n 120
-```
-
-<details>
-<summary>Prefer manual setup?</summary>
-
-```bash
-pnpm install
-cp .env.example .env      # PowerShell: Copy-Item .env.example .env
-# fill in ONE channel in .env
-pnpm build && pnpm cli doctor && pnpm cli start
-```
-
-For hot reload during development, use `pnpm dev`.
-</details>
-
-### From a release (installer pinned to a tag)
-
-The installer downloads the release tarball and `SHA256SUMS.txt` from GitHub Releases, verifies the tarball's SHA-256 checksum, then runs `npm install -g`. That checksum covers the tarball only, not the installer script itself. So download the installer from a release tag (never from `main`), read it, and only then run it.
+The installer requires a latest stable release newer than `v0.4.4` (`v0.4.4` does not include `agygw`; `--version` only verifies that the latest stable release matches that tag and cannot install older releases). It downloads the release tarball (trying `fastgit.akare.space` first, then falling back to GitHub; `AGYGW_RELEASE_MIRRORS` accepts up to 3 mirror URLs or `off` for GitHub-only), verifies its SHA-256 against `SHA256SUMS.txt` from GitHub Releases, and runs `npm install -g` without modifying `PATH` or starting a service. That checksum covers the tarball only, not the installer script itself — download the installer from a release tag (never `main`), read it, and only then run it:
 
 ```bash
 # macOS / Linux: download from the release tag, inspect, then run
@@ -303,16 +279,83 @@ notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 ```
 
-The global command is `antigravity-gateway` (`antigravity-gateway init`, `antigravity-gateway doctor`, `antigravity-gateway service install`, …). Run it from the directory that holds your `.env`.
+**From source:**
 
-### Your first message
+```bash
+git clone https://github.com/Relogys/Antigravity-gateway.git
+cd Antigravity-gateway
+pnpm install && pnpm build && npm link   # once: compiles dist/ and links agygw into PATH
+```
 
-1. DM your bot. With no allowlist configured, it replies with an **8-character pairing code**.
-2. On your machine, approve it: `pnpm cli pair approve <CODE>`.
-3. Chat normally. Your message gets marked read and a 👀 reaction while `agy` works, then 👍 when it's done (👎 on error).
+Confirm from any directory:
+
+```bash
+agygw --help
+```
+
+### Step 2 — Sign in `agy`, configure one channel in your instance directory, and start
+
+For a release install, create and enter an instance directory (`mkdir my-gateway && cd my-gateway`); for a source checkout, **stay in the repo root**.
+
+```bash
+agy --version
+agy                 # run once interactively to sign in (if not on PATH, use its full path and set AGY_BIN in .env)
+agygw init          # interactive wizard: pick a channel, write ./.env (leave allowlists blank for pairing)
+agygw doctor        # check Node, agy, channels, allowlist and ports
+```
+
+`agygw init`, `agygw doctor` and `agygw pair` read `./.env` from the current directory, whereas `agygw start` always spawns the child process with the package root (`REPO_ROOT`) as its working directory. Start using the matching path for your install:
+
+- **Source checkout (in the repo root):**
+  ```bash
+  agygw start
+  agygw logs -n 120
+  ```
+- **Release install (in the instance directory, foreground; Ctrl+C to stop, open a second terminal in the same directory for `agygw pair`):**
+  ```bash
+  # macOS / Linux
+  node "$(npm root -g)/antigravity-gateway/dist/index.js"
+  ```
+  ```powershell
+  # Windows (PowerShell)
+  node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')
+  ```
+
+<details>
+<summary>Prefer manual setup (source checkout)?</summary>
+
+```bash
+cp .env.example .env      # PowerShell: Copy-Item .env.example .env
+# fill in ONE channel in .env
+agygw doctor && agygw start
+```
+
+For hot reload during development, use `pnpm dev`.
+</details>
 
 > [!NOTE]
-> If `agy` is not authenticated, the gateway starts but never replies. Run `agy` once in a terminal to sign in, or configure `GEMINI_API_KEY`.
+> If `agy` is not authenticated, the gateway starts but never replies. Run `agy` once in a terminal to sign in, or configure `GEMINI_API_KEY` (which disables `/usage` quota reporting).
+
+### Step 3 — First DM, `agygw pair`, and first reply
+
+1. Send a **direct message** to your bot. With empty allowlists, it registers a pending pairing request (the reply still includes the legacy 8-character code; nothing reaches `agy` yet).
+2. In an interactive terminal (TTY) in the **same instance directory**, run:
+   ```bash
+   agygw pair
+   ```
+   It lists pending requests as `N) <identity> | expires in Xm` without showing the pairing code. Pick the number and enter `y` or `yes` to approve (Enter cancels; without a TTY it prompts you to use `agygw pair approve <CODE>`).
+3. Send a second message to get your first real reply from `agy` (marked read, 👀 while working, 👍 when done / 👎 on error). See the **[end-to-end Telegram walkthrough](docs/QUICKSTART.md#telegram-first-reply)** in `docs/QUICKSTART.md`.
+
+### Choose your channel
+
+All four channels below need **no public domain**:
+
+| Channel | Prepare first | Guide |
+| :--- | :--- | :--- |
+| **Personal WeChat (`weixin`)** | Run `agygw weixin-login --save` in the instance directory, scan the QR URL with WeChat and confirm (Tencent iLink Bot API, personal WeChat — not WeCom; DMs only, inbound-first). | [WeChat steps](docs/QUICKSTART.md#channel-weixin) |
+| **Telegram** | Only a **@BotFather** `/newbot` token; leave allowlists blank for interactive pairing. | [Telegram walkthrough](docs/QUICKSTART.md#telegram-first-reply) |
+| **Discord** | Discord Developer Portal Bot token; enable **Message Content Intent**; invite with both `bot` and `applications.commands` scopes plus message permissions (DMs only by default). | [Discord steps](docs/QUICKSTART.md#channel-discord) |
+| **iMessage (Photon)** | Spectrum Dashboard **Project ID + Project Secret** and register your Apple handle. **Inbound-first:** send the first message from your Apple device to the project's number. | [Photon steps](docs/QUICKSTART.md#channel-imessage) |
 
 ---
 
@@ -351,7 +394,7 @@ The global command is `antigravity-gateway` (`antigravity-gateway init`, `antigr
 - Scheduled loops run in their own isolated session, so they never touch your chat's history or working directory
 - `/remind` one-way pushes that use 0 AI tokens
 - `/usage` quota check that uses 0 tokens, with a low-quota warning
-- `pnpm cli send` to push a message from scripts
+- `agygw send` to push a message from scripts
 - A GitHub Action to post CI events into your chat
 
 </td>
@@ -361,7 +404,7 @@ The global command is `antigravity-gateway` (`antigravity-gateway init`, `antigr
 - Daemon CLI with PID lock and graceful stop
 - Autostart via launchd, systemd `--user` or Task Scheduler
 - `/healthz`, `/readyz`, `/status` and Prometheus `/metrics` endpoints
-- Secret-free backup and migration (`pnpm cli export` / `import`)
+- Secret-free backup and migration (`agygw export` / `import`)
 - Docker image on GHCR (`amd64` + `arm64`)
 - Photon heartbeat watchdog that reconnects half-open streams
 
@@ -382,7 +425,7 @@ Send `/help` in any chat for the full list. Add `-h` to most commands for usage.
 | Command | What it does |
 | :--- | :--- |
 | `/stop` | Cancel the active turn |
-| `/new [title]` · `/reset` | Start a fresh session (optionally titled) |
+| `/new [title\|--defaults]` · `/reset [--defaults]` | Start a fresh session (optionally titled; `--defaults` clears saved model/effort and restores deployment defaults) |
 | `/steer <prompt>` · `/s` | Add guidance to the running turn without cancelling its tools |
 | `/queue [prompt\|list\|clear]` · `/q` | Queue a follow-up, list or clear the queue |
 | `/busy [queue\|interrupt\|steer]` | Choose what happens to messages sent mid-turn |
@@ -394,6 +437,7 @@ Send `/help` in any chat for the full list. Add `-h` to most commands for usage.
 | `/channels` | Connection state of every channel |
 | `/usage` | Antigravity 5-hour and weekly quota (0 tokens) |
 | `/sethome` | Make this chat the recovery home |
+| `/reload` | Re-read `.env` and hot-apply supported settings (admins only when `ADMIN_SENDERS` is set or in groups) |
 | `/whoami` · `/version` · `/help` | Who you are to the gateway, version, help |
 
 **When idle**
@@ -421,26 +465,29 @@ Send `/help` in any chat for the full list. Add `-h` to most commands for usage.
 ## 🛠️ Admin CLI
 
 ```bash
-pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
-pnpm cli start [--foreground]     # start (daemon by default)
-pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the gateway log
-pnpm cli status                   # live health + store summary
-pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
-pnpm cli usage                    # 0-token quota check
-pnpm cli send --channel telegram --to <chatId> "Hi"
-pnpm cli weixin-login [--save]    # personal WeChat QR login (prints or saves WEIXIN_*)
+agygw init [--yes] [--channels 1,2]   # setup wizard (alias: agygw setup)
+agygw start [--foreground]     # start from a source checkout root (daemon by default)
+agygw stop | restart           # graceful, PID-verified
+agygw logs -n 200              # tail the gateway log
+agygw status                   # live health + store summary
+agygw doctor [--json] [--probe-acp]   # check Node, agy and every channel
+agygw usage                    # 0-token quota check
+agygw send --channel telegram --to <chatId> "Hi"
+agygw weixin-login [--save]    # personal WeChat QR login (prints or saves WEIXIN_*)
 
-pnpm cli pair list | clear
-pnpm cli pair approve <CODE>
-pnpm cli pair revoke telegram:<userId>
+agygw pair                     # interactive TTY pairing menu (N) <identity> | expires in Xm)
+agygw pair list | clear
+agygw pair approve <CODE>      # non-TTY / script fallback
+agygw pair revoke telegram:<userId>
 
-pnpm cli export [--out <file>] [--include-auth]
-pnpm cli import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
+agygw export [--out <file>] [--include-auth]
+agygw import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
 
-pnpm cli service install | uninstall | status
-pnpm cli service print --platform darwin|linux   # preview the unit file
+agygw service install | uninstall | status   # source checkout only
+agygw service print --platform darwin|linux  # preview the unit file
 ```
+
+Both `agygw` and `antigravity-gateway` point to `dist/cli.js`; the source scripts `pnpm cli`, `pnpm setup` and `pnpm dev` remain available, and `agygw setup` is an alias for `agygw init`.
 
 `export` writes a versioned JSON bundle of sessions, scheduled loops and workspace bookmarks. It never includes `.env`, and leaves out allowlists and pairings unless you pass `--include-auth`. `--remap-cwd` rewrites paths when you move between machines or operating systems.
 
@@ -471,12 +518,17 @@ DEFAULT_EFFORT=
 GEMINI_API_KEY=                # optional; disables /usage reporting
 AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 
+OUTBOUND_MEDIA_ALLOW_TYPES=    # image,audio,voice,video,file | none (blank = channel's safe categories)
+OUTBOUND_MEDIA_ALLOW_EXTENSIONS= # e.g. .jpg,.png,.pdf or * (blank = built-in safe allowlist, fails closed)
+CONFIG_WATCH_ENV=false         # true watches .env for hot-reload (/reload is always available)
+CONFIG_WATCH_DEBOUNCE_MS=500   # 100–30000 ms debounce for CONFIG_WATCH_ENV
+
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
 ```
 
-Empty allowlists everywhere mean **deny all**; DMs get a pairing code instead.
+Empty allowlists everywhere mean **deny all**; DMs trigger a pairing request instead. New inbound attachments are cached in `<DATA_DIR>/inbound-media` and retained for **24 hours** (pruned at startup and daily, while `<DATA_DIR>/media` stays untouched for outbound sends).
 
 <details>
 <summary><b>Channel credentials</b> (what turns each channel on)</summary>
@@ -502,7 +554,7 @@ Empty allowlists everywhere mean **deny all**; DMs get a pairing code instead.
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`, **or** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`, **or** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | any of `GOOGLECHAT_WEBHOOK_URL`, `GOOGLECHAT_ACCESS_TOKEN`, `GOOGLECHAT_VERIFICATION_TOKEN` | `GOOGLECHAT_AUDIENCE` (recommended), `GOOGLECHAT_WEBHOOK_*` |
-| `weixin` | `WEIXIN_BOT_TOKEN` (from `pnpm cli weixin-login`) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
+| `weixin` | `WEIXIN_BOT_TOKEN` (from `agygw weixin-login`) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 Every channel also accepts `<CHANNEL>_ALLOWED_USERS`, merged with `ALLOWED_SENDERS` and paired senders.
@@ -577,11 +629,11 @@ With `"wait": true` you get `{ "ok": true, "messageId": "...", "replies": [...] 
 ### Run as a service
 
 ```bash
-pnpm build
-pnpm cli service install     # macOS launchd · Linux systemd --user · Windows Task Scheduler
+pnpm install && pnpm build && npm link   # once, from a source checkout
+agygw service install                    # macOS launchd · Linux systemd --user · Windows Task Scheduler
 ```
 
-Prefer plain scripts? See [`scripts/`](scripts/): `install-launchd.sh`, `install-systemd.sh`, `install-task.ps1`, and the crash-backoff supervisors `start-gateway.sh` / `start-gateway.ps1` (2s→60s backoff, 5 MB log rotation).
+Autostart service installation (`agygw service install`) is **only verified for source checkouts**: `launchd`, `systemd` and Windows Task Scheduler use the package root as `WorkingDirectory` (and `systemd` reads `<repoRoot>/.env`), so a global npm release install would run inside the global package directory instead of your instance directory. Prefer plain scripts? See [`scripts/`](scripts/): `install-launchd.sh`, `install-systemd.sh`, `install-task.ps1`, and the crash-backoff supervisors `start-gateway.sh` / `start-gateway.ps1` (2s→60s backoff, 5 MB log rotation).
 
 ### Docker
 
@@ -589,9 +641,10 @@ Prefer plain scripts? See [`scripts/`](scripts/): `install-launchd.sh`, `install
 cp .env.example .env               # fill in at least one channel
 docker compose pull && docker compose up -d     # or: docker compose up -d --build
 curl http://127.0.0.1:18790/healthz
+docker compose exec gateway agygw pair          # allocates a TTY by default for interactive pairing
 ```
 
-Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `arm64`). It runs as non-root, reads `.env` read-only, keeps state in `./data`, and publishes only `127.0.0.1:18790`. `agy` isn't bundled: mount your own `agy` binary and its config directory so `agy` signs in and reads its own credentials inside the container (the gateway never touches them), or set your own `GEMINI_API_KEY`. On Linux, run `mkdir -p data && sudo chown -R 1000:1000 data` first. Details in the [Docker guide](docs/QUICKSTART.md#4-docker--容器部署).
+Image: `ghcr.io/relogys/antigravity-gateway` (`latest` and `vX.Y.Z`, `amd64` + `arm64`), with `/usr/local/bin/agygw` on `PATH`. It runs as non-root, reads `.env` read-only, keeps state in `./data`, and publishes only `127.0.0.1:18790`. `agy` isn't bundled: mount your own `agy` binary and its config directory so `agy` signs in and reads its own credentials inside the container (the gateway never touches them), or set your own `GEMINI_API_KEY`. On Linux, run `mkdir -p data && sudo chown -R 1000:1000 data` first. Details in the [Docker guide](docs/QUICKSTART.md#4-docker--容器部署).
 
 ### Notify from GitHub Actions
 
@@ -669,7 +722,7 @@ Optional hooks (`sendTyping`, `markRead`, `react`, `editMessage`, `deleteMessage
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 51 test files
+pnpm test           # vitest, 59 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
