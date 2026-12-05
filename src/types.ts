@@ -181,6 +181,31 @@ export interface SessionInfo {
   updatedAt: number;
 }
 
+/** How a session setting is known: reported by AGY, requested as a preference/override, or not yet known. */
+export type SessionSettingSource =
+  | "reported"
+  | "preferred"
+  | "explicit"
+  | "inherited"
+  | "unknown";
+
+export interface SessionSettingSnapshot {
+  value?: string;
+  source: SessionSettingSource;
+}
+
+/**
+ * In-memory truth for `/status`: current values AGY actually reported plus the
+ * gateway's requested preference. Never persisted into `state.json`, so a
+ * restart or `/new` cannot present stale metadata as an effective setting.
+ */
+export interface SessionDefaultsSnapshot {
+  live: boolean;
+  model: SessionSettingSnapshot;
+  effort: SessionSettingSnapshot;
+  mode: SessionSettingSnapshot;
+}
+
 export interface BoundChannelRecord {
   channel: string;
   groupName: string;
@@ -331,7 +356,7 @@ export interface AgentBackend {
     attachments?: InboundAttachment[],
   ): Promise<boolean>;
   cancelTurn(chatId: string): Promise<boolean>;
-  resetSession(chatId: string): Promise<void>;
+  resetSession(chatId: string, options?: { clearModelAndEffort?: boolean }): Promise<void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   attachSession?(chatId: string, sessionId: string, cwd: string): Promise<void>;
   setConfigOption?(chatId: string, configId: string, value: string): Promise<ConfigApplyStatus | void>;

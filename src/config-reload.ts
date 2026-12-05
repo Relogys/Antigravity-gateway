@@ -68,6 +68,8 @@ export const HOT_RELOAD_FIELDS: readonly string[] = [
   "defaultBusyMode",
   "defaultModel",
   "defaultEffort",
+  "defaultModelInherit",
+  "defaultEffortInherit",
   "defaultCwd",
   "channelDefaultCwds",
   "workspaceAliases",

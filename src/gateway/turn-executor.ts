@@ -249,8 +249,13 @@ export class TurnExecutor {
     const stored = this.host.store.getSession(chatId);
     const cwd = normalizeAcpCwd(options.overrideCwd ?? this.host.resolveDefaultCwd(chatId));
     const approvalMode = this.host.getChatApprovalMode(chatId);
-    const model = stored?.model ?? this.host.config.defaultModel;
-    const effort = stored?.effort ?? this.host.config.defaultEffort;
+    // Per-turn overrides come only from an explicit chat/session choice. A
+    // deployment default is applied by the backend at session creation and
+    // read from live config there; sending it as a turn override would both
+    // duplicate the call and replay a value that a hot-reload removed.
+    const model = stored?.model;
+    const effort = stored?.effort;
+    const modelLabel = model ?? this.host.config.defaultModel;
 
     const useLiveProgress =
       !isLoop && this.host.shouldUseLiveProgressEdit(chatId, msg.channel);
@@ -283,7 +288,7 @@ export class TurnExecutor {
             const now = Date.now();
             const activity = this.host.backend.getTurnActivity?.(chatId);
             const elapsed = formatUptime(now - turnStartedAt);
-            const modelLabel = activity?.model ?? model ?? "default";
+            const label = activity?.model ?? modelLabel ?? "default";
             const lastActivityAt = activity?.lastActivityAt ?? turnStartedAt;
 
             if (
@@ -298,7 +303,7 @@ export class TurnExecutor {
               void this.host
                 .sendReply(
                   chatId,
-                  `⚠️ 当前会话已静默 ${silentFor} 无模型/工具活动（模型：${modelLabel}）。发送 /stop 可取消当前任务，或 /new 开启新会话。`,
+                  `⚠️ 当前会话已静默 ${silentFor} 无模型/工具活动（模型：${label}）。发送 /stop 可取消当前任务，或 /new 开启新会话。`,
                 )
                 .catch(() => {});
               return;
@@ -318,10 +323,10 @@ export class TurnExecutor {
                 const reason = activity.lastRetryReason
                   ? `（${activity.lastRetryReason}）`
                   : "";
-                progressText = `⏳ [${modelLabel}] 遇到临时异常，正在第 ${activity.retryCount}/${activity.maxRetries} 次重试${reason}，已耗时 ${elapsed}…`;
+                progressText = `⏳ [${label}] 遇到临时异常，正在第 ${activity.retryCount}/${activity.maxRetries} 次重试${reason}，已耗时 ${elapsed}…`;
               } else if (activity?.phase === "tool" && activity.currentTool) {
                 const toolTitle = sanitizeToolTitle(activity.currentTool, 48);
-                progressText = `⏳ [${modelLabel}] 处理中（已耗时 ${elapsed}）：正在执行工具「${toolTitle}」（已调用 ${activity.toolCount} 次）。发送 /stop 可取消。`;
+                progressText = `⏳ [${label}] 处理中（已耗时 ${elapsed}）：正在执行工具「${toolTitle}」（已调用 ${activity.toolCount} 次）。发送 /stop 可取消。`;
               } else {
                 const toolNote = activity?.toolCount
                   ? `，已调用 ${activity.toolCount} 次工具`
@@ -329,11 +334,11 @@ export class TurnExecutor {
                 const retryNote = activity?.retryCount
                   ? `，已重试 ${activity.retryCount} 次`
                   : "";
-                progressText = `⏳ [${modelLabel}] 思考/处理中（已耗时 ${elapsed}${toolNote}${retryNote}）。发送 /stop 可取消。`;
+                progressText = `⏳ [${label}] 思考/处理中（已耗时 ${elapsed}${toolNote}${retryNote}）。发送 /stop 可取消。`;
               }
               if (verbosity === "full") {
                 const detail = [
-                  `模型 ${modelLabel}`,
+                  `模型 ${label}`,
                   activity?.effort ? `effort ${activity.effort}` : "",
                   `阶段 ${activity?.phase ?? "thinking"}`,
                   `工具 ${activity?.toolCount ?? 0} 次`,

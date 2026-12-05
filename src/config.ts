@@ -324,6 +324,29 @@ export const OUTBOUND_MEDIA_CATEGORIES: readonly OutboundMediaCategory[] = [
 ];
 
 /**
+ * Narrow sentinel for `DEFAULT_MODEL` / `DEFAULT_EFFORT`: the literal value
+ * `agy` means "inherit whatever AGY selects" instead of the gateway's built-in
+ * preference or an explicit override. Blank/unset keeps the built-in
+ * preference (Gemini 4 Hydrogen + medium when the server advertises both).
+ */
+export const INHERIT_AGY_SENTINEL = "agy";
+
+/** Split a default-model/effort env value into an explicit value or the inherit sentinel. */
+export function parseDefaultSelection(raw: string | undefined): {
+  value?: string;
+  inherit: boolean;
+} {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return { inherit: false };
+  }
+  if (trimmed.toLowerCase() === INHERIT_AGY_SENTINEL) {
+    return { inherit: true };
+  }
+  return { value: trimmed, inherit: false };
+}
+
+/**
  * Parse `OUTBOUND_MEDIA_ALLOW_TYPES`:
  * - unset / blank -> `undefined` (all five categories)
  * - `none` / `off` / `false` / `0` -> `[]` (disable outbound attachments)
@@ -878,6 +901,10 @@ export interface GatewayConfig {
   configWatchDebounceMs: number;
   defaultModel?: string;
   defaultEffort?: string;
+  /** True when `DEFAULT_MODEL=agy` explicitly asks to inherit AGY's model (suppresses the built-in preference). */
+  defaultModelInherit?: boolean;
+  /** True when `DEFAULT_EFFORT=agy` explicitly asks to inherit AGY's reasoning effort. */
+  defaultEffortInherit?: boolean;
   geminiApiKey?: string;
   healthEnabled: boolean;
   healthHost: string;
@@ -1002,6 +1029,8 @@ export function loadConfig(
   }
 
   const parsed = envSchema.parse(env);
+  const defaultModelSelection = parseDefaultSelection(parsed.DEFAULT_MODEL);
+  const defaultEffortSelection = parseDefaultSelection(parsed.DEFAULT_EFFORT);
 
   const defaultCwd = parsed.DEFAULT_CWD
     ? path.resolve(parsed.DEFAULT_CWD)
@@ -1143,8 +1172,10 @@ export function loadConfig(
     ),
     configWatchEnv: parseBoolEnv(parsed.CONFIG_WATCH_ENV, false),
     configWatchDebounceMs: parsed.CONFIG_WATCH_DEBOUNCE_MS,
-    defaultModel: parsed.DEFAULT_MODEL || undefined,
-    defaultEffort: parsed.DEFAULT_EFFORT || undefined,
+    defaultModel: defaultModelSelection.value,
+    defaultEffort: defaultEffortSelection.value,
+    defaultModelInherit: defaultModelSelection.inherit || undefined,
+    defaultEffortInherit: defaultEffortSelection.inherit || undefined,
     geminiApiKey: parsed.GEMINI_API_KEY || undefined,
     healthEnabled: parseBoolEnv(parsed.HEALTH_ENABLED, false),
     healthHost: parsed.HEALTH_HOST,
