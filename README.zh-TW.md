@@ -229,7 +229,7 @@ flowchart LR
 只有 5 個平台使用 SDK（`spectrum-ts`、`discord.js`、`@slack/bolt`、`@larksuiteoapi/node-sdk`、`dingtalk-stream`）。其餘 16 個是零相依轉接器，基於 Node 內建的 `fetch`、`WebSocket`、`net`/`tls` 和 `crypto` 實作。
 
 > [!NOTE]
-> `weixin` 是**個人微信**，透過騰訊 iLink Bot API 接入（與騰訊官方 `openclaw-weixin` 外掛使用同一後端）。執行 `pnpm cli weixin-login` 並用微信掃碼即可。**僅支援私訊**：iLink 機器人帳號收不到一般群組訊息。企業微信自建應用請使用 `wecom`。
+> `weixin` 是**個人微信**，透過騰訊 iLink Bot API 接入（與騰訊官方 `openclaw-weixin` 外掛使用同一後端）。執行 `agygw weixin-login --save` 並用微信掃碼即可。**僅支援私訊**：iLink 機器人帳號收不到一般群組訊息。企業微信自建應用請使用 `wecom`。
 
 > [!TIP]
 > 第一次用？**Telegram 上手最快**：一個 bot token，無需公網域名。所有平台的設定方法見 **[docs/QUICKSTART.md](docs/QUICKSTART.md)**。
@@ -240,7 +240,7 @@ flowchart LR
 
 ## 🚀 快速開始
 
-**你需要：** Node.js **22+**（推薦 24）、`pnpm`（`corepack enable pnpm`）、在 `PATH` 中且已完成認證的 Antigravity CLI `agy`（`agy --version`；`agy` 支援的任一登入方式皆可，見[合規](#compliance)），以及至少一個平台的憑證。
+**你需要：** Node.js **22+**（推薦 24）、`npm`（僅原始碼建置需要 `pnpm`，可用 `corepack enable pnpm` 啟用）、已完成認證的 Antigravity CLI `agy`（`agy --version`；`agy` 支援的任一登入方式皆可，不在 `PATH` 中時在 `.env` 裡設定 `AGY_BIN` 絕對路徑，見[合規](#compliance)），以及至少一個平台的憑證。
 
 ### 🤖 讓你的 AI Agent 一鍵部署
 
@@ -251,44 +251,20 @@ flowchart LR
 請在這台電腦上幫我部署 Antigravity Gateway（https://github.com/Relogys/Antigravity-gateway）。
 
 1. 動手前先閱讀 README.zh-TW.md（尤其是「服務條款與合規」一節）和 docs/QUICKSTART.md，並嚴格依照它們操作。
-2. 檢查前置條件：Node.js 22+（推薦 24）、pnpm（沒有就執行 `corepack enable pnpm`）、PATH 中的官方 Antigravity CLI `agy`（`agy --version`）。如果 `agy` 未登入，請讓我自己執行一次 `agy` 完成登入。絕不要讀取、複製或移動它的憑證。
-3. 複製儲存庫，然後執行 `pnpm install` 和 `pnpm build`。
-4. 問我要用哪個聊天平台（我拿不準就建議 Telegram），以及該平台的憑證。參照 `.env.example` 只寫入 `.env`。絕不要提交 `.env`，也不要把金鑰回顯給我。
-5. 保持單使用者和安全：設定 `ALLOWED_SENDERS`（或使用配對），只允許我本人對話；保持 `APPROVAL_MODE=interactive`；所有連接埠只綁定 127.0.0.1；不要設定 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`。
+2. 檢查前置條件：Node.js 22+（推薦 24）、npm（原始碼安裝還需 pnpm，沒有就執行 `corepack enable pnpm`）、官方 Antigravity CLI `agy`（`agy --version`，不在 PATH 時使用完整執行檔路徑並在 `.env` 設定 `AGY_BIN`）。如果 `agy` 未登入，請讓我自己執行一次 `agy` 完成登入。絕不要讀取、複製或移動它的憑證。
+3. 若從原始碼安裝，複製儲存庫並執行 `pnpm install && pnpm build && npm link`（或從官方 v0.4.5 發佈標籤安裝並用 `agygw --help` 確認）。
+4. 問我要用哪個聊天平台（我拿不準就建議 Telegram），以及該平台的憑證。只寫入實例目錄的 `.env`。絕不要提交 `.env`，也不要把金鑰回顯給我。
+5. 保持單使用者和安全：設定 `ALLOWED_SENDERS`（或留空白名單使用互動式配對），只允許我本人對話；保持 `APPROVAL_MODE=interactive`；所有連接埠只綁定 127.0.0.1；不要設定 `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`。
 6. 不要修改 `agy`，不要加入任何模型或代理 API，也不要把我的帳號分享給任何人。
-7. 執行 `pnpm cli doctor` 並修復它回報的問題，然後執行 `pnpm cli start` 和 `pnpm cli logs -n 120`。
-8. 告訴我怎麼發第一則訊息、怎麼核准配對碼，並問我是否需要開機自動啟動（`pnpm cli service install`）。
+7. 在實例目錄執行 `agygw doctor` 並修復它回報的問題。原始碼安裝請在儲存庫根目錄執行 `agygw start` 和 `agygw logs -n 120`；Release 安裝請留在實例目錄前景執行 `node "$(npm root -g)/antigravity-gateway/dist/index.js"`（PowerShell：`node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')`），因為 `agygw start` 會以套件根目錄為工作目錄啟動子程序。
+8. 告訴我怎麼發第一則訊息、怎麼用 `agygw pair` 核准配對請求，並（僅在原始碼安裝時）問我是否需要開機自動啟動（`agygw service install`）。
 ```
 
-### 從原始碼安裝
+### 第 1 步 — 安裝 `agygw` 並用 `agygw --help` 確認
 
-```bash
-git clone https://github.com/Relogys/Antigravity-gateway.git
-cd Antigravity-gateway
+**從 Release 安裝（固定到 `v0.4.5` 標籤的安裝腳本）：**
 
-pnpm setup          # interactive wizard: pick channels, write .env
-pnpm build          # compile once
-pnpm cli doctor     # check Node, agy, channels, allowlist and ports
-pnpm cli start      # start the background daemon
-pnpm cli logs -n 120
-```
-
-<details>
-<summary>想手動設定？</summary>
-
-```bash
-pnpm install
-cp .env.example .env      # PowerShell: Copy-Item .env.example .env
-# fill in ONE channel in .env
-pnpm build && pnpm cli doctor && pnpm cli start
-```
-
-開發時需要熱重載，請用 `pnpm dev`。
-</details>
-
-### 從 Release 安裝（固定到版本標籤的安裝腳本）
-
-安裝腳本會從 GitHub Releases 下載發佈包和 `SHA256SUMS.txt`，驗證發佈包的 SHA-256 後再執行 `npm install -g`。這項驗證只涵蓋發佈包，不涵蓋安裝腳本本身。因此請從版本標籤（不要用 `main`）下載安裝腳本，先閱讀內容再執行。
+安裝腳本要求最新穩定版高於 `v0.4.4`（`v0.4.4` 不含 `agygw`；`--version` 只驗證最新穩定版等於該版本，不能用來安裝舊版），並依 GitHub Releases 的 `SHA256SUMS.txt` 驗證發佈包 SHA-256 後交給 `npm install -g` 全域安裝。下載預設先走 `fastgit.akare.space` 鏡像，失敗再回退 GitHub；`AGYGW_RELEASE_MIRRORS` 最多接受 3 個鏡像位址，也可設為 `off` 直連 GitHub。腳本不修改 `PATH`、不啟動服務。驗證只涵蓋發佈包而不涵蓋腳本本身，請從版本標籤（不要用 `main`）下載腳本、先閱讀再執行：
 
 ```bash
 # macOS / Linux：從版本標籤下載，檢查後再執行
@@ -304,16 +280,83 @@ notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 ```
 
-全域命令為 `antigravity-gateway`（`antigravity-gateway init`、`antigravity-gateway doctor`、`antigravity-gateway service install` 等）。請在存放 `.env` 的目錄中執行。
+**從原始碼安裝：**
 
-### 第一次對話
+```bash
+git clone https://github.com/Relogys/Antigravity-gateway.git
+cd Antigravity-gateway
+pnpm install && pnpm build && npm link   # 執行一次：編譯 dist/ 並將 agygw 連結至 PATH
+```
 
-1. 私聊你的機器人。未設定白名單時，它會回覆一個 **8 位配對碼**。
-2. 在你的電腦上批准：`pnpm cli pair approve <CODE>`。
-3. 正常聊天。`agy` 工作時你的訊息會被標為已讀並加上 👀，完成後變為 👍（出錯時為 👎）。
+在任意目錄確認命令可用：
+
+```bash
+agygw --help
+```
+
+### 第 2 步 — 在實例目錄登入 `agy`、設定渠道並啟動
+
+Release 安裝請先建立並進入專門的實例目錄（`mkdir my-gateway && cd my-gateway`）；原始碼安裝**留在儲存庫根目錄**即可。
+
+```bash
+agy --version
+agy                 # 手動互動執行一次完成登入（不在 PATH 時使用完整路徑，並在 .env 中設定 AGY_BIN）
+agygw init          # 互動式精靈：選擇平台、寫入 ./.env（首次體驗配對請將白名單留空）
+agygw doctor        # 檢查 Node、agy、渠道、白名單與連接埠
+```
+
+`agygw init`、`agygw doctor` 和 `agygw pair` 都讀取當前目錄的 `./.env`，但 `agygw start` 會以套件根目錄（`REPO_ROOT`）作為工作目錄啟動子程序。請依安裝方式選擇啟動命令：
+
+- **原始碼安裝（留在儲存庫根目錄）：**
+  ```bash
+  agygw start
+  agygw logs -n 120
+  ```
+- **Release 安裝（在實例目錄前景執行；Ctrl+C 停止，同目錄另開終端機執行 `agygw pair`）：**
+  ```bash
+  # macOS / Linux
+  node "$(npm root -g)/antigravity-gateway/dist/index.js"
+  ```
+  ```powershell
+  # Windows（PowerShell）
+  node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')
+  ```
+
+<details>
+<summary>想手動設定（原始碼安裝）？</summary>
+
+```bash
+cp .env.example .env      # PowerShell: Copy-Item .env.example .env
+# 在 .env 中填入一個平台的憑證
+agygw doctor && agygw start
+```
+
+開發時需要熱重載，請用 `pnpm dev`。
+</details>
 
 > [!NOTE]
-> 如果 `agy` 未完成認證，閘道能啟動但不會回覆。請先在終端執行一次 `agy` 登入，或設定 `GEMINI_API_KEY`。
+> 如果 `agy` 未完成認證，閘道能啟動但不會回覆。請先在終端執行一次 `agy` 登入，或設定 `GEMINI_API_KEY`（該模式下 `/usage` 額度查詢不可用）。
+
+### 第 3 步 — 傳送首則私訊 → `agygw pair` 核准 → 收到第一則回覆
+
+1. 給你的機器人發一則**私訊**。未設定白名單時，閘道會登記一筆待核准配對請求（回覆裡仍帶舊版 8 位配對碼；此時訊息不會轉發給 `agy`）。
+2. 在**同一個實例目錄**的互動式終端機（TTY）執行：
+   ```bash
+   agygw pair
+   ```
+   選單依 `N) <身份> | expires in Xm` 列出待處理請求，不顯示配對碼。輸入序號後再輸入 `y` 或 `yes` 核准（按 Enter 取消；無 TTY 時會提示改用 `agygw pair approve <CODE>`）。
+3. 再發一則訊息，即可收到 `agy` 的第一則真正回覆（工作時標為已讀並加上 👀，完成後變為 👍，出錯時為 👎）。完整流程可參考 `docs/QUICKSTART.md` 中的 **[Telegram 端到端完整範例](docs/QUICKSTART.md#telegram-first-reply)**。
+
+### 選擇你的渠道
+
+以下四個渠道皆**無需公網網域**：
+
+| 渠道 | 先準備 | 指引 |
+| :--- | :--- | :--- |
+| **個人微信（`weixin`）** | 在實例目錄執行 `agygw weixin-login --save`，用微信掃印出的 QR 連結並確認（騰訊 iLink Bot API 個人微信，非企業微信；僅私訊，需對方先發訊息）。 | [微信步驟](docs/QUICKSTART.md#channel-weixin) |
+| **Telegram** | 只需 **@BotFather** `/newbot` 的 token；白名單留空即可走互動式配對。 | [Telegram 完整範例](docs/QUICKSTART.md#telegram-first-reply) |
+| **Discord** | Discord Developer Portal 的 Bot token；開啟 **Message Content Intent**；用 `bot` 和 `applications.commands` 兩個 scope 加訊息權限邀請機器人（預設僅回應私訊）。 | [Discord 步驟](docs/QUICKSTART.md#channel-discord) |
+| **iMessage（Photon）** | Spectrum Dashboard 的 **Project ID + Project Secret** 並登記你的 Apple 帳號。**入站優先規則：** 先從你的 Apple 裝置給專案分配號碼發第一則訊息。 | [Photon 步驟](docs/QUICKSTART.md#channel-imessage) |
 
 ---
 
@@ -352,7 +395,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 - 定時任務在獨立工作階段中執行，不會影響對話的歷史或工作目錄
 - `/remind` 單向推送，消耗 0 個 AI token
 - `/usage` 額度查詢，消耗 0 token，並在額度不足時提醒
-- `pnpm cli send` 可從腳本推送訊息
+- `agygw send` 可從腳本推送訊息
 - 提供 GitHub Action，把 CI 事件發到你的聊天中
 
 </td>
@@ -362,7 +405,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 - 帶 PID 鎖和優雅停止的守護程序 CLI
 - 透過 launchd、systemd `--user` 或工作排程器開機自啟
 - `/healthz`、`/readyz`、`/status` 和 Prometheus `/metrics` 端點
-- 不含金鑰的備份與遷移（`pnpm cli export` / `import`）
+- 不含金鑰的備份與遷移（`agygw export` / `import`）
 - GHCR 上的 Docker 映像檔（`amd64` + `arm64`）
 - Photon 心跳看門狗，自動重連半開連線
 
@@ -383,7 +426,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 | 命令 | 作用 |
 | :--- | :--- |
 | `/stop` | 取消當前任務 |
-| `/new [title]` · `/reset` | 開始新工作階段（可指定標題） |
+| `/new [title\|--defaults]` · `/reset [--defaults]` | 開始新工作階段（可指定標題；`--defaults` 清除已儲存的模型/推理強度並恢復部署預設值） |
 | `/steer <prompt>` · `/s` | 向進行中的任務插話補充指令，不中斷正在執行的工具 |
 | `/queue [prompt\|list\|clear]` · `/q` | 排隊追加提示，或檢視、清空佇列 |
 | `/busy [queue\|interrupt\|steer]` | 設定任務進行中收到的訊息如何處理 |
@@ -395,6 +438,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 | `/channels` | 各平台連線狀態 |
 | `/usage` | Antigravity 5 小時和每週額度（0 token） |
 | `/sethome` | 把當前對話設為恢復主對話 |
+| `/reload` | 重新讀取 `.env` 並熱套用支援的設定項（設定了 `ADMIN_SENDERS` 或在群聊中時僅限管理員） |
 | `/whoami` · `/version` · `/help` | 你在閘道中的身份、版本、幫助 |
 
 **閒置時**
@@ -422,26 +466,29 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 ## 🛠️ 管理命令列
 
 ```bash
-pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
-pnpm cli start [--foreground]     # start (daemon by default)
-pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the gateway log
-pnpm cli status                   # live health + store summary
-pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
-pnpm cli usage                    # 0-token quota check
-pnpm cli send --channel telegram --to <chatId> "Hi"
-pnpm cli weixin-login [--save]    # 個人微信掃碼登入（印出或儲存 WEIXIN_* 設定）
+agygw init [--yes] [--channels 1,2]   # 設定精靈（別名：agygw setup）
+agygw start [--foreground]     # 從原始碼儲存庫根目錄啟動（預設背景守護程序）
+agygw stop | restart           # 優雅停止 / 重啟（驗證 PID）
+agygw logs -n 200              # 檢視閘道日誌末尾
+agygw status                   # 即時健康狀態 + 儲存摘要
+agygw doctor [--json] [--probe-acp]   # 檢查 Node、agy 與各平台設定
+agygw usage                    # 0 token 額度查詢
+agygw send --channel telegram --to <chatId> "Hi"
+agygw weixin-login [--save]    # 個人微信掃碼登入（印出或儲存 WEIXIN_* 設定）
 
-pnpm cli pair list | clear
-pnpm cli pair approve <CODE>
-pnpm cli pair revoke telegram:<userId>
+agygw pair                     # 互動式 TTY 配對選單（N) <身份> | expires in Xm）
+agygw pair list | clear
+agygw pair approve <CODE>      # 無 TTY 或腳本環境使用配對碼核准
+agygw pair revoke telegram:<userId>
 
-pnpm cli export [--out <file>] [--include-auth]
-pnpm cli import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
+agygw export [--out <file>] [--include-auth]
+agygw import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
 
-pnpm cli service install | uninstall | status
-pnpm cli service print --platform darwin|linux   # preview the unit file
+agygw service install | uninstall | status   # 僅原始碼安裝已驗證
+agygw service print --platform darwin|linux  # 預覽服務單元檔案
 ```
+
+`agygw` 和 `antigravity-gateway` 均指向 `dist/cli.js`；原始碼腳本 `pnpm cli`、`pnpm setup`、`pnpm dev` 仍然可用，`agygw setup` 是 `agygw init` 的別名。
 
 `export` 會匯出包含工作階段、定時任務和工作區書籤的版本化 JSON 包。它從不包含 `.env`，除非傳入 `--include-auth`，否則也不包含白名單和配對資訊。`--remap-cwd` 用於在不同機器或作業系統之間遷移時改寫路徑。
 
@@ -472,12 +519,17 @@ DEFAULT_EFFORT=
 GEMINI_API_KEY=                # optional; disables /usage reporting
 AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 
+OUTBOUND_MEDIA_ALLOW_TYPES=    # image,audio,voice,video,file | none（留空則依渠道宣告的安全類型放行）
+OUTBOUND_MEDIA_ALLOW_EXTENSIONS= # 如 .jpg,.png,.pdf 或 *（留空使用內建安全副檔名白名單，預設拒絕未知副檔名）
+CONFIG_WATCH_ENV=false         # 設為 true 時監聽 .env 自動熱重載（/reload 始終可用）
+CONFIG_WATCH_DEBOUNCE_MS=500   # CONFIG_WATCH_ENV 的防抖時間（100–30000 毫秒）
+
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
 ```
 
-所有白名單都為空時表示**全部拒絕**；私聊會改為收到配對碼。
+所有白名單都為空時表示**全部拒絕**；私聊會改為觸發配對請求。新收到的入站媒體附件快取在 `<DATA_DIR>/inbound-media` 中並**保留 24 小時**（於啟動時和每日定時清理，`<DATA_DIR>/media` 中的出站檔案保持不變）。
 
 <details>
 <summary><b>各平台憑證</b>（填入即啟用對應平台）</summary>
@@ -503,7 +555,7 @@ LOG_LEVEL=info
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`，**或** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`，**或** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | `GOOGLECHAT_WEBHOOK_URL`、`GOOGLECHAT_ACCESS_TOKEN`、`GOOGLECHAT_VERIFICATION_TOKEN` 任選其一 | `GOOGLECHAT_AUDIENCE`（推薦）, `GOOGLECHAT_WEBHOOK_*` |
-| `weixin` | `WEIXIN_BOT_TOKEN`（由 `pnpm cli weixin-login` 取得） | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
+| `weixin` | `WEIXIN_BOT_TOKEN`（由 `agygw weixin-login` 取得） | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 每個平台也都支援 `<CHANNEL>_ALLOWED_USERS`，會與 `ALLOWED_SENDERS` 和已配對的傳送者合併。
@@ -578,11 +630,11 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 ### 作為服務執行
 
 ```bash
-pnpm build
-pnpm cli service install     # macOS launchd · Linux systemd --user · Windows Task Scheduler
+pnpm install && pnpm build && npm link   # 原始碼安裝先執行一次
+agygw service install                    # macOS launchd · Linux systemd --user · Windows Task Scheduler
 ```
 
-更喜歡用腳本？見 [`scripts/`](scripts/)：`install-launchd.sh`、`install-systemd.sh`、`install-task.ps1`，以及崩潰退避守護腳本 `start-gateway.sh` / `start-gateway.ps1`（2 秒→60 秒退避，5 MB 日誌輪轉）。
+服務自動啟動（`agygw service install`）**只驗證過原始碼安裝**：`launchd`、`systemd` 和 Windows 工作排程器都以套件根目錄作為 `WorkingDirectory`（且 `systemd` 讀取 `<repoRoot>/.env`），因此全域 npm Release 安裝的服務會執行在全域套件目錄而非你的實例目錄。更喜歡用腳本？見 [`scripts/`](scripts/)：`install-launchd.sh`、`install-systemd.sh`、`install-task.ps1`，以及崩潰退避守護腳本 `start-gateway.sh` / `start-gateway.ps1`（2 秒→60 秒退避，5 MB 日誌輪轉）。
 
 ### Docker
 
@@ -590,9 +642,10 @@ pnpm cli service install     # macOS launchd · Linux systemd --user · Windows 
 cp .env.example .env               # fill in at least one channel
 docker compose pull && docker compose up -d     # or: docker compose up -d --build
 curl http://127.0.0.1:18790/healthz
+docker compose exec gateway agygw pair          # 預設分配 TTY，直接開啟互動式配對選單
 ```
 
-映像檔：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`）。以非 root 執行，唯讀掛載 `.env`，狀態儲存在 `./data`，只發佈 `127.0.0.1:18790`。映像檔不包含 `agy`：請掛載你自己的 `agy` 二進位檔及其設定目錄，由 `agy` 在容器內自行登入並讀取憑證（閘道從不接觸），或設定你自己的 `GEMINI_API_KEY`。在 Linux 上請先執行 `mkdir -p data && sudo chown -R 1000:1000 data`。詳見 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
+映像檔：`ghcr.io/relogys/antigravity-gateway`（`latest` 和 `vX.Y.Z`，`amd64` + `arm64`），內建 `/usr/local/bin/agygw`。以非 root 執行，唯讀掛載 `.env`，狀態儲存在 `./data`，只發佈 `127.0.0.1:18790`。映像檔不包含 `agy`：請掛載你自己的 `agy` 二進位檔及其設定目錄，由 `agy` 在容器內自行登入並讀取憑證（閘道從不接觸），或設定你自己的 `GEMINI_API_KEY`。在 Linux 上請先執行 `mkdir -p data && sudo chown -R 1000:1000 data`。詳見 [Docker 指南](docs/QUICKSTART.md#4-docker--容器部署)。
 
 ### 從 GitHub Actions 發通知
 
@@ -670,7 +723,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 51 test files
+pnpm test           # vitest, 59 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```

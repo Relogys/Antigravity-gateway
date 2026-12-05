@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- **Synchronized all five READMEs with v0.4.5 and `docs/QUICKSTART.md`**: switched CLI examples to `agygw`, projected the three-step install-to-first-reply flow (source daemon vs. release foreground startup, interactive `agygw pair`, and the channel comparison table), documented `/reload`, `/new --defaults`, `.env` hot-reload, outbound media policy and 24-hour inbound media retention, noted that `agygw service install` is verified for source checkouts only, and updated the test file count to 59.
+
 ## [0.4.5] - 2026-12-05
 
 ### Added
