@@ -746,7 +746,7 @@ describe("GatewayRouter integration", () => {
     expect(channel.sent.at(-1)?.text).toContain("/usage");
 
     await send("/version");
-    expect(channel.sent.at(-1)?.text).toContain("antigravity-gateway v0.4.4");
+    expect(channel.sent.at(-1)?.text).toContain("antigravity-gateway v0.4.5");
 
     await send("/whoami");
     expect(channel.sent.at(-1)?.text).toContain("Auth: env allowlist");

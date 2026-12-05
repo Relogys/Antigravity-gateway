@@ -61,7 +61,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const DEFAULT_TYPING_INTERVAL_MS = 5000;
 const DEFAULT_PROGRESS_POLL_INTERVAL_MS = 15_000;
 const QUOTA_CHECK_INTERVAL_MS = 5 * 60 * 1000;
-const GATEWAY_VERSION = "0.4.4";
+const GATEWAY_VERSION = "0.4.5";
 const MAX_SESSION_LIST_CACHE = 500;
 const MAX_LAST_PROMPTS = 500;
 const REPLY_QUOTE_SNIPPET_MAX = 500;

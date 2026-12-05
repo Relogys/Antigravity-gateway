@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
 ### Added
 
 - **AGY executable discovery in `agygw init`**: interactive setup can locate `agy` on PATH or in the Windows user install directory, or accept a custom absolute path, including spaces and non-English characters. Setup validates the executable before saving and leaves existing `AGY_BIN` settings unchanged.
@@ -52,6 +54,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Discord `start()` shares one absolute `readyTimeoutMs` budget across login, readiness and every queued command registration; each wait is raced against that deadline, an exhausted budget returns immediately, and a timeout is recorded instead of silently claiming readiness. A client discarded after timeout has its listeners removed, so a late `clientReady` cannot reconnect the adapter or sync commands on a dead client; a no-op `error` listener remains so a late socket error cannot crash the process.
 - `/reload` no longer claims that startup-frozen settings took effect: `APPROVAL_MODE`, `GROUP_MENTION_PATTERNS`, `ACP_PASSTHROUGH_COMMANDS` and `LOG_LEVEL` are classified as restart-required. In particular, tightening `APPROVAL_MODE` cannot remove `--dangerously-skip-permissions` / `--sandbox` from an already-spawned `agy acp` process, so it must never be reported as an applied security change.
 - On Windows, a workspace reached through a URL-pathname drive path (a leading slash before the drive letter, as ACP sessions and some ACP clients report it) is now normalized to the native drive path everywhere — client spawn, session create/load, store persistence and the gateway — so the same directory is no longer treated as a different one and a fresh session is no longer re-created on every turn.
+
+### Documentation
+
+- **Reworked `docs/QUICKSTART.md`**: walks operators step by step from release/source install through `agygw init`, interactive `agygw pair`, and the first reply.
 
 ## [0.4.4] - 2026-12-02
 
