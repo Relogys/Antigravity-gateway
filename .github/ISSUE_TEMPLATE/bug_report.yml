@@ -51,6 +51,6 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `pnpm cli doctor` and relevant logs
-      description: From `pnpm cli logs -n 120`, with secrets removed.
+      label: Output of `agygw doctor` and relevant logs
+      description: From `agygw logs -n 120`, with secrets removed.
       render: text

@@ -71,10 +71,10 @@ being processed:
 - Codes expire after **1 hour**; at most **3 pending** requests are tracked per
   store, and re-notification per sender is rate-limited to once per 10 minutes.
 - Approving a code happens out of band through the admin CLI
-  (`pnpm cli pair approve <code>`); approved senders are namespaced per channel.
+  (`agygw pair approve <code>`); approved senders are namespaced per channel.
 - **5 failed approval attempts** lock further attempts for **15 minutes**,
   blunting brute-force guessing of the 8-character space.
-- Revoke access with `pnpm cli pair revoke <channel>:<userId>`.
+- Revoke access with `agygw pair revoke <channel>:<userId>`.
 
 ### Network exposure: loopback by default
 

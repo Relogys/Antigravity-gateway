@@ -50,6 +50,9 @@ export interface PairingApprovalResult {
   retryAfterMs?: number;
 }
 
+/** Outcome of {@link GatewayStore.loadPrimaryOnly}. */
+export type PrimaryLoadStatus = "loaded" | "missing" | "unreadable";
+
 export interface PersistedState {
   version: number;
   sessions: Record<string, SessionInfo>;
@@ -333,6 +336,40 @@ export class GatewayStore {
     this.syncedState = structuredClone(this.state);
     this.lastLoadedContent = raw;
     this.lastSeenSignature = undefined;
+  }
+
+  /**
+   * Read the primary `state.json` for an interactive review without side
+   * effects: unlike {@link load}, a missing or corrupt primary is reported
+   * instead of restoring `state.json.bak` or quarantining the file, and
+   * nothing is written. Decisions made afterwards apply to exactly the bytes
+   * the operator was shown.
+   */
+  async loadPrimaryOnly(): Promise<PrimaryLoadStatus> {
+    let raw: string | undefined;
+    try {
+      raw = await this.readFileIfPresent(this.filePath);
+    } catch {
+      return "unreadable";
+    }
+    if (raw === undefined) {
+      return "missing";
+    }
+
+    let parsed: PersistedState;
+    try {
+      parsed = this.hydrateState(migratePersistedState(JSON.parse(raw)));
+    } catch (err) {
+      if (err instanceof UnsupportedStateVersionError) throw err;
+      return "unreadable";
+    }
+
+    this.state = parsed;
+    this.syncedState = structuredClone(parsed);
+    this.lastLoadedContent = raw;
+    this.lastSeenSignature = undefined;
+    this.recoveredFromBackup = false;
+    return "loaded";
   }
 
   async save(): Promise<void> {
@@ -1006,12 +1043,26 @@ export class GatewayStore {
     };
   }
 
-  async approvePairing(code: string): Promise<PairingApprovalResult> {
-    return this.mutatePairings(() => this.approvePairingLocked(code));
+  async approvePairing(request: string | PendingPairing): Promise<PairingApprovalResult> {
+    if (typeof request !== "string") {
+      await fs.mkdir(this.dataDir, { recursive: true });
+      return this.withFileLock(async () => {
+        // Re-read the primary under the lock; a menu selection is only valid
+        // for the request that was shown. Missing/corrupt primary, a replaced
+        // entry, a duplicate code or an expired request are refusals, not
+        // failed guesses, so they never count toward the lockout.
+        if ((await this.loadPrimaryOnly()) !== "loaded") {
+          return { ok: false, reason: "invalid_code" };
+        }
+        return this.approvePairingLocked(request);
+      });
+    }
+    return this.mutatePairings(() => this.approvePairingLocked(request));
   }
 
-  private async approvePairingLocked(code: string): Promise<PairingApprovalResult> {
-    const normalizedCode = code.trim().toUpperCase();
+  private async approvePairingLocked(request: string | PendingPairing): Promise<PairingApprovalResult> {
+    const selected = typeof request === "string" ? undefined : request;
+    const normalizedCode = (typeof request === "string" ? request : request.code).trim().toUpperCase();
     const now = Date.now();
 
     if (
@@ -1025,6 +1076,23 @@ export class GatewayStore {
       };
     }
 
+    let idx = -1;
+    for (let i = 0; i < this.state.pendingPairings.length; i += 1) {
+      if (timingSafeCodeMatch(this.state.pendingPairings[i]!.code, normalizedCode)) {
+        if (selected && idx !== -1) return { ok: false, reason: "invalid_code" };
+        idx = i;
+      }
+    }
+
+    const entry = this.state.pendingPairings[idx];
+    // The menu confirms a specific request. A stale selection is not a failed guess.
+    if (selected && (
+      !entry || entry.senderId !== selected.senderId || entry.createdAt !== selected.createdAt ||
+      entry.expiresAt !== selected.expiresAt || entry.expiresAt <= now
+    )) {
+      return { ok: false, reason: "invalid_code" };
+    }
+
     if (
       this.state.pairingLockedUntil !== undefined &&
       this.state.pairingLockedUntil <= now
@@ -1033,19 +1101,11 @@ export class GatewayStore {
       this.state.pairingFailedAttempts = 0;
     }
 
-    let idx = -1;
-    for (let i = 0; i < this.state.pendingPairings.length; i += 1) {
-      if (timingSafeCodeMatch(this.state.pendingPairings[i]!.code, normalizedCode)) {
-        idx = i;
-      }
-    }
-
-    if (idx === -1) {
+    if (!entry) {
       this.pruneExpiredPairings(now);
       return await this.recordFailedApproval(now, "invalid_code");
     }
 
-    const entry = this.state.pendingPairings[idx];
     if (entry.expiresAt <= now) {
       this.state.pendingPairings.splice(idx, 1);
       return await this.recordFailedApproval(now, "expired");

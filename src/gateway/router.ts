@@ -400,7 +400,7 @@ export class GatewayRouter {
         if (pairing.shouldNotify && pairing.code) {
           await this.sendReply(
             msg.chatId,
-            `Access pending approval. Share pairing code ${pairing.code} with the host operator (expires in 1 hour).`,
+            `Access pending approval. Ask the host operator to run agygw pair (legacy alias: antigravity-gateway pair) from the gateway instance directory and select your request. Legacy pairing code ${pairing.code} (expires in 1 hour).`,
             msg.id,
           );
         }

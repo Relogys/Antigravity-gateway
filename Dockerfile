@@ -47,6 +47,14 @@ COPY --from=build --chown=node:node /app/dist ./dist
 # docker-compose.yml).
 RUN mkdir -p /app/data /app/logs && chown -R node:node /app
 
+# Operator CLI on PATH: `docker compose exec gateway agygw …`. This is a thin
+# wrapper around the same compiled entry point the image already runs — it does
+# not install extra packages or add dependencies. `antigravity-gateway` stays as
+# the legacy alias.
+RUN printf '#!/usr/bin/env sh\nexec node /app/dist/cli.js "$@"\n' > /usr/local/bin/agygw \
+ && chmod 0755 /usr/local/bin/agygw \
+ && ln -s /usr/local/bin/agygw /usr/local/bin/antigravity-gateway
+
 # Health endpoint: enabled inside the container so HEALTHCHECK and the
 # published loopback port both work. Binding 0.0.0.0 is container-internal;
 # docker-compose.yml publishes it only on 127.0.0.1.

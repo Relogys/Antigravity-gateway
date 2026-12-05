@@ -244,11 +244,11 @@ function parsePlatformFlag(args: string[]): NodeJS.Platform | undefined {
 
 function printServiceUsage(): void {
   console.log(`Usage:
-  pnpm cli service print [--platform darwin|linux]
+  agygw service print [--platform darwin|linux]
                               Print the generated launchd plist or systemd unit (no host changes)
-  pnpm cli service install    Install & start native autostart service (macOS launchd / Linux systemd / Windows Task)
-  pnpm cli service uninstall  Stop & remove native autostart service
-  pnpm cli service status     Check native autostart service status
+  agygw service install    Install & start native autostart service (macOS launchd / Linux systemd / Windows Task)
+  agygw service uninstall  Stop & remove native autostart service
+  agygw service status     Check native autostart service status
 `);
 }
 
@@ -312,7 +312,7 @@ export async function runServiceCommand(
   if (sub === "install") {
     if (!fs.existsSync(ctx.distEntry)) {
       console.error(`Built entry point not found: ${ctx.distEntry}`);
-      console.error("Build the gateway first: pnpm build");
+      console.error("Build the gateway first: pnpm build (source checkout)");
       return 1;
     }
 
