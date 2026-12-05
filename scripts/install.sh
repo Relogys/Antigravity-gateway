@@ -26,6 +26,7 @@ MIN_VERSION="0.4.4"
 MAX_MIRRORS=3
 PROBE_SECONDS=3
 TRANSFER_SECONDS=90
+MAX_TARBALL_BYTES=33554432
 
 fail() {
   echo "Error: $*" >&2
@@ -516,9 +517,27 @@ NODE
     [ -n "$candidate_url" ] || continue
     rm -f "$PARTIAL" "$VERIFIED_TARBALL"
     echo "Downloading ${TARBALL} from ${candidate_url} (limit ${TRANSFER_SECONDS}s) ..."
-    if ! curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    download_ok=1
+    # Bound even responses without Content-Length; pipefail preserves errors from
+    # both curl and head. Read one extra byte to distinguish an exact-limit file.
+    if curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 --max-time "$TRANSFER_SECONDS" \
-        -o "$PARTIAL" "$candidate_url"; then
+        "$candidate_url" | head -c "$((MAX_TARBALL_BYTES + 1))" > "$PARTIAL"; then
+      :
+    else
+      download_ok=0
+    fi
+    if ! size="$(wc -c < "$PARTIAL" | tr -d ' ')"; then
+      warn "could not measure the download from ${candidate_url}; discarding it and trying the next source."
+      rm -f "$PARTIAL"
+      continue
+    fi
+    if [ "$size" -gt "$MAX_TARBALL_BYTES" ]; then
+      warn "download from ${candidate_url} exceeds ${MAX_TARBALL_BYTES} bytes; discarding it and trying the next source."
+      rm -f "$PARTIAL"
+      continue
+    fi
+    if [ "$download_ok" -ne 1 ]; then
       warn "download from ${candidate_url} failed; trying the next source."
       rm -f "$PARTIAL"
       continue

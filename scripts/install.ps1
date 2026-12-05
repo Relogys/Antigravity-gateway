@@ -351,6 +351,25 @@ function Get-DownloadCandidates {
     return $candidates
 }
 
+function Copy-ReleaseStream {
+    param(
+        [System.IO.Stream]$Remote,
+        [System.IO.Stream]$File,
+        [System.Threading.CancellationToken]$Token
+    )
+
+    $maxBytes = 32MB
+    $buffer = New-Object byte[] 81920
+    [long]$total = 0
+    while (($read = $Remote.ReadAsync($buffer, 0, $buffer.Length, $Token).GetAwaiter().GetResult()) -gt 0) {
+        if ($read -gt ($maxBytes - $total)) {
+            throw 'Release tarball exceeds the 32 MiB size limit.'
+        }
+        $null = $File.WriteAsync($buffer, 0, $read, $Token).GetAwaiter().GetResult()
+        $total += $read
+    }
+}
+
 function Save-ReleaseFile {
     param(
         [string]$Url,
@@ -393,10 +412,13 @@ function Save-ReleaseFile {
             throw "HTTP $([int]$response.StatusCode) $($response.ReasonPhrase)"
         }
 
+        if ($null -ne $response.Content.Headers.ContentLength -and $response.Content.Headers.ContentLength -gt 32MB) {
+            throw 'Release tarball exceeds the 32 MiB size limit.'
+        }
         $remote = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
         $file = [System.IO.File]::Create($Path)
         try {
-            $null = $remote.CopyToAsync($file, 81920, $cts.Token).GetAwaiter().GetResult()
+            Copy-ReleaseStream -Remote $remote -File $file -Token $cts.Token
         }
         finally {
             $file.Dispose()
