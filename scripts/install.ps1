@@ -61,11 +61,11 @@ try {
     }
 
     Write-Host ""
-    Write-Host "Installed antigravity-gateway $Tag successfully!"
+    Write-Host "Installed antigravity-gateway $Tag successfully! The CLI is available as 'agygw' (legacy alias: antigravity-gateway)."
     Write-Host "Next steps:"
-    Write-Host "  antigravity-gateway init            # Interactive setup wizard"
-    Write-Host "  antigravity-gateway doctor          # Verify Node, agy, channels & permissions"
-    Write-Host "  antigravity-gateway service install # Optional: Windows Task Scheduler autostart"
+    Write-Host "  agygw init            # Interactive setup wizard"
+    Write-Host "  agygw doctor          # Verify Node, agy, channels & permissions"
+    Write-Host "  agygw service install # Optional: Windows Task Scheduler autostart"
 }
 finally {
     Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue

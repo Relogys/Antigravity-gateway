@@ -719,7 +719,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     if (hasApiError(body)) {
       if (isSessionExpired(body)) {
         this.noteError(
-          `Weixin session expired (ret=${body.ret ?? ""} errcode=${body.errcode ?? ""}); pausing. Re-run 'pnpm cli weixin-login' if this persists.`,
+          `Weixin session expired (ret=${body.ret ?? ""} errcode=${body.errcode ?? ""}); pausing. Re-run 'agygw weixin-login' if this persists.`,
         );
         return "expired";
       }

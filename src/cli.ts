@@ -4,6 +4,7 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import dotenv from "dotenv";
@@ -26,7 +27,7 @@ import {
   type ChannelName,
   type GatewayConfig,
 } from "./config.js";
-import { GatewayStore } from "./gateway/store.js";
+import { GatewayStore, type PendingPairing, type PrimaryLoadStatus } from "./gateway/store.js";
 import { redactSecrets, tailLogFile } from "./logger.js";
 import {
   formatPidPayload,
@@ -147,31 +148,36 @@ function printUsage(): void {
   console.log(`Antigravity Gateway Admin CLI
 
 Usage:
-  pnpm cli init [--yes] [--channels 1,2]
-                                  Interactive first-time setup wizard (writes .env safely)
-  pnpm cli setup                  Alias for 'pnpm cli init' (also: pnpm setup)
-  pnpm cli start [--foreground]   Start the gateway (detached unless --foreground)
-  pnpm cli stop                   Stop the running gateway (data/gateway.pid)
-  pnpm cli restart                Restart the gateway (stop + start)
-  pnpm cli logs [-n <lines>]      Tail gateway.log (default ${CLI_DEFAULT_TAIL_LINES} lines)
-  pnpm cli service [install|uninstall|status|print]
-                                  Manage native OS autostart (macOS launchd / Linux systemd / Windows Task)
-  pnpm cli export [--out <file>] [--include-auth]
-                                  Export secret-free backup bundle (sessions, loops, workspace bookmarks)
-  pnpm cli import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
-                                  Import a backup bundle with optional preview and cross-OS path remapping
-  pnpm cli status                 Show live health endpoint + local store summary
-  pnpm cli doctor [--json] [--probe-acp]
-                                  Run environment, security & connectivity diagnostics
-  pnpm cli usage                  Check Antigravity quota (0 model tokens)
-  pnpm cli pair list              List pending pairing codes & approved senders
-  pnpm cli pair approve <CODE>    Approve a pending 8-character pairing code
-  pnpm cli pair revoke <sender>   Revoke an approved sender
-  pnpm cli pair clear             Clear all pending pairing requests
-  pnpm cli send --channel <name> --to <chatId> <text>
-                                  Send a one-off message through a configured channel
-  pnpm cli weixin-login [--save]  Personal WeChat QR login (Tencent iLink Bot API); prints the
-                                  WEIXIN_* credentials, or writes them to ./.env with --save
+  agygw init [--yes] [--channels 1,2]
+                              Interactive first-time setup wizard (writes .env safely)
+  agygw setup                  Alias for 'agygw init'
+  agygw start [--foreground]   Start the gateway (detached unless --foreground)
+  agygw stop                   Stop the running gateway (data/gateway.pid)
+  agygw restart                Restart the gateway (stop + start)
+  agygw logs [-n <lines>]      Tail gateway.log (default ${CLI_DEFAULT_TAIL_LINES} lines)
+  agygw service [install|uninstall|status|print]
+                              Manage native OS autostart (macOS launchd / Linux systemd / Windows Task)
+  agygw export [--out <file>] [--include-auth]
+                              Export secret-free backup bundle (sessions, loops, workspace bookmarks)
+  agygw import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
+                              Import a backup bundle with optional preview and cross-OS path remapping
+  agygw status                 Show live health endpoint + local store summary
+  agygw doctor [--json] [--probe-acp]
+                              Run environment, security & connectivity diagnostics
+  agygw usage                  Check Antigravity quota (0 model tokens)
+  agygw pair                   Select and confirm a pending pairing request (needs a TTY)
+  agygw pair list              Legacy: list pending pairing codes & approved senders
+  agygw pair approve <CODE>    Legacy: approve a pending 8-character pairing code
+  agygw pair revoke <sender>   Revoke an approved sender
+  agygw pair clear             Clear all pending pairing requests
+  agygw send --channel <name> --to <chatId> <text>
+                              Send a one-off message through a configured channel
+  agygw weixin-login [--save]  Personal WeChat QR login (Tencent iLink Bot API); prints the
+                              WEIXIN_* credentials, or writes them to ./.env with --save
+
+The legacy names 'antigravity-gateway' (installed alias) and 'pnpm cli' (source
+script) keep working. Source checkouts: run 'pnpm install && pnpm build && npm link'
+once, then use agygw for daily operation.
 `);
 }
 
@@ -266,9 +272,104 @@ async function isPortAvailable(host: string, port: number): Promise<boolean> {
   });
 }
 
-export async function runPairCommand(args: string[], dataDir: string): Promise<number> {
+type PairQuestion = (prompt: string) => Promise<string | undefined>;
+
+function displayPairingSender(senderId: string): string {
+  // A channel-provided identifier must not control terminal rendering.
+  const safe = senderId.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (char) =>
+    `\\u{${char.codePointAt(0)!.toString(16)}}`);
+  // Photon keys are stored without a channel prefix for compatibility.
+  return CHANNEL_NAMES.some((channel) => safe.startsWith(`${channel}:`)) ? safe : `photon:${safe}`;
+}
+
+async function approvePairRequest(store: GatewayStore, request: string | PendingPairing): Promise<number> {
+  const result = typeof request === "string"
+    ? await store.mutateAtomic(() => store.approvePairing(request))
+    : await store.approvePairing(request);
+  if (result.ok) {
+    const sender = typeof request === "string" ? result.senderId : displayPairingSender(request.senderId);
+    console.log(`Approved sender: ${sender}`);
+    return 0;
+  }
+  if (result.reason === "locked") {
+    const mins = Math.ceil((result.retryAfterMs ?? 0) / 60_000);
+    console.error(`Pairing approval locked due to failed attempts. Retry in ${mins}m.`);
+  } else if (typeof request !== "string") {
+    console.error("That pairing request is no longer available. Run the menu again to refresh.");
+  } else {
+    console.error(
+      `Pairing approval failed (${result.reason}). Remaining attempts: ${result.remainingAttempts ?? "n/a"}`,
+    );
+  }
+  return 1;
+}
+
+async function runPairMenu(store: GatewayStore, ask?: PairQuestion): Promise<number> {
+  if (!ask && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+    console.error("The pairing menu requires an interactive terminal. For scripts, use 'pair approve <CODE>'.");
+    return 1;
+  }
+  let primary: PrimaryLoadStatus;
+  try {
+    primary = await store.loadPrimaryOnly();
+  } catch (err) {
+    console.error(
+      `state.json could not be read: ${err instanceof Error ? err.message : String(err)}. Nothing was changed or restored.`,
+    );
+    return 1;
+  }
+  if (primary === "unreadable") {
+    console.error(
+      "state.json could not be read. It was left untouched and the backup was not restored; check the file (and whether the gateway is still writing it) and run the menu again.",
+    );
+    return 1;
+  }
+  const pending = store.listPendingPairings();
+  if (primary === "missing" || pending.length === 0) {
+    console.log("No pending pairing requests in this instance. DM the bot, then run this menu again.");
+    return 0;
+  }
+  console.log("Pending pairing requests:");
+  for (const [index, request] of pending.entries()) {
+    const minutes = Math.max(0, Math.ceil((request.expiresAt - Date.now()) / 60_000));
+    console.log(`  ${index + 1}) ${displayPairingSender(request.senderId)} | expires in ${minutes}m`);
+  }
+
+  const terminal = ask ? undefined : createInterface({ input: process.stdin, output: process.stdout });
+  let closed = false;
+  terminal?.once("close", () => { closed = true; });
+  terminal?.on("SIGINT", () => terminal.close());
+  const question: PairQuestion = ask ?? ((prompt) => new Promise((resolve) => {
+    if (closed) return resolve(undefined);
+    const rl = terminal!;
+    const cancel = () => resolve(undefined);
+    rl.once("close", cancel);
+    rl.question(prompt, (answer) => {
+      rl.off("close", cancel);
+      resolve(answer);
+    });
+  }));
+  try {
+    const choice = (await question("Select request number (Enter to cancel): "))?.trim();
+    if (!choice || closed) return 0;
+    const selected = /^[1-9]\d*$/.test(choice) ? pending[Number(choice) - 1] : undefined;
+    if (!selected) {
+      console.error("Invalid request number. Nothing was approved.");
+      return 1;
+    }
+    const confirm = (await question(`Approve ${displayPairingSender(selected.senderId)}? [y/N] `))?.trim();
+    if (closed || !confirm || !/^(y|yes)$/i.test(confirm)) return 0;
+    return await approvePairRequest(store, selected);
+  } finally {
+    terminal?.close();
+  }
+}
+
+export async function runPairCommand(args: string[], dataDir: string, ask?: PairQuestion): Promise<number> {
   const sub = (args[0] ?? "").toLowerCase();
   const store = new GatewayStore(dataDir);
+
+  if (args.length === 0) return runPairMenu(store, ask);
 
   if (sub === "list") {
     await store.load();
@@ -300,29 +401,16 @@ export async function runPairCommand(args: string[], dataDir: string): Promise<n
   if (sub === "approve") {
     const code = args[1];
     if (!code) {
-      console.error("Usage: pnpm cli pair approve <CODE>");
+      console.error("Usage: agygw pair approve <CODE>");
       return 1;
     }
-    const result = await store.mutateAtomic(() => store.approvePairing(code));
-    if (result.ok) {
-      console.log(`Approved sender: ${result.senderId}`);
-      return 0;
-    }
-    if (result.reason === "locked") {
-      const mins = Math.ceil((result.retryAfterMs ?? 0) / 60_000);
-      console.error(`Pairing approval locked due to failed attempts. Retry in ${mins}m.`);
-      return 1;
-    }
-    console.error(
-      `Pairing approval failed (${result.reason}). Remaining attempts: ${result.remainingAttempts ?? "n/a"}`,
-    );
-    return 1;
+    return approvePairRequest(store, code);
   }
 
   if (sub === "revoke") {
     const sender = args[1];
     if (!sender) {
-      console.error("Usage: pnpm cli pair revoke <sender>");
+      console.error("Usage: agygw pair revoke <sender>");
       return 1;
     }
     const removed = await store.mutateAtomic(() =>
@@ -397,7 +485,7 @@ const CHANNEL_HINTS: Record<ChannelName, string> = {
   signal: "set SIGNAL_API_URL + SIGNAL_ACCOUNT",
   teams: "set TEAMS_WEBHOOK_SECRET or TEAMS_APP_ID + TEAMS_APP_PASSWORD or TEAMS_INCOMING_WEBHOOK_URL",
   googlechat: "set GOOGLECHAT_WEBHOOK_URL or GOOGLECHAT_ACCESS_TOKEN or GOOGLECHAT_VERIFICATION_TOKEN",
-  weixin: "run 'pnpm cli weixin-login', then set WEIXIN_BOT_TOKEN + WEIXIN_ACCOUNT_ID",
+  weixin: "run 'agygw weixin-login', then set WEIXIN_BOT_TOKEN + WEIXIN_ACCOUNT_ID",
 };
 
 function channelHint(name: ChannelName): string {
@@ -472,7 +560,7 @@ async function runSendCommand(args: string[]): Promise<number> {
   }
   const text = textParts.join(" ").trim();
   if (!channel || !to || !text) {
-    console.error("Usage: pnpm cli send --channel <name> --to <chatId> <text>");
+    console.error("Usage: agygw send --channel <name> --to <chatId> <text>");
     console.error(`Channels: ${CHANNEL_NAMES.join(", ")}`);
     return 1;
   }
@@ -602,14 +690,14 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
   const envExists = fs.existsSync(envPath);
   if (!envExists) {
     report("dotenv", "warn", `.env file missing in workspace root (${envPath})`);
-    hints.add("Run 'pnpm setup' (or 'pnpm cli init') for interactive setup");
+    hints.add("Run 'agygw init' for interactive setup");
   }
   if (!info.config) {
     const errDetail = info.configError
       ? `Configuration failed to load: ${info.configError}`
       : "Configuration failed to load (check .env values)";
     report("config", "fail", errDetail);
-    hints.add("Fix invalid values in .env, or re-run 'pnpm setup' to regenerate it");
+    hints.add("Fix invalid values in .env, or re-run 'agygw init' to regenerate it");
   }
   if (info.enabledChannels.length > 0) {
     report(
@@ -624,7 +712,7 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
       "fail",
       "No channels configured (set credentials for at least one channel)",
     );
-    hints.add("Run 'pnpm setup' and choose at least one channel (e.g. Photon or Telegram)");
+    hints.add("Run 'agygw init' and choose at least one channel (e.g. Photon or Telegram)");
   }
   if (!jsonOutput) {
     for (const name of CHANNEL_NAMES) {
@@ -648,7 +736,7 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
       `Unable to run '${info.agyBin} --version': ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
     );
     hints.add(
-      "Install the Antigravity CLI (agy): https://antigravity.google/docs/getting-started (then re-run 'pnpm cli doctor')",
+      "Install the Antigravity CLI (agy): https://antigravity.google/docs/getting-started (then re-run 'agygw doctor')",
     );
   }
 
@@ -672,7 +760,7 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
         "fail",
         `ACP handshake failed: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
       );
-      hints.add("Run 'agy' interactively once to confirm login, then re-run 'pnpm cli doctor --probe-acp'");
+      hints.add("Run 'agy' interactively once to confirm login, then re-run 'agygw doctor --probe-acp'");
     } finally {
       await client.stop().catch(() => {});
     }
@@ -694,7 +782,7 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
     );
   } else {
     report("quota", "warn", `agy /usage unavailable: ${quota.error ?? "unknown"}`);
-    hints.add("Sign in to agy ('agy' then choose a login method), or run 'pnpm cli usage' to re-check");
+    hints.add("Sign in to agy ('agy' then choose a login method), or run 'agygw usage' to re-check");
   }
 
   // 5. Allowlist & pairing
@@ -712,10 +800,10 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
     report(
       "access_control",
       "warn",
-      `Allowlist is empty (fail-closed; DMs will receive pairing codes, ${pendingCount} pending)`,
+      `Allowlist is empty (fail-closed; DMs create pending pairing requests, ${pendingCount} pending)`,
     );
     hints.add(
-      "Approve a sender with 'pnpm cli pair list' + 'pnpm cli pair approve <CODE>', or set ALLOWED_SENDERS in .env",
+      "From the gateway instance directory, run 'agygw pair', or set ALLOWED_SENDERS in .env",
     );
   }
 
@@ -759,11 +847,11 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
         }
       }
       if (anyDisconnected) {
-        hints.add("Inspect channel connection errors with 'pnpm cli logs'");
+        hints.add("Inspect channel connection errors with 'agygw logs'");
       }
       if (live.lastError) {
         report("gateway_error", "warn", `Gateway reported: ${live.lastError}`);
-        hints.add("Review the error above and run 'pnpm cli logs'");
+        hints.add("Review the error above and run 'agygw logs'");
       }
     } else {
       const free = await isPortAvailable(info.healthHost, info.healthPort);
@@ -784,14 +872,14 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
     }
   } else {
     report("health_server", "ok", "Health endpoint disabled (HEALTH_ENABLED=false)");
-    hints.add("Set HEALTH_ENABLED=true in .env to use 'pnpm cli status' and '/metrics'");
+    hints.add("Set HEALTH_ENABLED=true in .env to use 'agygw status' and '/metrics'");
   }
 
   // 7. Build artifact, daemon PID & native OS service
   const paths = resolveDaemonPaths(info.dataDir, { logDir: info.logDir });
   if (!fs.existsSync(paths.distEntry)) {
     report("build", "warn", `Built entry point missing (${paths.distEntry})`);
-    hints.add("Run 'pnpm build' before starting the background daemon");
+    hints.add("Run 'pnpm build' (source checkout) before starting the background daemon");
   }
 
   const pidMeta = readPidMetadata(paths.pidFile);
@@ -803,19 +891,19 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
       "warn",
       `Stale gateway.pid (PID ${pidMeta.pid} belongs to another process)`,
     );
-    hints.add("Run 'pnpm cli stop' to safely clear the stale PID file");
+    hints.add("Run 'agygw stop' to safely clear the stale PID file");
   } else if (pidMeta !== null) {
     report("daemon", "warn", `Stale gateway.pid (PID ${pidMeta.pid} is not alive)`);
-    hints.add("Run 'pnpm cli stop' to clear the stale PID file, then 'pnpm cli start'");
+    hints.add("Run 'agygw stop' to clear the stale PID file, then 'agygw start'");
   } else if (fs.existsSync(paths.pidFile)) {
     report("daemon", "warn", `Invalid gateway.pid contents (${paths.pidFile})`);
-    hints.add("Run 'pnpm cli stop' to clean up the PID file");
+    hints.add("Run 'agygw stop' to clean up the PID file");
   } else {
     report(
       "daemon",
       "info",
       "Background gateway stopped (no data/gateway.pid)",
-      "[INFO] Background gateway stopped (no data/gateway.pid)\n       Run 'pnpm cli start' to start background gateway",
+      "[INFO] Background gateway stopped (no data/gateway.pid)\n       Run 'agygw start' to start background gateway",
     );
   }
 
@@ -867,7 +955,7 @@ async function runExportCommand(args: string[], dataDir: string): Promise<number
     } else if (arg === "--include-auth") {
       includeAuth = true;
     } else if (arg === "--help" || arg === "-h") {
-      console.log("Usage: pnpm cli export [--out <file.json>] [--include-auth]");
+      console.log("Usage: agygw export [--out <file.json>] [--include-auth]");
       return 0;
     } else {
       console.error(`Unknown export option: ${arg}`);
@@ -924,7 +1012,7 @@ async function runImportCommand(args: string[], dataDir: string): Promise<number
       remapCwd.push(rule);
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: pnpm cli import <file.json> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]",
+        "Usage: agygw import <file.json> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]",
       );
       return 0;
     } else if (!arg.startsWith("-") && !inputFile) {
@@ -936,7 +1024,7 @@ async function runImportCommand(args: string[], dataDir: string): Promise<number
   }
 
   if (!inputFile) {
-    console.error("Usage: pnpm cli import <file.json> [--dry-run] [--overwrite] [--remap-cwd <from>=<to>]");
+    console.error("Usage: agygw import <file.json> [--dry-run] [--overwrite] [--remap-cwd <from>=<to>]");
     return 1;
   }
 
@@ -994,7 +1082,7 @@ async function runStartCommand(
 
   if (!fs.existsSync(paths.distEntry)) {
     console.error(`Built entry point not found: ${paths.distEntry}`);
-    console.error("Build the gateway first: pnpm build");
+    console.error("Build the gateway first: pnpm build (source checkout)");
     return 1;
   }
 
@@ -1067,7 +1155,7 @@ async function runStartCommand(
   if (runningPid !== null) {
     console.log(`Gateway started in background (PID ${runningPid}).`);
     console.log(`Log file: ${paths.logFile}`);
-    console.log("Stop with: pnpm cli stop");
+    console.log("Stop with: agygw stop");
     return 0;
   }
   if (state.error !== null) {
@@ -1279,6 +1367,21 @@ async function runWeixinLoginCommand(args: string[]): Promise<number> {
   return 0;
 }
 
+/**
+ * Bare `pair` is only meaningful inside a gateway instance. Without this check
+ * a terminal opened anywhere would silently fall back to `./data` (or the
+ * process-wide DATA_DIR) and could approve a request from another instance.
+ */
+function hasPairingInstanceContext(dataDir: string): boolean {
+  if (fs.existsSync(path.join(process.cwd(), ".env"))) {
+    return true;
+  }
+  if ((process.env.DATA_DIR ?? "").trim()) {
+    return true;
+  }
+  return fs.existsSync(path.join(dataDir, "state.json"));
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] ?? "help").toLowerCase();
@@ -1291,6 +1394,20 @@ async function main(): Promise<void> {
       exitCode = await runInitCommand(args.slice(1));
       break;
     case "pair":
+      if (args.length === 1) {
+        if (!info.config) {
+          console.error("Gateway configuration could not be loaded. Run the pairing menu from the configured instance directory.");
+          process.exitCode = 1;
+          return;
+        }
+        if (!hasPairingInstanceContext(info.dataDir)) {
+          console.error(
+            "No gateway instance found here. Run 'agygw pair' from the directory that holds your .env, or set DATA_DIR (create an instance with 'agygw init').",
+          );
+          process.exitCode = 1;
+          return;
+        }
+      }
       exitCode = await runPairCommand(args.slice(1), info.dataDir);
       break;
     case "status":

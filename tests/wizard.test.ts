@@ -77,7 +77,7 @@ describe("runSetupWizard", () => {
     expect(result.wrote).toBe(true);
     expect(result.channels).toEqual(["photon", "telegram"]);
     expect(prompter.remainingAnswers).toBe(0);
-    expect(prompter.printed.join("\n")).toContain("pnpm cli doctor");
+    expect(prompter.printed.join("\n")).toContain("agygw doctor");
 
     const content = await fs.readFile(path.join(cwd, ".env"), "utf8");
     const values = parseEnvFile(content).values;

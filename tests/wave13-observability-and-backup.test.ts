@@ -167,7 +167,7 @@ describe("Wave 13 portable export/import backup & doctor config formatting", () 
     expect(dstStore.getWorkspace("app")).toBe("/Users/dev/repos/app");
   });
 
-  it("formats redacted Zod field errors clearly for pnpm cli doctor", () => {
+  it("formats redacted Zod field errors clearly for agygw doctor", () => {
     const schema = z.object({
       HEALTH_PORT: z.coerce.number().int().min(1).max(65535),
       APPROVAL_MODE: z.enum(["auto", "interactive", "sandbox"]),

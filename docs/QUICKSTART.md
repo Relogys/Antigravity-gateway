@@ -21,13 +21,13 @@
 | Requirement | Check | Notes |
 | :--- | :--- | :--- |
 | **Node.js >= 22** (24 recommended) | `node --version` | Node 24 is the tested target. |
-| **pnpm** | `pnpm --version` | Missing? Run `corepack enable pnpm`. |
+| **pnpm** (source checkout only) | `pnpm --version` | A release install needs only Node. For a source build: `corepack enable pnpm`. |
 | **Google Antigravity CLI (`agy`)** | `agy --version` | Run `agy` once interactively to sign in. |
 | **One platform account** | — | Telegram is the fastest (0 public domain needed). |
 
 > 中文提示：`agy` 未登录时，网关能启动但无法回复；请先在终端手动运行一次 `agy` 完成登录，或用 `GEMINI_API_KEY` 模式。
 >
-> **Note**: `GEMINI_API_KEY` mode disables `/usage` quota reporting. With the cached `agy` session, `pnpm cli usage` works with **0 model tokens**.
+> **Note**: `GEMINI_API_KEY` mode disables `/usage` quota reporting. With the cached `agy` session, `agygw usage` works with **0 model tokens**.
 
 > [!NOTE]
 > Any sign-in `agy` supports works, including a personal Google account (free, Google AI Pro or Google AI Ultra): the revised Antigravity terms permit running the unmodified `agy` through ACP and headless mode. Keep the gateway to yourself and read [Terms of Service & Compliance](../README.md#compliance) first.
@@ -42,49 +42,49 @@
 git clone https://github.com/Relogys/Antigravity-gateway.git
 cd Antigravity-gateway
 
-pnpm setup        # 1) interactive onboarding wizard (alias: pnpm cli init)
-pnpm build        # 2) compile TypeScript once
-pnpm cli doctor   # 3) validate Node, agy, channels, allowlist, ports
-pnpm cli start    # 4) start the background daemon
-pnpm cli logs -n 120
+pnpm install && pnpm build && npm link   # one-time source build + `agygw` PATH link
+agygw init        # 1) interactive onboarding wizard (alias: agygw setup)
+agygw doctor      # 2) validate Node, agy, channels, allowlist, ports
+agygw start       # 3) start the background daemon
+agygw logs -n 120
 ```
 
-> 中文提示：`pnpm setup` 会引导你选择平台并把凭据写入 `.env`。若你的代码版本还没有该向导，请使用等价的手动步骤（见下方说明）。
+> 中文提示：`agygw init` 会引导你选择平台并把凭据写入 `.env`。第一行只是源码检出的一次性构建/链接；用 Release 安装脚本装好后 `agygw` 已在 PATH 中，可从 `agygw init` 开始。日常使用不再需要 `pnpm`。
 
 **Prefer manual setup? / 想手动配置：**
 
 ```bash
-pnpm install
+pnpm install && pnpm build && npm link   # one-time, source checkout
 cp .env.example .env     # Windows PowerShell: Copy-Item .env.example .env
 # edit .env and fill in ONE platform (see section 2)
-pnpm build
-pnpm cli doctor
-pnpm cli start
+agygw doctor
+agygw start
 ```
 
 ### What each step does / 每一步在做什么
 
 | Step | Command | Result |
 | :--- | :--- | :--- |
-| 1 | `pnpm setup` (`pnpm cli init`) | Writes `.env`, picks a channel, sets your allowlist. |
-| 2 | `pnpm build` | Compiles `src/` to `dist/` (required by `pnpm cli start`). |
-| 3 | `pnpm cli doctor` | Prints `[OK]` / `[WARN]` / `[FAIL]` for Node, `agy`, all 21 channels, allowlist, health port, and PID lock. Exits non-zero on failures. |
-| 4 | `pnpm cli start` | Launches the gateway detached, writes `data/gateway.pid`, logs to `logs/gateway.log`. |
+| 0 | `pnpm install && pnpm build && npm link` | Source checkout only, once: compiles `src/` to `dist/` and puts `agygw` on PATH. Release installs skip this step. |
+| 1 | `agygw init` (`agygw setup`) | Writes `.env`, picks a channel, sets your allowlist. |
+| 2 | `agygw doctor` | Prints `[OK]` / `[WARN]` / `[FAIL]` for Node, `agy`, all 21 channels, allowlist, health port, and PID lock. Exits non-zero on failures. |
+| 3 | `agygw start` | Launches the gateway detached, writes `data/gateway.pid`, logs to `logs/gateway.log`. |
 
 ### Your first conversation / 第一次对话
 
 1. DM your bot from the platform (or `@`-mention it in an allowed group).
-2. With an **empty allowlist**, the gateway replies with an **8-character pairing code** (1-hour TTL, 5-attempt lockout). This is fail-closed by design.
-3. Approve it once:
+2. With an **empty allowlist**, the gateway registers a **pending pairing request** (the reply still carries the legacy 8-character code; 1-hour validity, 5-attempt lockout for that code path). This is fail-closed by design.
+3. Approve it from an interactive terminal in the gateway instance directory:
 
    ```bash
-   pnpm cli pair list
-   pnpm cli pair approve <CODE>
+   agygw pair
    ```
+
+   Pick the request number, then type `y` or `yes`. Enter cancels. The menu shows each request's channel identity and remaining validity instead of a code, and approval re-verifies the request under the state lock (code, sender, creation time, expiry).
 
 4. Chat normally. `/help` lists every slash command; `/status` shows gateway health.
 
-> 中文提示：也可以提前把平台用户 ID 写入 `ALLOWED_SENDERS`（格式 `<channel>:<userId>`）或对应的 `*_ALLOWED_USERS`，这样就无需配对。
+> 中文提示：也可以提前把平台用户 ID 写入 `ALLOWED_SENDERS`（格式 `<channel>:<userId>`）或对应的 `*_ALLOWED_USERS`，这样就无需配对。旧版带码流程仍保留：`agygw pair list` 查看配对码，`agygw pair approve <CODE>` 按码批准，供脚本兼容使用。
 
 For hot-reload development / 开发模式：
 
@@ -96,7 +96,7 @@ pnpm dev
 
 ## 2. Credentials + minimal `.env` recipes / 凭据获取与最小配置
 
-Only configure the platforms you need. **Blank values = channel disabled.** Never commit `.env`; validate with `pnpm cli doctor` after every edit.
+Only configure the platforms you need. **Blank values = channel disabled.** Never commit `.env`; validate with `agygw doctor` after every edit.
 
 > 中文提示：`*_ALLOWED_USERS` 是逗号分隔的平台用户 ID，按需填入；留空时依靠 8 位配对码授权。
 
@@ -251,8 +251,8 @@ This connects a **personal WeChat** account through Tencent's **iLink Bot API**,
 1. Run the QR login and scan the printed QR link with WeChat (微信 → 扫一扫), then confirm on your phone. If WeChat shows a PIN, type it into the terminal.
 
    ```bash
-   pnpm cli weixin-login          # prints WEIXIN_* lines to paste into .env
-   pnpm cli weixin-login --save   # or writes them into ./.env (mode 0600)
+   agygw weixin-login          # prints WEIXIN_* lines to paste into .env
+   agygw weixin-login --save   # or writes them into ./.env (mode 0600)
    ```
 
    The login prints the QR content as a URL. If your terminal cannot show a QR image, open the URL on another screen or render it with a QR tool (for example `npx qrcode-terminal '<url>'`).
@@ -270,7 +270,7 @@ Optional: `WEIXIN_BASE_URL` (when the login returns a different API host), `WEIX
 
 What works: text in both directions (long replies are split into ~2000-character messages), `/commands` typed as text, a typing indicator, inbound images, files, videos and voice (voice uses WeChat's own transcript when present), and outbound images, videos and files through the encrypted CDN. Attachments that are too large (over 20 MB) or fail to download are reported to the agent as `[Attachment not received: <name> (too large | download failed)]`.
 
-Limits: **direct messages only** (an iLink bot account does not receive ordinary group messages), no buttons or native slash menus (WeChat has none for bots), and the bot can only reply to someone who has messaged it, because every reply must carry that contact's latest `context_token`. If the logs show `session expired (errcode -14)`, the adapter pauses for an hour; run `pnpm cli weixin-login` again if it keeps happening.
+Limits: **direct messages only** (an iLink bot account does not receive ordinary group messages), no buttons or native slash menus (WeChat has none for bots), and the bot can only reply to someone who has messaged it, because every reply must carry that contact's latest `context_token`. If the logs show `session expired (errcode -14)`, the adapter pauses for an hour; run `agygw weixin-login` again if it keeps happening.
 
 > 中文提示：`weixin` 是**个人微信**（腾讯 iLink Bot API，与官方 `openclaw-weixin` 插件同一协议），不是企业微信。只支持**私聊**，收不到普通群消息；机器人只能回复给先给它发过消息的人。扫码登录后把输出的 `WEIXIN_*` 写进 `.env` 并重启即可，无需公网地址。
 
@@ -291,7 +291,7 @@ More platforms are documented in the main [README channel table](../README.md#su
 ### Validate your configuration / 校验配置
 
 ```bash
-pnpm cli doctor
+agygw doctor
 ```
 
 `doctor` prints one line per channel: `configured` or `disabled` plus a non-secret hint. It never prints tokens, user IDs, or secrets.
@@ -328,34 +328,34 @@ TOOL_PROGRESS_EDIT_INTERVAL_MS=1500       # throttle between in-place edits
 
 | Command | What it does |
 | :--- | :--- |
-| `pnpm cli start` | Start the gateway as a background daemon (PID in `data/gateway.pid`, logs in `logs/gateway.log`). |
-| `pnpm cli start --foreground` | Run in the foreground (Ctrl+C to stop). |
-| `pnpm cli stop` | Graceful shutdown (`SIGTERM`, then `taskkill` fallback on Windows); cleans stale PID files. |
-| `pnpm cli restart` | Stop + start. |
-| `pnpm cli logs -n 200` | Print the last 200 lines of the gateway log file. |
-| `pnpm cli service install` | Install & start the native OS autostart service (`launchd` on macOS, `systemd --user` on Linux, Task Scheduler on Windows). |
-| `pnpm cli service status` | Check native OS autostart service status (`uninstall` removes it; `print` previews templates). |
-| `pnpm cli status` | Query the live health endpoint (`/status`, supports `HEALTH_TOKEN`) and persisted store summary. |
-| `pnpm cli doctor [--json] [--probe-acp]` | Full environment / security / channel diagnostics (`--json` for scripts, `--probe-acp` for live ACP handshake). |
-| `pnpm cli export --out backup.json` | Export secret-free sessions, loops, and workspace bookmarks. |
-| `pnpm cli import backup.json --dry-run --remap-cwd E:\work=/Users/dev` | Preview or import a backup bundle with cross-OS path remapping. |
-| `pnpm cli pair list` | List pending pairing codes and approved senders. |
-| `pnpm cli pair approve <CODE>` | Approve an 8-character pairing code. |
-| `pnpm cli pair revoke <sender>` | Revoke an approved sender. |
-| `pnpm cli usage` | Zero-token Antigravity quota check (5-hour + weekly). |
-| `pnpm cli send --channel telegram --to <chatId> "Hi"` | Send a one-off message through any configured channel. |
+| `agygw start` | Start the gateway as a background daemon (PID in `data/gateway.pid`, logs in `logs/gateway.log`). |
+| `agygw start --foreground` | Run in the foreground (Ctrl+C to stop). |
+| `agygw stop` | Graceful shutdown (`SIGTERM`, then `taskkill` fallback on Windows); cleans stale PID files. |
+| `agygw restart` | Stop + start. |
+| `agygw logs -n 200` | Print the last 200 lines of the gateway log file. |
+| `agygw service install` | Install & start the native OS autostart service (`launchd` on macOS, `systemd --user` on Linux, Task Scheduler on Windows). |
+| `agygw service status` | Check native OS autostart service status (`uninstall` removes it; `print` previews templates). |
+| `agygw status` | Query the live health endpoint (`/status`, supports `HEALTH_TOKEN`) and persisted store summary. |
+| `agygw doctor [--json] [--probe-acp]` | Full environment / security / channel diagnostics (`--json` for scripts, `--probe-acp` for live ACP handshake). |
+| `agygw export --out backup.json` | Export secret-free sessions, loops, and workspace bookmarks. |
+| `agygw import backup.json --dry-run --remap-cwd E:\work=/Users/dev` | Preview or import a backup bundle with cross-OS path remapping. |
+| `agygw pair` | Select a pending pairing request (interactive terminal; no code needed). |
+| `agygw pair list` | Legacy: list pending pairing codes and approved senders. |
+| `agygw pair approve <CODE>` | Legacy: approve an 8-character pairing code. |
+| `agygw pair revoke <sender>` | Revoke an approved sender. |
+| `agygw usage` | Zero-token Antigravity quota check (5-hour + weekly). |
+| `agygw send --channel telegram --to <chatId> "Hi"` | Send a one-off message through any configured channel. |
 
-> 中文提示：`pnpm cli logs` 只打印日志末尾；它不是 `-f` 跟随模式。持续观察请重复执行或使用 `Get-Content -Wait` / `tail -f`。
+> 中文提示：`agygw logs` 只打印日志末尾；它不是 `-f` 跟随模式。持续观察请重复执行或使用 `Get-Content -Wait` / `tail -f`。
 
 ### Autostart services (macOS / Linux / Windows) / 跨平台开机自启
 
 The easiest cross-platform method works identically on **macOS (Apple Silicon / Intel)**, **Linux**, and **Windows**:
 
 ```bash
-pnpm build
-pnpm cli service install     # Registers launchd / systemd --user / Windows Task
-pnpm cli service status      # Inspect service status
-pnpm cli service uninstall   # Stop & remove
+agygw service install     # Registers launchd / systemd --user / Windows Task
+agygw service status      # Inspect service status
+agygw service uninstall   # Stop & remove
 ```
 
 Direct OS scripts are also included:
@@ -414,6 +414,16 @@ What `docker-compose.yml` gives you:
 
 > 中文提示：容器内健康服务监听 `0.0.0.0:18790` 以便端口映射生效，但 Compose 只把它发布到宿主机 `127.0.0.1`，外网不可直连。
 
+### Pairing inside Docker / 容器内配对
+
+The image ships the compiled CLI at `/app/dist/cli.js` and puts `agygw` on PATH (`antigravity-gateway` is a symlink to the same wrapper). `.env` is mounted at `/app/.env` and state at `/app/data`, so run the menu inside the running container:
+
+```bash
+docker compose exec gateway agygw pair
+```
+
+`docker compose exec` allocates a TTY by default, which the menu requires. The legacy code path works the same way (`docker compose exec gateway agygw pair list`, then `... agygw pair approve <CODE>`); the raw `docker compose exec gateway node dist/cli.js pair` form still works too.
+
 ### The `agy` backend inside Docker / 容器里的 `agy`
 
 The image ships the **gateway**, not Google Antigravity. Choose one:
@@ -455,14 +465,15 @@ sudo chown -R 1000:1000 data
 
 Work through this checklist in order:
 
-1. **Is the daemon alive?** → `pnpm cli status`
+1. **Is the daemon alive?** → `agygw status`
    - Unreachable `/status` usually means the gateway is stopped or `HEALTH_ENABLED=false`.
-2. **Read the logs** → `pnpm cli logs -n 200`
+2. **Read the logs** → `agygw logs -n 200`
    - Look for channel connection errors, auth failures, `agy` errors, or a pending approval request.
-3. **Authorization** → `pnpm cli pair list`
-   - Empty allowlist + no approved sender = **deny all**. The sender should have received an 8-character code; approve with `pnpm cli pair approve <CODE>`.
+3. **Authorization** → `agygw pair`
+   - Empty allowlist + no approved sender = **deny all**. The sender's request appears in the menu; approve exactly that identity with `y`/`yes`, and only then will the next DM be routed.
+   - Legacy code path: `agygw pair list` to see codes, `agygw pair approve <CODE>` to approve by code.
    - Or pre-approve via `ALLOWED_SENDERS` (`<channel>:<userId>`) / `*_ALLOWED_USERS`.
-4. **Backend** → `agy --version`, then run `agy` once to sign in. Run `pnpm cli doctor`.
+4. **Backend** → `agy --version`, then run `agy` once to sign in. Run `agygw doctor`.
    - With `GEMINI_API_KEY`, confirm the key is valid; `/usage` quota reporting is disabled in this mode.
 5. **Interactive approval waiting** → the agent may be blocked on a tool permission. Reply `/approve` or `/deny` (or `/yolo` to switch that chat to auto approval).
 6. **Busy queue** → `/queue list`; messages arriving mid-turn follow your busy mode (`queue` / `interrupt` / `steer`).
@@ -493,8 +504,8 @@ PHOTON_PROBE_SPACE_ID=<a-space-where-the-bot-is-active>
 
 - Set `PHOTON_PROBE_SPACE_ID` to a real conversation/space where the bot is active so probes have a valid target.
 - Keep the default timeout; a value of `0` disables the heartbeat probe (not recommended).
-- Look for `heartbeat missing … reconnecting` in `pnpm cli logs` to confirm recovery.
-- If replies never resume, run `pnpm cli restart` and check the Spectrum project/phone registration again.
+- Look for `heartbeat missing … reconnecting` in `agygw logs` to confirm recovery.
+- If replies never resume, run `agygw restart` and check the Spectrum project/phone registration again.
 
 > 中文提示：这不是“进程挂了”，而是长连接半开。双层心跳会自动重连；务必配置 `PHOTON_PROBE_SPACE_ID` 才能真正探测“能收到消息”而不只是“连接还在”。
 
@@ -532,11 +543,11 @@ Requirements for all three:
 
 | Symptom | Fix |
 | :--- | :--- |
-| `pnpm: command not found` | `corepack enable pnpm` (or install pnpm 10+). |
-| `pnpm setup` / `pnpm cli init` not found | Use the manual path: `pnpm install`, copy `.env.example` → `.env`, `pnpm build`. |
-| `Built entry point not found` | Run `pnpm build` before `pnpm cli start`. |
-| `Health port 18790 already in use` | Another instance is running; `pnpm cli stop`, or change `HEALTH_PORT`. |
-| Stale PID / “already running” but nothing responds | `pnpm cli stop` cleans stale PID files; retry `pnpm cli start`. |
+| `pnpm: command not found` | Only a source checkout needs pnpm: `corepack enable pnpm` (or install pnpm 10+). Release installs don't. |
+| `agygw: command not found` | Re-run the release installer; the source path is `pnpm install && pnpm build && npm link` once. Legacy `antigravity-gateway` / `pnpm cli` names still work. |
+| `Built entry point not found` | Source checkout: run `pnpm build` once before `agygw start` (release installs include `dist/`). |
+| `Health port 18790 already in use` | Another instance is running; `agygw stop`, or change `HEALTH_PORT`. |
+| Stale PID / “already running” but nothing responds | `agygw stop` cleans stale PID files; retry `agygw start`. |
 | Docker `EACCES` writing `./data` | `sudo chown -R 1000:1000 data` (Linux). |
 | `agy: not found` in container | Mount the `agy` binary/credentials or set `GEMINI_API_KEY`. |
 | Emoji reactions missing | Platform or channel disables reactions; set `PHOTON_REACTIONS=true` for Photon. Replies still work. |
@@ -550,7 +561,7 @@ Requirements for all three:
 
 - [ ] `.env` stays local — never committed. Run `pnpm audit:secrets` before committing.
 - [ ] Keep callback bindings on `127.0.0.1`; expose through a TLS tunnel only when a platform requires it.
-- [ ] Leave `ALLOWED_SENDERS` and `*_ALLOWED_USERS` minimal; prefer 8-character pairing for one-off access.
+- [ ] Leave `ALLOWED_SENDERS` and `*_ALLOWED_USERS` minimal; prefer the interactive pairing menu for one-off access.
 - [ ] Keep group access disabled (`ALLOW_GROUPS=false`) unless you need it, and rely on mention gating.
 - [ ] In Docker, run as the non-root `node` user (default) and mount `.env` read-only.
 - [ ] Rotate any token immediately if it was pasted into a chat, log, or issue.
