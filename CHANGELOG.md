@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Official `agygw` installers** require a latest stable release newer than v0.4.4, verify its tarball against the SHA-256 digest from GitHub Releases, and then install it through npm. Downloads try `fastgit.akare.space` first by default and fall back to GitHub; `AGYGW_RELEASE_MIRRORS` replaces the default or can be set to `off` for GitHub only. The installers check that `agygw` is available on PATH without changing PATH or starting a service.
 - **Outbound media extension policy fails closed by default**: with `OUTBOUND_MEDIA_ALLOW_EXTENSIONS` unset, extensions outside the built-in per-category allowlist are blocked — including `.json`, `.ts`, `.py`, `.html` and `.log` (unknown extensions are treated as `file`). Operators who need those files can opt in with an explicit extension list or `OUTBOUND_MEDIA_ALLOW_EXTENSIONS=*`; `OUTBOUND_MEDIA_ALLOW_TYPES` still restricts the permitted categories.
 
 ### Removed
