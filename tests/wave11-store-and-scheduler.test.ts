@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -251,18 +253,19 @@ describe("GatewayStore persistence hardening", () => {
     expect((await readJson(path.join(futureDir, "state.json"))).version).toBe(99);
   });
 
-  it("clears a stale lockfile and serializes concurrent mutateAtomic updates", async () => {
+  it("clears a malformed stale lockfile and serializes concurrent mutateAtomic updates", async () => {
     const dataDir = await createTempDir();
     const lockPath = path.join(dataDir, "state.json.lock");
     const store = new GatewayStore(dataDir);
     await store.load();
 
-    // Lock left behind by a crashed process (well past the staleness window).
-    await fs.writeFile(
-      lockPath,
-      JSON.stringify({ pid: 1, acquiredAt: Date.now() - 5 * 60_000 }),
-      { mode: 0o600 },
-    );
+    // Lock left behind by a crashed process that never wrote owner metadata.
+    // Only the age fallback can reclaim it, so plant a timestamp well past the
+    // staleness window (pid 1 is a live process on Unix, so it cannot be used
+    // to model a dead owner).
+    await fs.writeFile(lockPath, "{ truncated", { mode: 0o600 });
+    const old = new Date(Date.now() - 5 * 60_000);
+    await fs.utimes(lockPath, old, old);
 
     await store.mutateAtomic(async () => {
       await store.addApprovedSender("+15550001001");
@@ -287,6 +290,166 @@ describe("GatewayStore persistence hardening", () => {
     expect(reloaded.isApprovedSender("+15550001001")).toBe(true);
     expect(reloaded.isApprovedSender("+15550001002")).toBe(true);
     expect(reloaded.isApprovedSender("+15550001003")).toBe(true);
+    expect(await fileExists(lockPath)).toBe(false);
+  });
+
+  it("reclaims a lock owned by a definitively dead process without waiting for the age window", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const store = new GatewayStore(dataDir);
+    await store.load();
+
+    const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+    const ownerPid = child.pid!;
+    await once(child, "exit");
+    expect(ownerPid).toBeGreaterThan(0);
+
+    // Freshly acquired, so only owner liveness (not age) can justify reclaim.
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: ownerPid, acquiredAt: Date.now() }),
+      { mode: 0o600 },
+    );
+
+    await store.mutateAtomic(async () => {
+      await store.addApprovedSender("+15550001010");
+    });
+    expect(store.isApprovedSender("+15550001010")).toBe(true);
+    expect(await fileExists(lockPath)).toBe(false);
+  });
+
+  it("treats a live foreign owner's pid as authoritative past the stale window", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const store = new GatewayStore(dataDir);
+    const internals = store as unknown as {
+      isLockStale(staleMs: number): Promise<boolean>;
+    };
+
+    // The test runner's parent is a live pid distinct from this process.
+    const ownerPid = process.ppid;
+    expect(() => process.kill(ownerPid, 0)).not.toThrow();
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: ownerPid, acquiredAt: Date.now() - 5 * 60_000 }),
+      { mode: 0o600 },
+    );
+    // Age alone must not make a live owner's lock reclaimable.
+    expect(await internals.isLockStale(30_000)).toBe(false);
+  });
+
+  it("treats an unprobeable high Windows PID as a live owner instead of age-expiring it", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const store = new GatewayStore(dataDir);
+    const internals = store as unknown as {
+      isLockStale(staleMs: number): Promise<boolean>;
+    };
+
+    // Windows PIDs are unsigned 32-bit DWORDs. Node's process.kill rejects
+    // values above the signed int32 maximum, so they must neither be probed
+    // nor coerced into a negative pid (which could look like a false ESRCH).
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const killSpy = vi.spyOn(process, "kill");
+    Object.defineProperty(process, "platform", {
+      value: "win32",
+      configurable: true,
+      enumerable: true,
+    });
+    try {
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({ pid: 0x8000_0000, acquiredAt: Date.now() - 5 * 60_000 }),
+        { mode: 0o600 },
+      );
+      // Age alone must not expire a lock owned by a still-potentially-live PID.
+      expect(await internals.isLockStale(30_000)).toBe(false);
+      expect(killSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", platformDescriptor);
+      killSpy.mockRestore();
+    }
+  });
+
+  it("falls back to age when the owner pid is unusable", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const store = new GatewayStore(dataDir);
+    const internals = store as unknown as {
+      isLockStale(staleMs: number): Promise<boolean>;
+    };
+
+    for (const pid of ["not-a-pid", 0, -1, 1.5, 2 ** 32]) {
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({ pid, acquiredAt: Date.now() - 5 * 60_000 }),
+        { mode: 0o600 },
+      );
+      expect(await internals.isLockStale(30_000)).toBe(true);
+    }
+  });
+
+  it("retains a live owner's lock while its virtual hold age exceeds the stale window", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const holder = new GatewayStore(dataDir);
+    const contender = new GatewayStore(dataDir);
+    await holder.load();
+    await contender.load();
+
+    let releaseHold!: () => void;
+    const holdGate = new Promise<void>((resolve) => {
+      releaseHold = resolve;
+    });
+    let markHeld!: () => void;
+    const held = new Promise<void>((resolve) => {
+      markHeld = resolve;
+    });
+
+    const holding = holder.mutateAtomic(async () => {
+      await holder.addApprovedSender("+15550002001");
+      markHeld();
+      await holdGate;
+    });
+    await held;
+    expect(await fileExists(lockPath)).toBe(true);
+
+    // Synthetic clock: the holder's lock is now far past the 30s stale window
+    // even though only milliseconds of real time have elapsed.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+
+    let contenderSettled = false;
+    const contending = contender.mutateAtomic(async () => {
+      await contender.addApprovedSender("+15550002002");
+    });
+    contending.then(
+      () => {
+        contenderSettled = true;
+      },
+      () => {
+        contenderSettled = true;
+      },
+    );
+
+    try {
+      // Real backoff retries must all observe the live owner, not steal the lock.
+      await realDelay(150);
+      expect(contenderSettled).toBe(false);
+      expect(await fileExists(lockPath)).toBe(true);
+    } finally {
+      releaseHold();
+      try {
+        await Promise.all([holding, contending]);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.isApprovedSender("+15550002001")).toBe(true);
+    expect(reloaded.isApprovedSender("+15550002002")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
   });
 });

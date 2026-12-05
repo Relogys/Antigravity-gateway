@@ -1,0 +1,406 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { runPairCommand } from "../src/cli.js";
+import { GatewayStore } from "../src/gateway/store.js";
+import type { SessionInfo } from "../src/types.js";
+
+const tempDirs: string[] = [];
+
+async function createTempDir(): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agw-pairing-sync-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
+async function readState(dataDir: string): Promise<Record<string, unknown>> {
+  return JSON.parse(
+    await fs.readFile(path.join(dataDir, "state.json"), "utf8"),
+  ) as Record<string, unknown>;
+}
+
+function session(chatId: string): SessionInfo {
+  return {
+    chatId,
+    sessionId: `sess-${chatId}`,
+    cwd: "C:/tmp",
+    approvalMode: "interactive",
+    busyMode: "queue",
+    createdAt: 1,
+    updatedAt: 2,
+  };
+}
+
+describe("cross-process pairing state propagation", () => {
+  it("does not replace state.json for a no-op transaction", async () => {
+    const dir = await createTempDir();
+    const store = new GatewayStore(dir);
+    await store.upsertSession(session("telegram:home"));
+    const file = path.join(dir, "state.json");
+    const past = new Date("2026-01-01T00:00:00Z");
+    await fs.utimes(file, past, past);
+    const before = (await fs.stat(file)).mtimeMs;
+
+    await store.mutateAtomic(() => {});
+
+    expect((await fs.stat(file)).mtimeMs).toBe(before);
+  });
+
+  it("keeps independent transactions on the same store in order", async () => {
+    const store = new GatewayStore(await createTempDir());
+    await store.load();
+    const events: string[] = [];
+    const first = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const writing = store.mutateAtomic(async () => {
+      events.push("first started");
+      first.resolve();
+      await finish.promise;
+      await store.upsertSession(session("telegram:first"));
+      events.push("first finished");
+    });
+    await first.promise;
+    const next = store.mutateAtomic(() => {
+      events.push("second started");
+    });
+    await Promise.race([next, new Promise<void>((resolve) => setTimeout(resolve, 50))]);
+    finish.resolve();
+    await Promise.all([writing, next]);
+    expect(events).toEqual(["first started", "first finished", "second started"]);
+  });
+
+  it("preserves an updated loop when an older store later saves a session", async () => {
+    const dir = await createTempDir();
+    const writer = new GatewayStore(dir);
+    const loop = {
+      id: "loop-1", chatId: "telegram:home", prompt: "check build",
+      intervalMs: 60_000, enabled: true, createdAt: 1,
+    };
+    await writer.upsertLoop(loop);
+    const daemon = new GatewayStore(dir);
+    await daemon.load();
+    await writer.upsertLoop({ ...loop, enabled: false });
+
+    await daemon.upsertSession(session("telegram:home"));
+    await writer.load();
+    expect(writer.getLoops()[0]?.enabled).toBe(false);
+  });
+
+  it("does not overwrite a newer state schema after loading", async () => {
+    const dir = await createTempDir();
+    const store = new GatewayStore(dir);
+    await store.load();
+    const file = path.join(dir, "state.json");
+    const future = JSON.stringify({ version: 99 });
+    await fs.writeFile(file, future);
+
+    await expect(store.upsertSession(session("telegram:home"))).rejects.toThrow(/Unsupported state\.json schema/);
+    expect(await fs.readFile(file, "utf8")).toBe(future);
+  });
+
+  it("makes a CLI approval immediately visible to a running store", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+
+    const created = await daemon.createOrGetPairing("telegram:alice");
+    expect(created.code).toBeDefined();
+
+    expect(await runPairCommand(["approve", created.code!], dataDir)).toBe(0);
+
+    // The already-loaded daemon must not need a restart to honour the CLI approval.
+    expect(daemon.isApprovedSender("telegram:alice")).toBe(true);
+    expect(daemon.listApprovedSenders()).toContain("telegram:alice");
+    expect(daemon.listPendingPairings()).toHaveLength(0);
+  });
+
+  it("does not resurrect a CLI-revoked sender on later daemon writes", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    await daemon.addApprovedSender("telegram:bob");
+
+    expect(await runPairCommand(["revoke", "telegram:bob"], dataDir)).toBe(0);
+
+    // A daemon write after the external revocation must not restore the stale copy.
+    await daemon.upsertSession(session("telegram:bob"));
+    await daemon.createOrGetPairing("telegram:bob");
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.isApprovedSender("telegram:bob")).toBe(false);
+    expect(reloaded.getSession("telegram:bob")?.sessionId).toBe(
+      "sess-telegram:bob",
+    );
+    expect(reloaded.listPendingPairings().map((entry) => entry.senderId)).toEqual([
+      "telegram:bob",
+    ]);
+  });
+
+  it("preserves CLI-created pending codes and approvals across daemon writes", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    const alice = await daemon.createOrGetPairing("telegram:alice");
+    expect(alice.code).toBeDefined();
+
+    // A second process (the pair CLI store) approves alice and creates a new code.
+    expect(await runPairCommand(["approve", alice.code!], dataDir)).toBe(0);
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    const carol = await cli.createOrGetPairing("telegram:carol");
+    expect(carol.code).toBeDefined();
+
+    await daemon.upsertSession(session("telegram:home"));
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.isApprovedSender("telegram:alice")).toBe(true);
+    expect(reloaded.listPendingPairings().map((entry) => entry.code)).toEqual([
+      carol.code,
+    ]);
+    expect(reloaded.getSession("telegram:home")?.sessionId).toBe(
+      "sess-telegram:home",
+    );
+  });
+
+  it("clears pending codes created by another process and reports their count", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    await daemon.createOrGetPairing("telegram:daemon-local");
+
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    await cli.createOrGetPairing("telegram:external");
+
+    expect(await daemon.clearPendingPairings()).toBe(2);
+    expect(daemon.listPendingPairings()).toHaveLength(0);
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.listPendingPairings()).toHaveLength(0);
+  });
+
+  it("refreshes paired reads when another process rewrites state", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+
+    const first = new GatewayStore(dataDir);
+    await first.load();
+    await first.addApprovedSender("telegram:alice");
+    await first.addApprovedSender("telegram:bob");
+
+    expect(daemon.listApprovedSenders()).toEqual([
+      "telegram:alice",
+      "telegram:bob",
+    ]);
+    expect(daemon.isApprovedSender("telegram:bob")).toBe(true);
+
+    const second = new GatewayStore(dataDir);
+    await second.load();
+    await second.revokeApprovedSender("telegram:bob");
+
+    expect(daemon.listApprovedSenders()).toEqual(["telegram:alice"]);
+    expect(daemon.isApprovedSender("telegram:bob")).toBe(false);
+  });
+
+  it("does not resurrect pending codes after an external clear", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    await daemon.createOrGetPairing("telegram:daemon-local");
+
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    await cli.createOrGetPairing("telegram:external");
+    expect(await runPairCommand(["clear"], dataDir)).toBe(0);
+
+    await daemon.upsertSession(session("telegram:home"));
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.listPendingPairings()).toHaveLength(0);
+    expect(reloaded.getSession("telegram:home")?.sessionId).toBe(
+      "sess-telegram:home",
+    );
+  });
+
+  it("does not clobber sessions written by another process during a pairing update", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    await cli.upsertSession(session("telegram:external"));
+
+    await daemon.addApprovedSender("telegram:new");
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.isApprovedSender("telegram:new")).toBe(true);
+    expect(reloaded.getSession("telegram:external")?.sessionId).toBe(
+      "sess-telegram:external",
+    );
+  });
+
+  it("detects an equal-mtime, equal-size atomic-style replacement", async () => {
+    const dataDir = await createTempDir();
+    const statePath = path.join(dataDir, "state.json");
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    await daemon.addApprovedSender("telegram:aaaa");
+
+    const before = await fs.stat(statePath);
+    const state = await readState(dataDir);
+    state.approvedSenders = ["telegram:bbbb"];
+    const sameLengthJson = JSON.stringify(state, null, 2);
+    expect(sameLengthJson.length).toBe(
+      (await fs.readFile(statePath, "utf8")).length,
+    );
+
+    const replacement = `${statePath}.tmp`;
+    await fs.writeFile(replacement, sameLengthJson, "utf8");
+    await fs.utimes(replacement, before.atime, before.mtime);
+    await fs.rename(replacement, statePath);
+
+    expect(daemon.isApprovedSender("telegram:bbbb")).toBe(true);
+    expect(daemon.isApprovedSender("telegram:aaaa")).toBe(false);
+  });
+
+  it("honours a lockout recorded by another process before deciding", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    const issued = await daemon.createOrGetPairing("telegram:dave");
+
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await cli.approvePairing("BADCODE9");
+    }
+
+    // The daemon decision must be made against the current (locked) state.
+    const duringLock = await daemon.approvePairing(issued.code!);
+    expect(duringLock.ok).toBe(false);
+    expect(duringLock.reason).toBe("locked");
+
+    // Daemon writes must not reset the lockout recorded on disk.
+    await daemon.upsertSession(session("telegram:home"));
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    const stillLocked = await reloaded.approvePairing(issued.code!);
+    expect(stillLocked.ok).toBe(false);
+    expect(stillLocked.reason).toBe("locked");
+  });
+
+  it("accumulates failed attempts made by different processes", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+
+    const first = await cli.approvePairing("BADCODE1");
+    expect(first.reason).toBe("invalid_code");
+    expect(first.remainingAttempts).toBe(4);
+
+    const second = await daemon.approvePairing("BADCODE2");
+    expect(second.reason).toBe("invalid_code");
+    expect(second.remainingAttempts).toBe(3);
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    const third = await reloaded.approvePairing("BADCODE3");
+    expect(third.remainingAttempts).toBe(2);
+  });
+
+  it("preserves unrelated records written by another process", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+
+    const cli = new GatewayStore(dataDir);
+    await cli.load();
+    await cli.upsertLoop({
+      id: "loop-cli",
+      chatId: "telegram:home",
+      prompt: "check build",
+      intervalMs: 60_000,
+      enabled: true,
+      createdAt: 1,
+    });
+    await cli.setWorkspace("project", "C:/tmp/project");
+    await cli.setHomeChatId("telegram:home");
+    const expectedWorkspace = cli.getWorkspace("project");
+
+    // Daemon updates after those external writes must keep all of them.
+    await daemon.upsertSession(session("telegram:home"));
+    await daemon.addApprovedSender("telegram:new");
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.isApprovedSender("telegram:new")).toBe(true);
+    expect(reloaded.getLoops().map((loop) => loop.id)).toEqual(["loop-cli"]);
+    expect(reloaded.getWorkspace("project")).toBe(expectedWorkspace);
+    expect(reloaded.getHomeChatId()).toBe("telegram:home");
+    expect(reloaded.getSession("telegram:home")?.sessionId).toBe(
+      "sess-telegram:home",
+    );
+  });
+
+  it("keeps an atomic import and pending codes written before it", async () => {
+    const dataDir = await createTempDir();
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    const issued = await daemon.createOrGetPairing("telegram:alice");
+
+    const bundle = {
+      formatVersion: 1,
+      exportedAt: "2026-01-01T00:00:00Z",
+      sessions: [session("telegram:imported")],
+      loops: [],
+      workspaces: { project: "C:/tmp/project" },
+      boundChannels: [],
+    };
+    const bundleFile = path.join(dataDir, "bundle.json");
+    await fs.writeFile(bundleFile, JSON.stringify(bundle));
+    const runImport = (...args: string[]) => execFileSync(process.execPath, [
+      createRequire(import.meta.url).resolve("tsx/cli"),
+      fileURLToPath(new URL("../src/cli.ts", import.meta.url)),
+      "import", bundleFile, ...args,
+    ], { cwd: dataDir, env: { ...process.env, DATA_DIR: dataDir }, encoding: "utf8" });
+    const statePath = path.join(dataDir, "state.json");
+    const before = await fs.readFile(statePath, "utf8");
+    expect(runImport("--dry-run")).toContain("[DRY RUN]");
+    expect(await fs.readFile(statePath, "utf8")).toBe(before);
+    expect(runImport()).toContain("Sessions:   +1 added");
+
+    // A daemon write after the import must keep both sides' changes.
+    await daemon.upsertSession(session("telegram:home"));
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.getSession("telegram:imported")?.sessionId).toBe(
+      "sess-telegram:imported",
+    );
+    expect(reloaded.getWorkspace("project")).toBeDefined();
+    expect(reloaded.getHomeChatId()).toBeUndefined();
+    expect(reloaded.listPendingPairings().map((entry) => entry.code)).toEqual([
+      issued.code,
+    ]);
+  });
+});

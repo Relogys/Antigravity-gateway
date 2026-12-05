@@ -1,9 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeAcpCwd } from "../acp/paths.js";
 import { normalizeStoreSenderKey } from "../config.js";
 import type { BoundChannelRecord, LoopJob, SessionInfo } from "../types.js";
@@ -145,10 +147,78 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
+ * Change marker for `state.json`. An atomic replacement may reuse the previous
+ * mtime tick, so size/inode/ctime (change time) are tracked alongside mtime.
+ */
+interface DiskSignature {
+  mtimeMs: number;
+  size: number;
+  ctimeMs: number;
+  ino: number;
+}
+
+function signatureOf(stat: fsSync.Stats): DiskSignature {
+  return {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    ctimeMs: stat.ctimeMs,
+    ino: stat.ino,
+  };
+}
+
+function signaturesEqual(
+  previous: DiskSignature | undefined,
+  current: DiskSignature,
+): boolean {
+  return (
+    previous !== undefined &&
+    previous.mtimeMs === current.mtimeMs &&
+    previous.size === current.size &&
+    previous.ctimeMs === current.ctimeMs &&
+    previous.ino === current.ino
+  );
+}
+
+/**
+ * Three-way merge a keyed record. A local add/update/delete wins when the local
+ * copy diverged from the last observed disk state; otherwise the current disk
+ * value is kept.
+ */
+function mergeRecord<T>(
+  base: Record<string, T>,
+  local: Record<string, T>,
+  external: Record<string, T>,
+): Record<string, T> {
+  const entries: [string, T][] = [];
+  const get = (record: Record<string, T>, key: string) =>
+    Object.hasOwn(record, key) ? record[key] : undefined;
+  for (const key of new Set([...Object.keys(external), ...Object.keys(local)])) {
+    const value = get(local, key);
+    const merged = isDeepStrictEqual(value, get(base, key)) ? get(external, key) : value;
+    if (merged !== undefined) entries.push([key, merged]);
+  }
+  return Object.fromEntries(entries);
+}
+
+/** Keyed-array counterpart of {@link mergeRecord} (loops and other id lists). */
+function mergeKeyedArray<T>(
+  base: T[],
+  local: T[],
+  external: T[],
+  keyOf: (item: T) => string,
+): T[] {
+  const keyed = (items: T[]): Record<string, T> =>
+    Object.fromEntries(items.map((item) => [keyOf(item), item]));
+  return Object.values(mergeRecord(keyed(base), keyed(local), keyed(external)));
+}
+
+/**
  * Lock paths currently held by *this* process. A same-pid lockfile that is not
  * tracked here is a leftover from a failed cleanup and can be reclaimed.
  */
 const heldLockPaths = new Set<string>();
+
+const MAX_PROBEABLE_PID = 0x7fff_ffff;
 
 function isProcessAlive(pid: number): boolean {
   try {
@@ -203,10 +273,16 @@ export class GatewayStore {
   private readonly backupFilePath: string;
   private readonly lockFilePath: string;
   private state: PersistedState = emptyState();
-  private saveChain: Promise<void> = Promise.resolve();
+  private lockChain: Promise<void> = Promise.resolve();
   private recoveredFromBackup = false;
   /** Snapshot content this instance last wrote successfully. */
   private lastWrittenContent?: string;
+  /** Content last observed on disk, whether loaded, merged, or written. */
+  private lastLoadedContent?: string;
+  private lastSeenSignature?: DiskSignature;
+  /** State as last observed on disk; used to derive local (unsaved) changes. */
+  private syncedState: PersistedState = emptyState();
+
   private readonly lockContext = new AsyncLocalStorage<true>();
 
   constructor(private readonly dataDir: string) {
@@ -233,10 +309,12 @@ export class GatewayStore {
 
     const raw = await this.readFileIfPresent(this.filePath);
     if (raw === undefined) {
+      this.resetDiskObservation();
       if (await this.tryRestoreBackup()) {
         return;
       }
       this.state = emptyState();
+      this.syncedState = emptyState();
       return;
     }
 
@@ -252,14 +330,18 @@ export class GatewayStore {
       }
       throw err;
     }
+    this.syncedState = structuredClone(this.state);
+    this.lastLoadedContent = raw;
+    this.lastSeenSignature = undefined;
   }
 
-  save(): Promise<void> {
-    const snapshot = JSON.stringify(this.state, null, 2);
-    const next = this.saveChain.then(() => this.writeAtomic(snapshot));
-    // Keep queue alive even if one write fails
-    this.saveChain = next.catch(() => {});
-    return next;
+  async save(): Promise<void> {
+    await fs.mkdir(this.dataDir, { recursive: true });
+    await this.withFileLock(async () => {
+      this.refreshStateFromDisk();
+      const content = JSON.stringify(this.state, null, 2);
+      if (content !== this.lastLoadedContent) await this.persistLocked(content);
+    });
   }
 
   /**
@@ -271,9 +353,131 @@ export class GatewayStore {
     return this.withFileLock(async () => {
       await this.load();
       const result = await fn();
-      await this.persistLocked(JSON.stringify(this.state, null, 2));
+      await this.save();
       return result;
     });
+  }
+
+  /**
+   * Run a pairing mutation with the current on-disk state loaded under the lock,
+   * so decisions (was this sender approved? is this code still pending?) are
+   * made against the live state instead of a stale daemon snapshot.
+   */
+  private async mutatePairings<T>(fn: () => T | Promise<T>): Promise<T> {
+    await fs.mkdir(this.dataDir, { recursive: true });
+    return this.withFileLock(async () => {
+      this.refreshStateFromDisk();
+      return fn();
+    });
+  }
+
+  private resetDiskObservation(): void {
+    this.lastLoadedContent = undefined;
+    this.lastSeenSignature = undefined;
+  }
+
+  /** Record the content/signature of the file just loaded or written. */
+  private observeDisk(content: string): void {
+    this.lastLoadedContent = content;
+    try {
+      this.lastSeenSignature = signatureOf(fsSync.statSync(this.filePath));
+    } catch {
+      this.lastSeenSignature = undefined;
+    }
+  }
+
+  /**
+   * Refresh in-memory state when another writer (pair CLI or import) has
+   * replaced `state.json`. Unsaved local changes survive the merge, and a
+   * locally unchanged field follows the on-disk value.
+   */
+  private refreshStateFromDisk(): void {
+    let stat: fsSync.Stats;
+    try {
+      stat = fsSync.statSync(this.filePath);
+    } catch {
+      return;
+    }
+    const signature = signatureOf(stat);
+    if (signaturesEqual(this.lastSeenSignature, signature)) {
+      return;
+    }
+
+    let raw: string;
+    try {
+      raw = fsSync.readFileSync(this.filePath, "utf8");
+    } catch {
+      return;
+    }
+    if (raw === this.lastLoadedContent) {
+      this.lastSeenSignature = signature;
+      return;
+    }
+
+    const external = this.parseStateQuietly(raw);
+    if (!external) {
+      // Corrupt/partial content (e.g. a crashed non-atomic writer) must not
+      // replace the in-memory state.
+      return;
+    }
+    this.applyExternalState(external);
+    this.lastLoadedContent = raw;
+    this.lastSeenSignature = signature;
+  }
+
+  /** Three-way merge externally observed state into the local snapshot. */
+  private applyExternalState(external: PersistedState): void {
+    const base = this.syncedState;
+    const local = this.state;
+
+    local.sessions = mergeRecord(base.sessions, local.sessions, external.sessions);
+    local.loops = mergeKeyedArray(
+      base.loops,
+      local.loops,
+      external.loops,
+      (loop) => loop.id,
+    );
+    local.boundChannels = mergeRecord(
+      base.boundChannels,
+      local.boundChannels,
+      external.boundChannels,
+    );
+    local.workspaces = mergeRecord(
+      base.workspaces ?? {},
+      local.workspaces ?? {},
+      external.workspaces ?? {},
+    );
+    local.homeChatId =
+      local.homeChatId !== base.homeChatId
+        ? local.homeChatId
+        : external.homeChatId;
+
+    local.approvedSenders = mergeKeyedArray(
+      base.approvedSenders,
+      local.approvedSenders,
+      external.approvedSenders,
+      (sender) => sender,
+    );
+    local.pendingPairings = mergeKeyedArray(
+      base.pendingPairings,
+      local.pendingPairings,
+      external.pendingPairings,
+      (entry) => entry.code,
+    );
+
+    // Counters only change inside pairing decisions (which refresh first), so a
+    // locally untouched counter follows the disk value; this keeps a CLI clear
+    // from re-arming a lockout that the daemon already saw reset.
+    if (local.pairingFailedAttempts === base.pairingFailedAttempts) {
+      local.pairingFailedAttempts = external.pairingFailedAttempts;
+    }
+    if (local.pairingLockedUntil === base.pairingLockedUntil) {
+      local.pairingLockedUntil = external.pairingLockedUntil;
+    }
+
+    // The external snapshot becomes the new merge base; local differences kept
+    // above remain unsaved local changes to be replayed by the next save.
+    this.syncedState = structuredClone(external);
   }
 
   private hydrateState(parsed: Partial<PersistedState>): PersistedState {
@@ -374,6 +578,8 @@ export class GatewayStore {
     }
 
     this.state = this.hydrateState(migrated);
+    this.syncedState = structuredClone(this.state);
+    this.observeDisk(raw);
     try {
       await this.writeAtomic(raw);
     } catch {
@@ -414,9 +620,23 @@ export class GatewayStore {
       await fs.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
       await this.renameWithRetry(tmpPath, this.filePath);
       this.lastWrittenContent = content;
+      // Base the next merge on exactly what reached disk. Mutations that land
+      // while the write is in flight stay local changes for the next save.
+      this.syncedState =
+        this.parseStateQuietly(content) ?? structuredClone(this.state);
+      this.observeDisk(content);
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
       throw err;
+    }
+  }
+
+  private parseStateQuietly(content: string): PersistedState | undefined {
+    try {
+      return this.hydrateState(migratePersistedState(JSON.parse(content)));
+    } catch (err) {
+      if (err instanceof UnsupportedStateVersionError) throw err;
+      return undefined;
     }
   }
 
@@ -450,25 +670,26 @@ export class GatewayStore {
    */
   private async withFileLock<T>(
     fn: () => Promise<T>,
-    options: { staleMs?: number; timeoutMs?: number } = {},
   ): Promise<T> {
     if (this.lockContext.getStore()) {
       return fn();
     }
 
-    const release = await this.acquireFileLock(options);
-    try {
-      return await this.lockContext.run(true, fn);
-    } finally {
-      await release();
-    }
+    const next = this.lockChain.then(async () => {
+      const release = await this.acquireFileLock();
+      try {
+        return await this.lockContext.run(true, fn);
+      } finally {
+        await release();
+      }
+    });
+    this.lockChain = next.then(() => {}, () => {});
+    return next;
   }
 
-  private async acquireFileLock(
-    options: { staleMs?: number; timeoutMs?: number } = {},
-  ): Promise<() => Promise<void>> {
-    const staleMs = options.staleMs ?? LOCK_STALE_MS;
-    const timeoutMs = options.timeoutMs ?? LOCK_TIMEOUT_MS;
+  private async acquireFileLock(): Promise<() => Promise<void>> {
+    const staleMs = LOCK_STALE_MS;
+    const timeoutMs = LOCK_TIMEOUT_MS;
     const startedAt = Date.now();
     let waitMs = LOCK_MIN_BACKOFF_MS;
     let staleRecoveries = 0;
@@ -563,15 +784,19 @@ export class GatewayStore {
     }
 
     const pid = typeof meta?.pid === "number" ? meta.pid : undefined;
-    if (pid !== undefined && pid !== process.pid && !isProcessAlive(pid)) {
-      return true;
+    if (pid === process.pid) {
+      // Same process: an untracked same-pid lock is a leftover from a cleanup
+      // that could not delete it and stays reclaimable.
+      return !heldLockPaths.has(this.lockFilePath);
     }
-    // A lockfile owned by this pid but not held by any acquisition is a
-    // leftover from a cleanup that could not delete it.
-    if (pid === process.pid && !heldLockPaths.has(this.lockFilePath)) {
-      return true;
+    const maxPid = process.platform === "win32" ? 0xffff_ffff : MAX_PROBEABLE_PID;
+    if (pid !== undefined && Number.isInteger(pid) && pid > 0 && pid <= maxPid) {
+      // Node cannot probe the upper half of the Windows DWORD range. Wait
+      // rather than reclaim a lock that may still have a live owner.
+      return pid <= MAX_PROBEABLE_PID && !isProcessAlive(pid);
     }
 
+    // No usable owner metadata (missing or invalid pid): fall back to age.
     const acquiredAt =
       typeof meta?.acquiredAt === "number" ? meta.acquiredAt : mtimeMs;
     return Date.now() - acquiredAt > staleMs;
@@ -652,6 +877,7 @@ export class GatewayStore {
   }
 
   isApprovedSender(senderId: string): boolean {
+    this.refreshStateFromDisk();
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return false;
@@ -660,6 +886,10 @@ export class GatewayStore {
   }
 
   async addApprovedSender(senderId: string): Promise<boolean> {
+    return this.mutatePairings(() => this.addApprovedSenderLocked(senderId));
+  }
+
+  private async addApprovedSenderLocked(senderId: string): Promise<boolean> {
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return false;
@@ -673,6 +903,10 @@ export class GatewayStore {
   }
 
   async revokeApprovedSender(senderId: string): Promise<boolean> {
+    return this.mutatePairings(() => this.revokeApprovedSenderLocked(senderId));
+  }
+
+  private async revokeApprovedSenderLocked(senderId: string): Promise<boolean> {
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return false;
@@ -689,6 +923,7 @@ export class GatewayStore {
   }
 
   listApprovedSenders(): string[] {
+    this.refreshStateFromDisk();
     return [...this.state.approvedSenders];
   }
 
@@ -701,6 +936,10 @@ export class GatewayStore {
   }
 
   async createOrGetPairing(senderId: string): Promise<PairingIssueResult> {
+    return this.mutatePairings(() => this.createOrGetPairingLocked(senderId));
+  }
+
+  private async createOrGetPairingLocked(senderId: string): Promise<PairingIssueResult> {
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return { shouldNotify: false, reason: "max_pending" };
@@ -768,6 +1007,10 @@ export class GatewayStore {
   }
 
   async approvePairing(code: string): Promise<PairingApprovalResult> {
+    return this.mutatePairings(() => this.approvePairingLocked(code));
+  }
+
+  private async approvePairingLocked(code: string): Promise<PairingApprovalResult> {
     const normalizedCode = code.trim().toUpperCase();
     const now = Date.now();
 
@@ -851,6 +1094,7 @@ export class GatewayStore {
   }
 
   listPendingPairings(): PendingPairing[] {
+    this.refreshStateFromDisk();
     const now = Date.now();
     return this.state.pendingPairings
       .filter((entry) => entry.expiresAt > now)
@@ -858,6 +1102,10 @@ export class GatewayStore {
   }
 
   async clearPendingPairings(): Promise<number> {
+    return this.mutatePairings(() => this.clearPendingPairingsLocked());
+  }
+
+  private async clearPendingPairingsLocked(): Promise<number> {
     const count = this.state.pendingPairings.length;
     this.state.pendingPairings = [];
     this.state.pairingFailedAttempts = 0;
