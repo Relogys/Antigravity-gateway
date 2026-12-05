@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GatewayConfig } from "../src/config.js";
-import type { AcpPermissionHandler, NewSessionInfo } from "../src/acp/client.js";
+import { buildChildProcessEnv, type AcpPermissionHandler, type NewSessionInfo } from "../src/acp/client.js";
 import { PermissionManager } from "../src/acp/permissions.js";
 import { formatQuotaSummary, parseUsageJson } from "../src/acp/quota.js";
 import {
@@ -16,6 +16,11 @@ import type {
   PendingPermission,
   PermissionOption,
 } from "../src/types.js";
+
+it("excludes the Weixin bot token from the default ACP child environment", () => {
+  expect(buildChildProcessEnv({ WEIXIN_BOT_TOKEN: "dummy-weixin-token" }))
+    .not.toHaveProperty("WEIXIN_BOT_TOKEN");
+});
 
 function makeTestConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
   return {
