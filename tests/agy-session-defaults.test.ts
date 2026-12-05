@@ -816,6 +816,59 @@ describe("AGY session defaults: capability-driven selection", () => {
 });
 
 describe("AGY session defaults: new vs loaded sessions", () => {
+  it.each(["new", "reset"])("opts a legacy record into deployment defaults with /%s --defaults", async (command) => {
+    const root = createTempDir();
+    const ctx = makeHarness(root, { DEFAULT_MODEL: "gemini-4-carbon", DEFAULT_EFFORT: "high" });
+    await ctx.load();
+    const record: SessionInfo = {
+      chatId: ctx.chatId, sessionId: "persisted-1", cwd: root,
+      model: "gemini-4-neon", effort: "low", mode: "plan",
+      approvalMode: "auto", busyMode: "queue", title: "Legacy title",
+      channelGroup: "telegram", onboarded: true, promptInjected: true, createdAt: 1, updatedAt: 2,
+    };
+    await ctx.store.upsertSession(record);
+    await ctx.send("/resume persisted-1");
+    expect(ctx.store.getSession(ctx.chatId)).toMatchObject({ model: record.model, effort: record.effort });
+    expect(ctx.configSets()).toHaveLength(0);
+    await ctx.send("/model gemini-4-neon");
+    await ctx.send("/effort low");
+    const setsBeforeReset = ctx.configSets().length;
+
+    await ctx.send(`/${command} --defaults`);
+
+    expect(ctx.configSets()).toHaveLength(setsBeforeReset);
+    expect(ctx.backend.getSessionInfo(ctx.chatId)?.sessionId).toBe("");
+    expect(ctx.backend.getSessionInfo(ctx.chatId)?.model).toBeUndefined();
+    expect(ctx.backend.getSessionInfo(ctx.chatId)?.effort).toBeUndefined();
+    expect(ctx.store.getSession(ctx.chatId)?.model).toBeUndefined();
+    expect(ctx.store.getSession(ctx.chatId)?.effort).toBeUndefined();
+    expect(ctx.store.getSession(ctx.chatId)).toMatchObject({
+      chatId: record.chatId, cwd: record.cwd, mode: record.mode, approvalMode: record.approvalMode,
+      busyMode: record.busyMode, title: record.title, channelGroup: record.channelGroup,
+      onboarded: true, createdAt: 1, sessionId: "", promptInjected: false,
+    });
+    await ctx.send("hello again");
+    expect(ctx.configSets().filter((call) => call.args[0] === "fresh-1").map((call) => call.args)).toEqual([
+      ["fresh-1", "model", "gemini-4-carbon"],
+      ["fresh-1", "thought_level", "high"],
+    ]);
+  });
+
+  it("reserves only the complete --defaults argument and keeps other titles unchanged", async () => {
+    const ctx = makeHarness(createTempDir());
+    await ctx.load();
+    await ctx.send("/model gemini-4-neon");
+    await ctx.send("/effort low");
+    await ctx.send("/new --defaults old title");
+    expect(ctx.store.getSession(ctx.chatId)).toMatchObject({
+      title: "[telegram] --defaults old title", model: "gemini-4-neon", effort: "low",
+    });
+    await ctx.send("/new --help");
+    expect(ctx.sent.at(-1)?.text).toContain("/new --defaults");
+    expect(ctx.sent.at(-1)?.text).toContain("fresh session");
+    expect(ctx.sent.at(-1)?.text).toContain("deployment model/effort defaults");
+  });
+
   it("never applies automatic defaults to a loaded session and reports its current metadata", async () => {
     const root = createTempDir();
     const ctx = makeHarness(root, { DEFAULT_MODEL: "gemini-4-carbon" });
@@ -834,6 +887,26 @@ describe("AGY session defaults: new vs loaded sessions", () => {
     expect(text).toContain("Effort: high");
     expect(text).toContain("Mode: plan");
     expect(text).not.toContain("gemini-4-carbon");
+  });
+
+  it.each([
+    { current: "gemini-4-carbon-medium", advertised: ["gemini-4-carbon-medium"], cached: ["gemini-4-neon"], expected: "Model: gemini-4-carbon | Effort: medium" },
+    { current: "gpt-oss-120b-medium", advertised: ["gpt-oss-120b-medium"], cached: ["gpt-oss-120b"], expected: "Model: gpt-oss-120b-medium" },
+    { current: "gpt-oss-120b-medium", advertised: ["gpt-oss-120b", "gpt-oss-120b-medium"], cached: ["gemini-4-neon"], expected: "Model: gpt-oss-120b | Effort: medium" },
+  ])("reports loaded model $current using current response evidence", async ({ current, advertised, cached, expected }) => {
+    const root = createTempDir();
+    const ctx = makeHarness(root);
+    await ctx.load();
+    ctx.client.baseModels = cached;
+    ctx.client.loadSessionInfo = {
+      models: { currentModelId: current, availableModels: advertised.map((modelId) => ({ modelId })) },
+      configOptions: [selectOption("model", advertised, current)],
+    };
+
+    await ctx.send("/resume attached-1");
+
+    expect(ctx.configSets()).toHaveLength(0);
+    expect(await ctx.status()).toContain(expected);
   });
 
   it("shows a loaded composite currentValue as Hydrogen/medium without pushing defaults", async () => {

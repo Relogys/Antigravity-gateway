@@ -356,7 +356,7 @@ export interface AgentBackend {
     attachments?: InboundAttachment[],
   ): Promise<boolean>;
   cancelTurn(chatId: string): Promise<boolean>;
-  resetSession(chatId: string): Promise<void>;
+  resetSession(chatId: string, options?: { clearModelAndEffort?: boolean }): Promise<void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   attachSession?(chatId: string, sessionId: string, cwd: string): Promise<void>;
   setConfigOption?(chatId: string, configId: string, value: string): Promise<ConfigApplyStatus | void>;

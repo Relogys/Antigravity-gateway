@@ -228,7 +228,7 @@ export async function handleSessionCommand(
       if (isHelpFlag(args)) {
         await ctx.sendReply(
           chatId,
-          "Usage: /new [title] — Start a fresh session, optionally titled within this channel group.",
+          "Usage: /new [title] — Start a fresh session, optionally titled within this channel group.\n/new --defaults (or /reset --defaults) — Start a fresh session and restore deployment model/effort defaults.",
           msg.id,
         );
         return true;
@@ -241,6 +241,18 @@ export async function handleSessionCommand(
         await ctx.backend.cancelTurn(chatId);
       }
       const prev = ctx.store.getSession(chatId);
+      const clearDefaults = args.trim() === "--defaults";
+      if (clearDefaults) {
+        await ctx.backend.resetSession(chatId, { clearModelAndEffort: true });
+        await ctx.ensureSessionRecord({
+          sessionId: "",
+          model: undefined,
+          effort: undefined,
+          promptInjected: false,
+        });
+        await ctx.sendReply(chatId, "🆕 Started a fresh session with deployment model/effort defaults.", msg.id);
+        return true;
+      }
       await ctx.backend.resetSession(chatId);
       await ctx.store.deleteSession(chatId);
       const freshTitle = args.trim()

@@ -199,23 +199,22 @@ function splitCurrentModel(
   model: string,
   knownBaseModels: string[],
   compositeBases: string[] = [],
+  advertisedModels: string[] = [],
 ): { model: string; effort?: string } {
   const match = EFFORT_SUFFIX_RE.exec(model);
   const stripped = match?.[1] ?? model;
   if (!match || !stripped || stripped === model) {
     return { model };
   }
-  // A real composite-only catalog advertises `gemini-4-hydrogen-medium` as the
-  // selectable model and has no base entry. `compositeBases` carries the base
-  // from the composite we actually requested, so the echoed currentValue is
-  // still reported as Hydrogen + medium. Genuine standalone IDs such as
-  // `gpt-oss-120b-medium` never enter `compositeBases`, so they stay intact.
-  if (!knownBaseModels.includes(stripped) && !compositeBases.includes(stripped)) {
+  // Current response metadata supersedes the cached catalog. A requested
+  // composite remains evidence even if AGY echoes no model choices.
+  const responseBase = advertisedModels.includes(stripped);
+  const advertisedGeminiComposite = advertisedModels.includes(model)
+    && /^gemini-4-[a-z0-9]+$/i.test(stripped);
+  const cachedBase = advertisedModels.length === 0 && knownBaseModels.includes(stripped);
+  if (!responseBase && !advertisedGeminiComposite && !cachedBase && !compositeBases.includes(stripped)) {
     return { model };
   }
-  // Drop the full composite from the known bases: it was advertised as a
-  // model value, but `stripped` proves it is `<base>-<effort>`. Ensure the
-  // splitter sees the base even when the catalog only advertised the composite.
   const bases = knownBaseModels.filter((base) => base !== model);
   if (!bases.includes(stripped)) {
     bases.push(stripped);
@@ -232,7 +231,7 @@ function splitCurrentModel(
 export function readReportedSelection(
   raw: Partial<NewSessionInfo> | void,
   knownBaseModels: string[] = [],
-  compositeBases: string[] = [PREFERRED_DEFAULT_MODEL],
+  compositeBases: string[] = [],
 ): ReportedSelection {
   if (!raw || typeof raw !== "object") {
     return {};
@@ -250,7 +249,13 @@ export function readReportedSelection(
   }
 
   if (model) {
-    const split = splitCurrentModel(model, knownBaseModels, compositeBases);
+    const advertisedModels = [
+      ...configOptionValues(configOptionById(options, "model")),
+      ...(Array.isArray(raw.models?.availableModels)
+        ? raw.models.availableModels.map((entry) => entry.modelId)
+        : []),
+    ];
+    const split = splitCurrentModel(model, knownBaseModels, compositeBases, advertisedModels);
     model = split.model;
     if (split.effort) {
       effort = effort ?? split.effort;
@@ -1443,7 +1448,7 @@ export class AgyAgentBackend implements AgentBackend {
     return true;
   }
 
-  async resetSession(chatId: string): Promise<void> {
+  async resetSession(chatId: string, options?: { clearModelAndEffort?: boolean }): Promise<void> {
     const state = this.chats.get(chatId);
     if (!state) {
       return;
@@ -1453,6 +1458,10 @@ export class AgyAgentBackend implements AgentBackend {
       state.queuedPrompts.length = 0;
       const prevSessionId = state.info.sessionId;
       state.info.sessionId = "";
+      if (options?.clearModelAndEffort) {
+        delete state.info.model;
+        delete state.info.effort;
+      }
       state.info.updatedAt = Date.now();
       this.sessionSelections.delete(chatId);
       if (prevSessionId && this.client.closeSession) {
