@@ -218,6 +218,8 @@ function mergeKeyedArray<T>(
  */
 const heldLockPaths = new Set<string>();
 
+const MAX_PROBEABLE_PID = 0x7fff_ffff;
+
 function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -787,18 +789,11 @@ export class GatewayStore {
       // that could not delete it and stays reclaimable.
       return !heldLockPaths.has(this.lockFilePath);
     }
-    if (
-      pid !== undefined &&
-      Number.isInteger(pid) &&
-      pid > 0 &&
-      pid <= 0x7fffffff
-    ) {
-      // A valid owner pid's liveness is authoritative. A live owner keeps
-      // exclusive access for the full duration of its operation, however long
-      // that exceeds the stale window, while a definitively dead owner is
-      // reclaimed immediately. (PID reuse can therefore delay a contender
-      // until the acquire timeout instead of risking an unsafe takeover.)
-      return !isProcessAlive(pid);
+    const maxPid = process.platform === "win32" ? 0xffff_ffff : MAX_PROBEABLE_PID;
+    if (pid !== undefined && Number.isInteger(pid) && pid > 0 && pid <= maxPid) {
+      // Node cannot probe the upper half of the Windows DWORD range. Wait
+      // rather than reclaim a lock that may still have a live owner.
+      return pid <= MAX_PROBEABLE_PID && !isProcessAlive(pid);
     }
 
     // No usable owner metadata (missing or invalid pid): fall back to age.

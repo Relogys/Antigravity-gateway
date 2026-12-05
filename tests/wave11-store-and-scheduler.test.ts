@@ -338,6 +338,39 @@ describe("GatewayStore persistence hardening", () => {
     expect(await internals.isLockStale(30_000)).toBe(false);
   });
 
+  it("treats an unprobeable high Windows PID as a live owner instead of age-expiring it", async () => {
+    const dataDir = await createTempDir();
+    const lockPath = path.join(dataDir, "state.json.lock");
+    const store = new GatewayStore(dataDir);
+    const internals = store as unknown as {
+      isLockStale(staleMs: number): Promise<boolean>;
+    };
+
+    // Windows PIDs are unsigned 32-bit DWORDs. Node's process.kill rejects
+    // values above the signed int32 maximum, so they must neither be probed
+    // nor coerced into a negative pid (which could look like a false ESRCH).
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const killSpy = vi.spyOn(process, "kill");
+    Object.defineProperty(process, "platform", {
+      value: "win32",
+      configurable: true,
+      enumerable: true,
+    });
+    try {
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({ pid: 0x8000_0000, acquiredAt: Date.now() - 5 * 60_000 }),
+        { mode: 0o600 },
+      );
+      // Age alone must not expire a lock owned by a still-potentially-live PID.
+      expect(await internals.isLockStale(30_000)).toBe(false);
+      expect(killSpy).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(process, "platform", platformDescriptor);
+      killSpy.mockRestore();
+    }
+  });
+
   it("falls back to age when the owner pid is unusable", async () => {
     const dataDir = await createTempDir();
     const lockPath = path.join(dataDir, "state.json.lock");
@@ -346,7 +379,7 @@ describe("GatewayStore persistence hardening", () => {
       isLockStale(staleMs: number): Promise<boolean>;
     };
 
-    for (const pid of ["not-a-pid", 0, -1, 1.5, 2 ** 31]) {
+    for (const pid of ["not-a-pid", 0, -1, 1.5, 2 ** 32]) {
       await fs.writeFile(
         lockPath,
         JSON.stringify({ pid, acquiredAt: Date.now() - 5 * 60_000 }),
