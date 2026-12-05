@@ -14,11 +14,17 @@ import type {
   PendingPermission,
   QueuedPrompt,
   SessionContextUsage,
+  SessionDefaultsSnapshot,
   SessionInfo,
   TurnActivityPhase,
   TurnActivitySnapshot,
 } from "../types.js";
-import { AgyAcpClient, type AcpPermissionHandler, type NewSessionInfo } from "./client.js";
+import {
+  AgyAcpClient,
+  type AcpPermissionHandler,
+  type NewSessionInfo,
+  type SessionConfigOption,
+} from "./client.js";
 import { isSameAcpCwd, normalizeAcpCwd } from "./paths.js";
 import {
   PermissionManager,
@@ -35,11 +41,15 @@ export interface AgyAcpClientLike {
   ensureStarted(): Promise<unknown>;
   stop(): Promise<void>;
   newSession(cwd: string): Promise<NewSessionInfo>;
-  loadSession(sessionId: string, cwd: string): Promise<void>;
+  loadSession(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void>;
   resumeSession?(sessionId: string, cwd: string): Promise<void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   closeSession?(sessionId: string): Promise<void>;
-  setConfigOption(sessionId: string, configId: string, value: string): Promise<void>;
+  setConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string,
+  ): Promise<SessionConfigOption[] | void>;
   setMode(sessionId: string, modeId: string): Promise<void>;
   prompt(
     sessionId: string,
@@ -105,6 +115,182 @@ export function splitModelAndEffort(
     }
   }
   return { model: trimmed };
+}
+
+/**
+ * Built-in preference for genuinely new ACP sessions. It is only applied when
+ * the server's own metadata proves both parts are selectable; otherwise the
+ * session inherits AGY's selections. Never applied to loaded/resumed sessions.
+ */
+export const PREFERRED_DEFAULT_MODEL = "gemini-4-hydrogen";
+export const PREFERRED_DEFAULT_EFFORT = "medium";
+
+/** Currently reported values for one live ACP session (never persisted). */
+export interface ReportedSelection {
+  model?: string;
+  effort?: string;
+  mode?: string;
+}
+
+interface RequestedSetting {
+  value: string;
+  source: "preferred" | "explicit";
+  /**
+   * Set when the value is a composite `<base>-<effort>` model slug. The
+   * encoded effort is part of the request even though no independent
+   * `thought_level` option is written.
+   */
+  composite?: { base: string; effort: string };
+}
+
+interface RequestedSelection {
+  model?: RequestedSetting;
+  effort?: RequestedSetting;
+  mode?: RequestedSetting;
+}
+
+/**
+ * Per-chat snapshot of what a live ACP session actually reported plus what this
+ * gateway requested. Kept out of `SessionInfo`/`state.json` so reported or
+ * inherited values never become override records or get replayed on recovery.
+ */
+interface ChatSelectionState {
+  reported: ReportedSelection;
+  requested: RequestedSelection;
+  /** Fields deliberately left to AGY on this live session. */
+  inherited: Partial<Record<keyof ReportedSelection, boolean>>;
+}
+
+function configOptionById(
+  options: SessionConfigOption[] | undefined,
+  id: string,
+): SessionConfigOption | undefined {
+  return options?.find((option) => option.id === id);
+}
+
+function selectionFieldForConfigId(configId: string): keyof ReportedSelection | undefined {
+  if (configId === "model") {
+    return "model";
+  }
+  if (configId === "thought_level") {
+    return "effort";
+  }
+  if (configId === "mode") {
+    return "mode";
+  }
+  return undefined;
+}
+
+function currentConfigValue(option: SessionConfigOption | undefined): string | undefined {
+  const value = option?.currentValue;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function configOptionValues(option: SessionConfigOption | undefined): string[] {
+  return Array.isArray(option?.options) ? option.options.map((entry) => entry.value) : [];
+}
+
+/**
+ * Splits a current model ID that may be composite (`gemini-4-hydrogen-medium`),
+ * while preserving genuine base IDs such as `gpt-oss-120b-medium`. Reuses the
+ * single existing splitter instead of a second parser.
+ */
+function splitCurrentModel(
+  model: string,
+  knownBaseModels: string[],
+  compositeBases: string[] = [],
+): { model: string; effort?: string } {
+  const match = EFFORT_SUFFIX_RE.exec(model);
+  const stripped = match?.[1] ?? model;
+  if (!match || !stripped || stripped === model) {
+    return { model };
+  }
+  // A real composite-only catalog advertises `gemini-4-hydrogen-medium` as the
+  // selectable model and has no base entry. `compositeBases` carries the base
+  // from the composite we actually requested, so the echoed currentValue is
+  // still reported as Hydrogen + medium. Genuine standalone IDs such as
+  // `gpt-oss-120b-medium` never enter `compositeBases`, so they stay intact.
+  if (!knownBaseModels.includes(stripped) && !compositeBases.includes(stripped)) {
+    return { model };
+  }
+  // Drop the full composite from the known bases: it was advertised as a
+  // model value, but `stripped` proves it is `<base>-<effort>`. Ensure the
+  // splitter sees the base even when the catalog only advertised the composite.
+  const bases = knownBaseModels.filter((base) => base !== model);
+  if (!bases.includes(stripped)) {
+    bases.push(stripped);
+  }
+  return splitModelAndEffort(model, bases);
+}
+
+/**
+ * Reads current selections from real session metadata, preferring
+ * `configOptions[].currentValue` and falling back to legacy
+ * `models.currentModelId` / `modes.currentModeId`. A catalog entry alone is
+ * never treated as evidence that it was selected.
+ */
+export function readReportedSelection(
+  raw: Partial<NewSessionInfo> | void,
+  knownBaseModels: string[] = [],
+  compositeBases: string[] = [PREFERRED_DEFAULT_MODEL],
+): ReportedSelection {
+  if (!raw || typeof raw !== "object") {
+    return {};
+  }
+  const options = Array.isArray(raw.configOptions) ? raw.configOptions : [];
+  let model = currentConfigValue(configOptionById(options, "model"));
+  let effort = currentConfigValue(configOptionById(options, "thought_level"));
+  let mode = currentConfigValue(configOptionById(options, "mode"));
+
+  if (!model && typeof raw.models?.currentModelId === "string") {
+    model = raw.models.currentModelId.trim() || undefined;
+  }
+  if (!mode && typeof raw.modes?.currentModeId === "string") {
+    mode = raw.modes.currentModeId.trim() || undefined;
+  }
+
+  if (model) {
+    const split = splitCurrentModel(model, knownBaseModels, compositeBases);
+    model = split.model;
+    if (split.effort) {
+      effort = effort ?? split.effort;
+    }
+  }
+
+  return {
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(mode ? { mode } : {}),
+  };
+}
+
+/**
+ * True only when the session metadata advertises enough to select the
+ * built-in pair. A composite option (`gemini-4-hydrogen-medium`) counts as
+ * evidence for both; base model + separate medium effort counts too.
+ */
+function preferredSelection(raw: NewSessionInfo): RequestedSelection {
+  const models = configOptionValues(configOptionById(raw.configOptions, "model"));
+  const efforts = configOptionValues(configOptionById(raw.configOptions, "thought_level"));
+  if (models.includes(PREFERRED_DEFAULT_MODEL) && efforts.includes(PREFERRED_DEFAULT_EFFORT)) {
+    return {
+      model: { value: PREFERRED_DEFAULT_MODEL, source: "preferred" },
+      effort: { value: PREFERRED_DEFAULT_EFFORT, source: "preferred" },
+    };
+  }
+  const composite = `${PREFERRED_DEFAULT_MODEL}-${PREFERRED_DEFAULT_EFFORT}`;
+  return models.includes(composite)
+    ? {
+        model: {
+          value: composite,
+          source: "preferred",
+          composite: {
+            base: PREFERRED_DEFAULT_MODEL,
+            effort: PREFERRED_DEFAULT_EFFORT,
+          },
+        },
+      }
+    : {};
 }
 
 const EFFORT_TOKENS = ["low", "medium", "high", "xhigh"] as const;
@@ -413,6 +599,8 @@ export class AgyAgentBackend implements AgentBackend {
     perm: PendingPermission,
   ) => Promise<void> | void;
   private readonly chats = new Map<string, ChatSessionState>();
+  /** Per-chat reported/requested selection snapshots for `/status` (never persisted). */
+  private readonly sessionSelections = new Map<string, ChatSelectionState>();
   private readonly activeTurnActivities = new Map<string, TurnActivitySnapshot>();
   private readonly turnAbortControllers = new Map<string, AbortController>();
   private readonly retryDelayMs?: number;
@@ -441,6 +629,7 @@ export class AgyAgentBackend implements AgentBackend {
 
   async stop(): Promise<void> {
     this.permissions.cancelAll();
+    this.sessionSelections.clear();
     await this.client.stop();
   }
 
@@ -448,19 +637,15 @@ export class AgyAgentBackend implements AgentBackend {
     let state = this.chats.get(chatId);
     if (!state) {
       const now = Date.now();
-      const initialModel = this.config.defaultModel
-        ? splitModelAndEffort(
-            this.config.defaultModel,
-            this.client.getAvailableBaseModels(),
-          )
-        : undefined;
+      // Deployment defaults are deliberately NOT copied into SessionInfo here:
+      // they are not user choices, and a later config hot-reload to blank/`agy`
+      // must not keep re-sending a stale value. They are read from the live
+      // config each time a new ACP session is created instead.
       state = {
         info: {
           chatId,
           sessionId: "",
           cwd: normalizeAcpCwd(cwd ?? this.config.defaultCwd),
-          model: initialModel?.model,
-          effort: this.config.defaultEffort ?? initialModel?.effort,
           approvalMode: this.config.approvalMode,
           busyMode: this.config.defaultBusyMode ?? "steer",
           createdAt: now,
@@ -480,6 +665,66 @@ export class AgyAgentBackend implements AgentBackend {
   getSessionInfo(chatId: string): SessionInfo | undefined {
     const state = this.chats.get(chatId);
     return state ? { ...state.info } : undefined;
+  }
+
+  /**
+   * Truthful status snapshot without opening/loading a session or doing any
+   * inference: reported values come from the last real session metadata, and
+   * every other value is labelled preferred / explicit / inherited / unknown.
+   */
+  getSessionDefaults(chatId: string): SessionDefaultsSnapshot {
+    const state = this.chats.get(chatId);
+    const info = state?.info;
+    const live = Boolean(info?.sessionId);
+    const selection = this.sessionSelections.get(chatId);
+
+    const explicitValue = (field: keyof ReportedSelection): string | undefined => {
+      if (field === "mode") {
+        return info?.mode;
+      }
+      if (field === "model") {
+        return info?.model ?? this.config.defaultModel;
+      }
+      return info?.effort ?? this.config.defaultEffort;
+    };
+
+    const resolve = (field: keyof ReportedSelection) => {
+      const reported = selection?.reported[field];
+      if (reported) {
+        return { value: reported, source: "reported" as const };
+      }
+      const requested = selection?.requested[field];
+      if (requested) {
+        return { value: requested.value, source: requested.source };
+      }
+      const explicit = explicitValue(field);
+      if (explicit) {
+        return { value: explicit, source: "explicit" as const };
+      }
+      if (live) {
+        return selection?.inherited[field]
+          ? { source: "inherited" as const }
+          : { source: "unknown" as const };
+      }
+      if (field === "model" && !this.config.defaultModelInherit) {
+        return this.builtInPreferenceEnabled()
+          ? { value: PREFERRED_DEFAULT_MODEL, source: "preferred" as const }
+          : { source: "inherited" as const };
+      }
+      if (field === "effort" && !this.config.defaultEffortInherit) {
+        return this.builtInPreferenceEnabled()
+          ? { value: PREFERRED_DEFAULT_EFFORT, source: "preferred" as const }
+          : { source: "inherited" as const };
+      }
+      return { source: "inherited" as const };
+    };
+
+    return {
+      live,
+      model: resolve("model"),
+      effort: resolve("effort"),
+      mode: resolve("mode"),
+    };
   }
 
   getSessionContextUsage(chatId: string): SessionContextUsage | undefined {
@@ -669,35 +914,219 @@ export class AgyAgentBackend implements AgentBackend {
     return run;
   }
 
+  /**
+   * Blank `DEFAULT_MODEL`/`DEFAULT_EFFORT` leave room for the built-in pair.
+   * Any explicit value, including the `agy` inherit sentinel, suppresses it.
+   * The pair is all-or-nothing: either `agy` inherits both parts, because a
+   * composite model carries its effort and no independently writable effort
+   * option is assumed.
+   */
+  private builtInPreferenceEnabled(): boolean {
+    return (
+      !this.config.defaultModel &&
+      !this.config.defaultEffort &&
+      !this.config.defaultModelInherit &&
+      !this.config.defaultEffortInherit
+    );
+  }
+
+  private resetSelectionState(chatId: string): ChatSelectionState {
+    const state: ChatSelectionState = { reported: {}, requested: {}, inherited: {} };
+    this.sessionSelections.set(chatId, state);
+    return state;
+  }
+
+  /** Merge values AGY actually reported; never overwrite absent fields. */
+  private recordReportedSelection(chatId: string, reported: ReportedSelection): void {
+    const state = this.sessionSelections.get(chatId) ?? this.resetSelectionState(chatId);
+    for (const field of ["model", "effort", "mode"] as const) {
+      const value = reported[field];
+      if (!value) {
+        continue;
+      }
+      state.reported[field] = value;
+      delete state.requested[field];
+      delete state.inherited[field];
+    }
+  }
+
+  /** Remember a selection the gateway sent when AGY returned no current values. */
+  private recordRequestedSelection(
+    chatId: string,
+    configId: string,
+    value: string,
+    source: "preferred" | "explicit",
+  ): void {
+    const field = selectionFieldForConfigId(configId);
+    if (!field) {
+      return;
+    }
+    const state = this.sessionSelections.get(chatId) ?? this.resetSelectionState(chatId);
+    state.requested[field] = { value, source };
+    delete state.reported[field];
+    delete state.inherited[field];
+  }
+
+  private markInherited(chatId: string, field: keyof ReportedSelection): void {
+    const state = this.sessionSelections.get(chatId) ?? this.resetSelectionState(chatId);
+    state.inherited[field] = true;
+  }
+
+  /**
+   * Precedence for a freshly created ACP session: explicit chat/session values
+   * first, then the current deployment config (read live, never seeded into
+   * SessionInfo), then the built-in Hydrogen + medium pair only when the
+   * server proves both are selectable. Otherwise nothing is pushed and the
+   * session keeps AGY's own selections. Mode only follows an explicit choice.
+   *
+   * Either deployment `agy` sentinel disables the entire built-in pair
+   * (see `builtInPreferenceEnabled`); there is no separate writable effort
+   * option to inherit independently of the model.
+   */
+  private resolveNewSessionSelection(
+    state: ChatSessionState,
+    metadata: NewSessionInfo,
+    hasTurnOverride: boolean,
+  ): RequestedSelection {
+    const selection: RequestedSelection = {};
+    // `info.model` / `info.effort` only ever hold an explicit chat/session/turn
+    // choice now. Deployment defaults join only at this point, from the live
+    // config, so a hot reload to blank or `agy` takes effect on the next
+    // session instead of replaying the previous value.
+    const explicitModel = state.info.model?.trim();
+    const explicitEffort = state.info.effort?.trim();
+    const deploymentModel = this.config.defaultModel?.trim();
+    const deploymentEffort = this.config.defaultEffortInherit
+      ? undefined
+      : this.config.defaultEffort?.trim();
+    const modelInput = explicitModel || deploymentModel;
+    const effortInput = explicitEffort || deploymentEffort;
+
+    if (modelInput) {
+      const split = splitModelAndEffort(modelInput, this.client.getAvailableBaseModels());
+      selection.model = { value: split.model, source: "explicit" };
+      const effort = effortInput ?? (this.config.defaultEffortInherit ? undefined : split.effort);
+      if (effort) {
+        selection.effort = { value: effort, source: "explicit" };
+      }
+    } else if (effortInput) {
+      selection.effort = { value: effortInput, source: "explicit" };
+    } else if (!hasTurnOverride && this.builtInPreferenceEnabled()) {
+      Object.assign(selection, preferredSelection(metadata));
+    }
+
+    if (state.info.mode?.trim()) {
+      selection.mode = { value: state.info.mode.trim(), source: "explicit" };
+    }
+    return selection;
+  }
+
+  private async applySessionSelection(
+    chatId: string,
+    sessionId: string,
+    configId: string,
+    setting: RequestedSetting,
+  ): Promise<void> {
+    const result = await this.client.setConfigOption(sessionId, configId, setting.value);
+    const compositeBases = setting.composite ? [setting.composite.base] : [];
+    let reported: ReportedSelection | undefined;
+    if (Array.isArray(result) && result.length > 0) {
+      reported = readReportedSelection(
+        { configOptions: result },
+        this.client.getAvailableBaseModels(),
+        compositeBases,
+      );
+      if (Object.keys(reported).length > 0) {
+        this.recordReportedSelection(chatId, reported);
+      }
+    }
+    const field = selectionFieldForConfigId(configId);
+    if (field && !reported?.[field]) {
+      // Report the composite as its base model; the encoded effort is recorded
+      // separately below so `/status` never shows an opaque full slug.
+      this.recordRequestedSelection(
+        chatId,
+        configId,
+        setting.composite?.base ?? setting.value,
+        setting.source,
+      );
+    }
+    // A composite model slug encodes its own effort. When AGY did not report
+    // that effort back (no `thought_level`, no echoed composite), it is still
+    // the requested effort — not an inherited one. If AGY reported a different
+    // model, its report wins and the stale effort must not become a request.
+    if (setting.composite && !reported?.effort) {
+      if (!reported?.model || reported.model === setting.composite.base) {
+        this.recordRequestedSelection(
+          chatId,
+          "thought_level",
+          setting.composite.effort,
+          setting.source,
+        );
+      } else {
+        this.markInherited(chatId, "effort");
+      }
+    }
+  }
+
   private async createAndConfigureSession(
     state: ChatSessionState,
     cwd: string,
+    hasTurnOverride = false,
+    allowPreferenceRetry = true,
   ): Promise<void> {
     const normalizedCwd = normalizeAcpCwd(cwd);
     const created = await this.client.newSession(normalizedCwd);
     state.info.sessionId = created.sessionId;
     state.info.cwd = normalizedCwd;
 
-    if (state.info.model) {
-      await this.client.setConfigOption(
-        created.sessionId,
-        "model",
-        state.info.model,
+    const chatId = state.info.chatId;
+    this.resetSelectionState(chatId);
+    this.recordReportedSelection(
+      chatId,
+      readReportedSelection(created, this.client.getAvailableBaseModels()),
+    );
+
+    const desired = this.resolveNewSessionSelection(state, created, hasTurnOverride);
+    // Track exactly which request failed: an explicit chat/deployment choice
+    // must surface its error, while a built-in preference may fall back once.
+    let failedSetting: RequestedSetting | undefined;
+    try {
+      if (desired.model) {
+        failedSetting = desired.model;
+        await this.applySessionSelection(chatId, created.sessionId, "model", desired.model);
+      } else {
+        this.markInherited(chatId, "model");
+      }
+      if (desired.effort) {
+        failedSetting = desired.effort;
+        await this.applySessionSelection(chatId, created.sessionId, "thought_level", desired.effort);
+      } else if (!desired.model?.composite) {
+        this.markInherited(chatId, "effort");
+      }
+      failedSetting = undefined;
+    } catch (error) {
+      if (!allowPreferenceRetry || failedSetting?.source !== "preferred") {
+        throw error;
+      }
+      // The preference is only a preference: any failure (invalid params,
+      // stale -32002, internal error, ...) may have left the session partially
+      // configured. Close it, discard the partial state, and rebuild once
+      // inheriting AGY's own pair before prompting. Explicit choices above
+      // never reach this branch, and the retry call disables the preference,
+      // so this cannot loop.
+      console.warn(
+        `[acp] Preferred default rejected for ${created.sessionId.slice(0, 12)} (${conciseReason(error)}); recreating without it.`,
       );
+      state.info.sessionId = "";
+      this.sessionSelections.delete(chatId);
+      await this.client.closeSession?.(created.sessionId).catch(() => undefined);
+      return this.createAndConfigureSession(state, cwd, true, false);
     }
-    if (state.info.effort) {
-      await this.client.setConfigOption(
-        created.sessionId,
-        "thought_level",
-        state.info.effort,
-      );
-    }
-    if (state.info.mode) {
-      await this.client.setConfigOption(
-        created.sessionId,
-        "mode",
-        state.info.mode,
-      );
+    if (desired.mode) {
+      await this.applySessionSelection(chatId, created.sessionId, "mode", desired.mode);
+    } else {
+      this.markInherited(chatId, "mode");
     }
   }
 
@@ -737,15 +1166,17 @@ export class AgyAgentBackend implements AgentBackend {
 
     try {
       if (needsModelUpdate && desiredModel !== undefined) {
-        await this.client.setConfigOption(state.info.sessionId, "model", desiredModel);
+        await this.applySessionSelection(state.info.chatId, state.info.sessionId, "model", {
+          value: desiredModel,
+          source: "explicit",
+        });
         state.info.model = desiredModel;
       }
       if (needsEffortUpdate && desiredEffort !== undefined) {
-        await this.client.setConfigOption(
-          state.info.sessionId,
-          "thought_level",
-          desiredEffort,
-        );
+        await this.applySessionSelection(state.info.chatId, state.info.sessionId, "thought_level", {
+          value: desiredEffort,
+          source: "explicit",
+        });
         state.info.effort = desiredEffort;
       }
     } catch (err) {
@@ -788,9 +1219,14 @@ export class AgyAgentBackend implements AgentBackend {
 
       if (input.sessionId && input.sessionId !== state.info.sessionId) {
         try {
-          await this.client.loadSession(input.sessionId, cwd);
+          const loaded = await this.client.loadSession(input.sessionId, cwd);
           state.info.sessionId = input.sessionId;
           state.info.cwd = cwd;
+          this.resetSelectionState(input.chatId);
+          this.recordReportedSelection(
+            input.chatId,
+            readReportedSelection(loaded, this.client.getAvailableBaseModels()),
+          );
         } catch (err) {
           if (!isStaleSessionError(err)) {
             throw err;
@@ -799,12 +1235,12 @@ export class AgyAgentBackend implements AgentBackend {
             `[acp] Session ${input.sessionId.slice(0, 12)} unavailable (${conciseReason(err)}); creating a fresh session.`,
           );
           state.info.sessionId = "";
-          await this.createAndConfigureSession(state, cwd);
+          await this.createAndConfigureSession(state, cwd, Boolean(input.model || input.effort));
           createdFreshSession = true;
         }
       } else if (!state.info.sessionId || !isSameAcpCwd(state.info.cwd, cwd)) {
         state.info.sessionId = "";
-        await this.createAndConfigureSession(state, cwd);
+        await this.createAndConfigureSession(state, cwd, Boolean(input.model || input.effort));
         createdFreshSession = true;
       }
 
@@ -1018,6 +1454,7 @@ export class AgyAgentBackend implements AgentBackend {
       const prevSessionId = state.info.sessionId;
       state.info.sessionId = "";
       state.info.updatedAt = Date.now();
+      this.sessionSelections.delete(chatId);
       if (prevSessionId && this.client.closeSession) {
         await this.client.closeSession(prevSessionId).catch(() => undefined);
       }
@@ -1034,12 +1471,21 @@ export class AgyAgentBackend implements AgentBackend {
     await enqueue(state, async () => {
       this.permissions.cancelAllForChat(chatId);
       try {
-        await this.client.loadSession(sessionId, normalizedCwd);
+        const loaded = await this.client.loadSession(sessionId, normalizedCwd);
+        state.info.sessionId = sessionId;
+        state.info.cwd = normalizedCwd;
+        state.info.updatedAt = Date.now();
+        this.resetSelectionState(chatId);
+        this.recordReportedSelection(
+          chatId,
+          readReportedSelection(loaded, this.client.getAvailableBaseModels()),
+        );
       } catch (err) {
         if (isStaleSessionError(err)) {
           if (state.info.sessionId === sessionId) {
             state.info.sessionId = "";
           }
+          this.sessionSelections.delete(chatId);
           throw new Error(
             `Session not found or expired (${sessionId.slice(0, 12)}): ${conciseReason(err)}`,
           );
@@ -1049,9 +1495,6 @@ export class AgyAgentBackend implements AgentBackend {
         }
         throw new Error(conciseReason(err));
       }
-      state.info.sessionId = sessionId;
-      state.info.cwd = normalizedCwd;
-      state.info.updatedAt = Date.now();
     });
   }
 
@@ -1071,7 +1514,10 @@ export class AgyAgentBackend implements AgentBackend {
       return "saved";
     }
     try {
-      await this.client.setConfigOption(sessionId, configId, value);
+      await this.applySessionSelection(state.info.chatId, sessionId, configId, {
+        value,
+        source: "explicit",
+      });
       return "applied";
     } catch (err) {
       if (!isStaleSessionError(err)) {
@@ -1081,6 +1527,7 @@ export class AgyAgentBackend implements AgentBackend {
         `[acp] Session ${sessionId.slice(0, 12)} stale during setConfigOption(${configId}); clearing for fresh session on next turn (${conciseReason(err)}).`,
       );
       state.info.sessionId = "";
+      this.sessionSelections.delete(state.info.chatId);
       return "failed";
     }
   }

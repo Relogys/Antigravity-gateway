@@ -38,6 +38,7 @@ import type {
   QueuedPrompt,
   ResolvedChannelCapabilities,
   SessionInfo,
+  SessionDefaultsSnapshot,
   ToolProgressMode,
   TurnActivitySnapshot,
 } from "../types.js";
@@ -111,6 +112,8 @@ export interface ExtendedAgentBackend extends AgentBackend {
     pendingPermissions: number;
   };
   getSessionInfo?(chatId: string): SessionInfo | undefined;
+  /** Truthful in-memory session selections for `/status` (no ACP calls). */
+  getSessionDefaults?(chatId: string): SessionDefaultsSnapshot;
 }
 
 export interface ExtendedChannelAdapter extends ChannelAdapter {
@@ -959,8 +962,12 @@ export class GatewayRouter {
         existing?.cwd ??
         this.config.channelDefaultCwds?.[channelGroup as ChannelName] ??
         this.config.defaultCwd,
-      model: existing?.model ?? this.config.defaultModel,
-      effort: existing?.effort ?? this.config.defaultEffort,
+      // Only an explicit chat choice is persisted. Deployment defaults stay in
+      // config and are resolved by the backend when a new ACP session is
+      // created, so a hot-reload to blank/`agy` is not overridden by a stale
+      // value copied into the session record.
+      model: existing?.model,
+      effort: existing?.effort,
       mode: existing?.mode,
       approvalMode: existing?.approvalMode ?? this.getChatApprovalMode(chatId),
       busyMode: existing?.busyMode ?? this.getChatBusyMode(chatId),

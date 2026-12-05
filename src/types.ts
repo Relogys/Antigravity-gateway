@@ -181,6 +181,31 @@ export interface SessionInfo {
   updatedAt: number;
 }
 
+/** How a session setting is known: reported by AGY, requested as a preference/override, or not yet known. */
+export type SessionSettingSource =
+  | "reported"
+  | "preferred"
+  | "explicit"
+  | "inherited"
+  | "unknown";
+
+export interface SessionSettingSnapshot {
+  value?: string;
+  source: SessionSettingSource;
+}
+
+/**
+ * In-memory truth for `/status`: current values AGY actually reported plus the
+ * gateway's requested preference. Never persisted into `state.json`, so a
+ * restart or `/new` cannot present stale metadata as an effective setting.
+ */
+export interface SessionDefaultsSnapshot {
+  live: boolean;
+  model: SessionSettingSnapshot;
+  effort: SessionSettingSnapshot;
+  mode: SessionSettingSnapshot;
+}
+
 export interface BoundChannelRecord {
   channel: string;
   groupName: string;

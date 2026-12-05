@@ -732,7 +732,12 @@ export class AgyAcpClient {
     return res;
   }
 
-  async loadSession(sessionId: string, cwd: string): Promise<void> {
+  /**
+   * Loads an existing ACP session and returns whatever current metadata the
+   * server supplies. `agy acp` may omit it; callers must treat absent values as
+   * "not yet reported" instead of assuming a selection.
+   */
+  async loadSession(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void> {
     const conn = await this.ensureStarted();
     const normalizedCwd = normalizeAcpCwd(cwd);
     this.replayingSessions.add(sessionId);
@@ -744,7 +749,9 @@ export class AgyAcpClient {
       })) as unknown as Partial<NewSessionInfo> | void;
       if (res && typeof res === "object") {
         this.cacheSessionMetadata({ sessionId, ...res });
+        return res;
       }
+      return undefined;
     } finally {
       this.replayingSessions.delete(sessionId);
     }
@@ -798,7 +805,7 @@ export class AgyAcpClient {
     sessionId: string,
     configId: string,
     value: string,
-  ): Promise<void> {
+  ): Promise<SessionConfigOption[] | void> {
     const conn = await this.ensureStarted();
     const res = (await conn.agent.request(
       acp.methods.agent.session.setConfigOption,
@@ -810,7 +817,9 @@ export class AgyAcpClient {
     )) as unknown as { configOptions?: SessionConfigOption[] } | void;
     if (res && Array.isArray(res.configOptions)) {
       this.cacheSessionMetadata({ sessionId, configOptions: res.configOptions });
+      return res.configOptions;
     }
+    return undefined;
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {

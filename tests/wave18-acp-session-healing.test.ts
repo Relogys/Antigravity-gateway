@@ -522,7 +522,9 @@ describe("Wave 18 stale session healing in setModel, setEffort, setMode, setConf
     const root = createTempDir();
     const dataDir = path.join(root, "data");
     const client = new HealingMockAcpClient();
-    const config = makeConfig(dataDir, root, { DEFAULT_MODEL: "gemini-4-neon" });
+    // Deployment defaults are applied once at session creation, not on every
+    // turn; drive the per-turn config path with an explicit chat override.
+    const config = makeConfig(dataDir, root);
     const backend = new AgyAgentBackend(config, { client });
     const store = new GatewayStore(dataDir);
     await store.load();
@@ -559,6 +561,7 @@ describe("Wave 18 stale session healing in setModel, setEffort, setMode, setConf
       timestamp: Date.now(),
     });
 
+    await router.handleInbound(msg("/model gemini-4-neon"));
     await router.handleInbound(msg("first"));
     expect(store.getSession("telegram::chat-sync-err")?.sessionId).toBe("fresh-1");
 

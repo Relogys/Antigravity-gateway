@@ -11,7 +11,9 @@ import type {
   ApprovalMode,
   ConfigApplyStatus,
   ModelCatalogEntry,
+  SessionDefaultsSnapshot,
   SessionInfo,
+  SessionSettingSnapshot,
 } from "../../types.js";
 import {
   formatUptime,
@@ -103,6 +105,70 @@ function configReply(noun: string, value: string, status: ConfigApplyStatus | vo
     return `⚠️ Couldn't apply ${noun.toLowerCase()} ${value} to the live session; saved for the next one.`;
   }
   return `${noun} set to: ${value}`;
+}
+
+/**
+ * `/status` must distinguish a confirmed ACP value from a requested preference
+ * or an inherited AGY default. Only `reported` is shown unqualified.
+ */
+function describeSessionSetting(setting: SessionSettingSnapshot): string {
+  switch (setting.source) {
+    case "reported":
+      return setting.value ?? "not yet reported";
+    case "preferred":
+      return `${setting.value ?? "not yet reported"} (preferred; not yet reported)`;
+    case "explicit":
+      return `${setting.value ?? "not yet reported"} (configured; not yet reported)`;
+    case "inherited":
+      return "AGY default (inherited; not yet reported)";
+    default:
+      return "not yet reported";
+  }
+}
+
+/**
+ * A persisted override still matters when the backend has no confirmed report
+ * yet; a confirmed/reported value always wins over the stored hint.
+ */
+function mergeStoredSetting(
+  setting: SessionSettingSnapshot | undefined,
+  storedValue: string | undefined,
+): SessionSettingSnapshot {
+  if (setting?.source === "reported" || setting?.source === "explicit") {
+    return setting;
+  }
+  if (storedValue) {
+    return { value: storedValue, source: "explicit" };
+  }
+  return setting ?? { source: "unknown" };
+}
+
+function formatDefaultsLine(
+  defaults: SessionDefaultsSnapshot,
+  stored: SessionInfo | undefined,
+): string {
+  // A stored session id without a live backend state means the gateway has not
+  // loaded/reported it yet: do not claim a pre-session preference.
+  const unreportedStoredSession = !defaults.live && Boolean(stored?.sessionId);
+  const normalize = (
+    setting: SessionSettingSnapshot | undefined,
+    storedValue: string | undefined,
+  ): SessionSettingSnapshot => {
+    const merged = mergeStoredSetting(setting, storedValue);
+    if (
+      unreportedStoredSession &&
+      merged.source !== "reported" &&
+      merged.source !== "explicit"
+    ) {
+      return { source: "unknown" };
+    }
+    return merged;
+  };
+  return [
+    `Model: ${describeSessionSetting(normalize(defaults.model, stored?.model))}`,
+    `Effort: ${describeSessionSetting(normalize(defaults.effort, stored?.effort))}`,
+    `Mode: ${describeSessionSetting(normalize(defaults.mode, stored?.mode))}`,
+  ].join(" | ");
 }
 
 /**
@@ -235,12 +301,16 @@ export async function handleSessionCommand(
     case "status": {
       const stored = ctx.store.getSession(chatId);
       const live = ctx.backend.getSessionInfo?.(chatId);
+      const defaults = ctx.backend.getSessionDefaults?.(chatId);
       const sessionId = live?.sessionId || stored?.sessionId || "(none)";
-      const model =
+      const legacyModel =
         live?.model || stored?.model || ctx.config.defaultModel || "default";
-      const effort =
+      const legacyEffort =
         live?.effort || stored?.effort || ctx.config.defaultEffort || "default";
-      const mode = live?.mode || stored?.mode || "default";
+      const legacyMode = live?.mode || stored?.mode || "default";
+      const settingsLine = defaults
+        ? formatDefaultsLine(defaults, stored)
+        : `Model: ${legacyModel} | Effort: ${legacyEffort} | Mode: ${legacyMode}`;
       const cwd = live?.cwd || stored?.cwd || ctx.config.defaultCwd;
       const queueLen = ctx.getQueue().length;
       const pendingPerm = ctx.getPendingPermission();
@@ -252,7 +322,7 @@ export async function handleSessionCommand(
           `Turn: ${busy ? "busy" : "idle"} | Queue: ${queueLen}`,
           `Session: ${sessionId === "(none)" ? "(none)" : sessionId.slice(0, 12)}`,
           stored?.title ? `Title: ${stored.title}` : undefined,
-          `Model: ${model} | Effort: ${effort} | Mode: ${mode}`,
+          settingsLine,
           `Approvals: ${ctx.getApprovalMode()} | Busy policy: ${ctx.getBusyMode()}`,
           `CWD: ${cwd}`,
           `Active loops: ${snap.activeLoops}${pendingPerm ? ` | Pending approval: ${pendingPerm.title}` : ""}`,
