@@ -73,6 +73,46 @@ describe("daemon startup", () => {
   }, 10_000);
 });
 
+describe("daemon command help", () => {
+  const cases = [
+    { command: "start", flag: "--help", usage: "agygw start [--foreground]" },
+    { command: "start", flag: "-h", usage: "agygw start [--foreground]" },
+    { command: "stop", flag: "--help", usage: "agygw stop" },
+    { command: "stop", flag: "-h", usage: "agygw stop" },
+    { command: "restart", flag: "--help", usage: "agygw restart [--foreground]" },
+    { command: "restart", flag: "-h", usage: "agygw restart [--foreground]" },
+  ];
+
+  it.each(cases)("prints $command usage for $flag without touching the PID file", async ({ command, flag, usage }) => {
+    const cwd = await createTempDir();
+    const dataDir = path.join(cwd, "synthetic-data");
+    await fsp.mkdir(dataDir);
+    const pidFile = path.join(dataDir, "gateway.pid");
+    // Malformed on purpose: any PID read/stop logic would change or report it.
+    await fsp.writeFile(pidFile, "not-a-pid");
+
+    // Stage the CLI without a daemon entry, so even a regression cannot start a gateway.
+    const packageDir = path.join(cwd, "package");
+    const sourceRoot = path.resolve(import.meta.dirname, "..");
+    await fsp.mkdir(packageDir);
+    await fsp.cp(path.join(sourceRoot, "src"), path.join(packageDir, "src"), { recursive: true });
+    await fsp.symlink(path.join(sourceRoot, "node_modules"), path.join(packageDir, "node_modules"), "junction");
+    await fsp.writeFile(path.join(packageDir, "package.json"), '{"type":"module"}');
+    const env = { ...process.env, DATA_DIR: dataDir, LOG_DIR: path.join(cwd, "logs") };
+
+    const output = execFileSync(process.execPath, [
+      createRequire(import.meta.url).resolve("tsx/cli"),
+      path.join(packageDir, "src", "cli.ts"),
+      command, flag,
+    ], { cwd, env, encoding: "utf8", timeout: 8_000 });
+
+    expect(output).toContain(`Usage:`);
+    expect(output).toContain(usage);
+    expect(output).not.toContain("not running");
+    expect(await fsp.readFile(pidFile, "utf8")).toBe("not-a-pid");
+  }, 10_000);
+});
+
 describe("redactSecrets", () => {
   it("redacts bearer tokens", () => {
     const out = redactSecrets(
