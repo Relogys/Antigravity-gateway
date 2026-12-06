@@ -1065,6 +1065,7 @@ async function runImportCommand(args: string[], dataDir: string): Promise<number
 async function runStartCommand(
   rest: string[],
   dataDir: string,
+  launchEnv: NodeJS.ProcessEnv,
   logDir?: string,
 ): Promise<number> {
   const foreground = rest.includes("--foreground") || rest.includes("-f");
@@ -1090,7 +1091,8 @@ async function runStartCommand(
     console.log(`Starting gateway in foreground (${paths.distEntry}). Press Ctrl+C to stop.`);
     return await new Promise<number>((resolve) => {
       const child = spawn(process.execPath, [paths.distEntry], {
-        cwd: REPO_ROOT,
+        cwd: process.cwd(),
+        env: launchEnv,
         stdio: "inherit",
       });
       child.on("error", (err) => {
@@ -1117,7 +1119,8 @@ async function runStartCommand(
   let child: ChildProcess;
   try {
     child = spawn(process.execPath, [paths.distEntry], {
-      cwd: REPO_ROOT,
+      cwd: process.cwd(),
+      env: launchEnv,
       detached: true,
       windowsHide: true,
       stdio: ["ignore", logFd, logFd],
@@ -1273,13 +1276,14 @@ async function runStopCommand(dataDir: string, logDir?: string): Promise<number>
 async function runRestartCommand(
   rest: string[],
   dataDir: string,
+  launchEnv: NodeJS.ProcessEnv,
   logDir?: string,
 ): Promise<number> {
   const stopCode = await runStopCommand(dataDir, logDir);
   if (stopCode !== 0) {
     return stopCode;
   }
-  return await runStartCommand(rest, dataDir, logDir);
+  return await runStartCommand(rest, dataDir, launchEnv, logDir);
 }
 
 function parseTailLines(args: string[]): number {
@@ -1390,6 +1394,8 @@ async function main(): Promise<void> {
     process.exitCode = await runInitCommand(args.slice(1));
     return;
   }
+  // The daemon reloads dotenv itself; pass only the original shell environment.
+  const launchEnv = { ...process.env };
   const info = getSafeEnvPaths();
 
   let exitCode = 0;
@@ -1433,13 +1439,13 @@ async function main(): Promise<void> {
       exitCode = await runWeixinLoginCommand(args.slice(1));
       break;
     case "start":
-      exitCode = await runStartCommand(args.slice(1), info.dataDir, info.logDir);
+      exitCode = await runStartCommand(args.slice(1), info.dataDir, launchEnv, info.logDir);
       break;
     case "stop":
       exitCode = await runStopCommand(info.dataDir, info.logDir);
       break;
     case "restart":
-      exitCode = await runRestartCommand(args.slice(1), info.dataDir, info.logDir);
+      exitCode = await runRestartCommand(args.slice(1), info.dataDir, launchEnv, info.logDir);
       break;
     case "logs":
       exitCode = runLogsCommand(args.slice(1), info.dataDir, info.logDir);
