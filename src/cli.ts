@@ -1404,6 +1404,10 @@ async function main(): Promise<void> {
     console.log(LOGS_USAGE);
     return;
   }
+  if (cmd === "doctor" && args.slice(1).some((arg) => arg === "--help" || arg === "-h")) {
+    console.log("Usage: agygw doctor [--json] [--probe-acp]");
+    return;
+  }
   if (cmd === "init" || cmd === "setup") {
     // The wizard reads its own target file, which can differ from ./.env.
     process.exitCode = await runInitCommand(args.slice(1));
