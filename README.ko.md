@@ -229,7 +229,7 @@ flowchart LR
 SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bolt`, `@larksuiteoapi/node-sdk`, `dingtalk-stream`). 나머지 16개는 Node 기본 `fetch`, `WebSocket`, `net`/`tls`, `crypto`로 만든 의존성 없는 어댑터입니다.
 
 > [!NOTE]
-> `weixin`은 **개인 WeChat**이며, Tencent iLink Bot API(Tencent 공식 `openclaw-weixin` 플러그인과 같은 백엔드)로 연결합니다. `pnpm cli weixin-login`을 실행하고 WeChat으로 QR 코드를 스캔하세요. **DM만 지원**합니다. iLink 봇 계정은 일반 그룹 메시지를 받지 못합니다. 기업용 WeCom(企业微信) 앱에는 `wecom`을 사용하세요.
+> `weixin`은 **개인 WeChat**이며, Tencent iLink Bot API(Tencent 공식 `openclaw-weixin` 플러그인과 같은 백엔드)로 연결합니다. `agygw weixin-login --save`를 실행하고 WeChat으로 QR 코드를 스캔하세요. **DM만 지원**합니다. iLink 봇 계정은 일반 그룹 메시지를 받지 못합니다. 기업용 WeCom(企业微信) 앱에는 `wecom`을 사용하세요.
 
 > [!TIP]
 > 처음이라면 **Telegram이 가장 빠릅니다**: 봇 토큰 하나면 되고 공개 도메인이 필요 없습니다. 모든 플랫폼의 설정 방법은 **[docs/QUICKSTART.md](docs/QUICKSTART.md)** 에 있습니다.
@@ -240,7 +240,7 @@ SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bo
 
 ## 🚀 빠른 시작
 
-**필요한 것:** Node.js **22 이상**(24 권장), `pnpm`(`corepack enable pnpm`), `PATH`에 있고 인증을 마친 Antigravity CLI `agy`(`agy --version`. `agy`가 지원하는 어떤 로그인이든 가능. [규정 준수](#compliance) 참고), 그리고 최소 한 채널의 자격 증명.
+**필요한 것:** Node.js **22 이상**(24 권장), `npm`(소스 빌드 시에만 `pnpm` 필요, `corepack enable pnpm`), 인증을 마친 Antigravity CLI `agy`(`agy --version`. `agy`가 지원하는 어떤 로그인이든 가능하며 `PATH`에 없으면 `.env`의 `AGY_BIN`에 절대 경로 지정. [규정 준수](#compliance) 참고), 그리고 최소 한 채널의 자격 증명.
 
 ### 🤖 AI 에이전트에게 배포 맡기기
 
@@ -251,44 +251,20 @@ SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bo
 이 컴퓨터에 Antigravity Gateway(https://github.com/Relogys/Antigravity-gateway)를 배포해 줘.
 
 1. 작업 전에 README.ko.md(특히 "서비스 약관 및 규정 준수" 섹션)와 docs/QUICKSTART.md를 읽고 그대로 따라 줘.
-2. 사전 요구 사항을 확인해 줘: Node.js 22 이상(24 권장), pnpm(없으면 `corepack enable pnpm`), PATH에 있는 공식 Antigravity CLI `agy`(`agy --version`). `agy`에 로그인되어 있지 않으면 내가 직접 `agy`를 한 번 실행해 로그인하도록 안내해 줘. 그 자격 증명을 읽거나 복사하거나 옮기지 마.
-3. 저장소를 클론하고 `pnpm install`과 `pnpm build`를 실행해 줘.
-4. 어떤 채팅 플랫폼을 쓸지(잘 모르겠으면 Telegram 제안)와 그 플랫폼의 자격 증명을 나에게 물어봐 줘. `.env.example`을 바탕으로 `.env`에만 기록하고, `.env`를 커밋하거나 비밀 값을 출력하지 마.
-5. 단일 사용자로 안전하게 유지해 줘: `ALLOWED_SENDERS`(또는 페어링)로 나만 대화할 수 있게 하고, `APPROVAL_MODE=interactive`를 유지하고, 모든 포트를 127.0.0.1에 바인딩한 채로 두고, `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`은 설정하지 마.
+2. 사전 요구 사항을 확인해 줘: Node.js 22 이상(24 권장), npm(소스 설치라면 pnpm도 확인, 없으면 `corepack enable pnpm`), 공식 Antigravity CLI `agy`(`agy --version`, PATH에 없으면 절대 경로를 쓰고 `.env`에 `AGY_BIN` 설정). `agy`에 로그인되어 있지 않으면 내가 직접 `agy`를 한 번 실행해 로그인하도록 안내해 줘. 그 자격 증명을 읽거나 복사하거나 옮기지 마.
+3. 소스 설치라면 저장소를 클론하고 `pnpm install && pnpm build && npm link`를 실행해 줘(또는 공식 v0.4.5 릴리스 태그에서 설치하고 `agygw --help`로 확인).
+4. 어떤 채팅 플랫폼을 쓸지(잘 모르겠으면 Telegram 제안)와 그 플랫폼의 자격 증명을 나에게 물어봐 줘. 인스턴스 디렉터리의 `.env`에만 기록하고, `.env`를 커밋하거나 비밀 값을 출력하지 마.
+5. 단일 사용자로 안전하게 유지해 줘: `ALLOWED_SENDERS`(또는 대화형 페어링용 빈 허용 목록)로 나만 대화할 수 있게 하고, `APPROVAL_MODE=interactive`를 유지하고, 모든 포트를 127.0.0.1에 바인딩한 채로 두고, `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`은 설정하지 마.
 6. `agy`를 수정하지 말고, 모델 API나 프록시 API를 추가하지 말고, 내 계정을 다른 사람과 공유하지 마.
-7. `pnpm cli doctor`를 실행해 지적된 문제를 고친 뒤 `pnpm cli start`와 `pnpm cli logs -n 120`을 실행해 줘.
-8. 첫 메시지 보내는 법과 페어링 코드 승인 방법을 알려 주고, 자동 시작(`pnpm cli service install`)이 필요한지 물어봐 줘.
+7. 인스턴스 디렉터리에서 `agygw doctor`를 실행해 지적된 문제를 고쳐 줘. 소스 설치는 저장소 루트에서 `agygw start`와 `agygw logs -n 120`을 실행하고, 릴리스 설치는(`agygw start`가 패키지 루트를 작업 디렉터리로 삼아 하위 프로세스를 띄우므로) 인스턴스 디렉터리에서 포그라운드로 `node "$(npm root -g)/antigravity-gateway/dist/index.js"`(PowerShell: `node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')`)를 실행해 줘.
+8. 첫 메시지 보내는 법과 `agygw pair`로 승인하는 방법을 알려 주고, (소스 설치인 경우에만) 자동 시작(`agygw service install`)이 필요한지 물어봐 줘.
 ```
 
-### 소스에서 설치
+### 1단계 — `agygw` 설치 후 `agygw --help`로 확인
 
-```bash
-git clone https://github.com/Relogys/Antigravity-gateway.git
-cd Antigravity-gateway
+**릴리스에서 설치(`v0.4.5` 태그에 고정된 설치 스크립트):**
 
-pnpm setup          # interactive wizard: pick channels, write .env
-pnpm build          # compile once
-pnpm cli doctor     # check Node, agy, channels, allowlist and ports
-pnpm cli start      # start the background daemon
-pnpm cli logs -n 120
-```
-
-<details>
-<summary>수동으로 설정하고 싶다면</summary>
-
-```bash
-pnpm install
-cp .env.example .env      # PowerShell: Copy-Item .env.example .env
-# fill in ONE channel in .env
-pnpm build && pnpm cli doctor && pnpm cli start
-```
-
-개발 중 핫 리로드가 필요하면 `pnpm dev`를 사용하세요.
-</details>
-
-### 릴리스에서 설치(태그에 고정된 설치 스크립트)
-
-설치 스크립트는 GitHub Releases에서 릴리스 tarball과 `SHA256SUMS.txt`를 내려받아 tarball의 SHA-256 체크섬을 검증한 뒤 `npm install -g`를 실행합니다. 이 체크섬은 tarball만 검증하며 설치 스크립트 자체는 검증하지 않습니다. 따라서 설치 스크립트는 `main`이 아닌 릴리스 태그에서 내려받고, 내용을 확인한 뒤 실행하세요.
+설치 스크립트는 `v0.4.4`보다 새로운 최신 안정 릴리스를 요구하며(`v0.4.4`에는 `agygw`가 없습니다. `--version`은 최신 안정 버전이 해당 태그와 일치하는지만 확인하며 구버전 설치에는 사용할 수 없습니다), 공식 GitHub Releases API가 게시한 `asset.digest`로 SHA-256 체크섬을 검증한 뒤 `npm install -g`를 실행합니다. 다운로드는 기본적으로 `fastgit.akare.space` 미러를 먼저 시도한 뒤 GitHub로 폴백하며, `AGYGW_RELEASE_MIRRORS`에는 최대 3개의 미러 주소 또는 `off`를 지정할 수 있습니다. 스크립트는 `PATH`를 수정하거나 서비스를 시작하지 않습니다. 체크섬은 tarball만 검증하고 설치 스크립트 자체는 검증하지 않으므로, `main`이 아닌 릴리스 태그에서 내려받아 내용을 확인한 뒤 실행하세요:
 
 ```bash
 # macOS / Linux: 릴리스 태그에서 내려받아 확인한 뒤 실행
@@ -304,16 +280,83 @@ notepad .\install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 ```
 
-전역 명령어는 `antigravity-gateway`입니다(`antigravity-gateway init`, `antigravity-gateway doctor`, `antigravity-gateway service install` 등). `.env`가 있는 디렉터리에서 실행하세요.
+**소스에서 설치:**
 
-### 첫 메시지
+```bash
+git clone https://github.com/Relogys/Antigravity-gateway.git
+cd Antigravity-gateway
+pnpm install && pnpm build && npm link   # 최초 1회: dist/ 빌드 후 agygw를 PATH에 연결
+```
 
-1. 봇에게 DM을 보냅니다. 허용 목록이 비어 있으면 **8자리 페어링 코드**로 답합니다.
-2. 내 컴퓨터에서 승인합니다: `pnpm cli pair approve <CODE>`.
-3. 평소처럼 대화합니다. `agy`가 작업하는 동안 메시지는 읽음 처리되고 👀 반응이 붙으며, 끝나면 👍(오류 시 👎)로 바뀝니다.
+아무 디렉터리에서나 명령어를 확인합니다:
+
+```bash
+agygw --help
+```
+
+### 2단계 — 인스턴스 디렉터리에서 `agy` 로그인, 채널 설정 및 시작
+
+릴리스 설치는 전용 인스턴스 디렉터리를 만들어 이동하고(`mkdir my-gateway && cd my-gateway`), 소스 빌드는 **저장소 루트에 그대로 머뭅니다**.
+
+```bash
+agy --version
+agy                 # 한 번 대화형으로 실행해 로그인(PATH에 없으면 절대 경로를 쓰고 .env에 AGY_BIN 설정)
+agygw init          # 대화형 마법사: 채널 선택 후 ./.env 작성(페어링 체험 시 허용 목록은 비워 둠)
+agygw doctor        # Node, agy, 채널, 허용 목록, 포트 점검
+```
+
+`agygw init`, `agygw doctor`, `agygw pair`는 현재 디렉터리의 `./.env`를 읽지만, `agygw start`는 항상 패키지 루트(`REPO_ROOT`)를 작업 디렉터리로 삼아 하위 프로세스를 시작합니다. 설치 방식에 맞춰 시작하세요:
+
+- **소스 빌드(저장소 루트에서 실행):**
+  ```bash
+  agygw start
+  agygw logs -n 120
+  ```
+- **릴리스 설치(인스턴스 디렉터리에서 포그라운드 실행, 중지는 Ctrl+C, 같은 디렉터리의 두 번째 터미널에서 `agygw pair` 실행):**
+  ```bash
+  # macOS / Linux
+  node "$(npm root -g)/antigravity-gateway/dist/index.js"
+  ```
+  ```powershell
+  # Windows (PowerShell)
+  node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')
+  ```
+
+<details>
+<summary>수동으로 설정하고 싶다면(소스 빌드)</summary>
+
+```bash
+cp .env.example .env      # PowerShell: Copy-Item .env.example .env
+# .env에 채널 하나의 자격 증명을 입력
+agygw doctor && agygw start
+```
+
+개발 중 핫 리로드가 필요하면 `pnpm dev`를 사용하세요.
+</details>
 
 > [!NOTE]
-> `agy`가 인증되지 않았다면 게이트웨이는 시작되지만 답하지 않습니다. 터미널에서 `agy`를 한 번 실행해 로그인하거나 `GEMINI_API_KEY`를 설정하세요.
+> `agy`가 인증되지 않았다면 게이트웨이는 시작되지만 답하지 않습니다. 터미널에서 `agy`를 한 번 실행해 로그인하거나 `GEMINI_API_KEY`를 설정하세요(이 모드에서는 `/usage` 할당량 조회가 비활성화됩니다).
+
+### 3단계 — 첫 DM 전송 → `agygw pair` 승인 → 첫 답장 받기
+
+1. 봇에게 **DM**을 보냅니다. 허용 목록이 비어 있으면 대기 중인 페어링 요청이 등록됩니다(답장에는 기존 8자리 코드가 함께 오지만 아직 `agy`로 전달되지 않습니다).
+2. **같은 인스턴스 디렉터리**의 대화형 터미널(TTY)에서 다음을 실행합니다:
+   ```bash
+   agygw pair
+   ```
+   페어링 코드 대신 `N) <신원> | expires in Xm` 형식으로 대기 중인 요청을 보여 줍니다. 번호를 고르고 `y` 또는 `yes`를 입력해 승인합니다(Enter는 취소, TTY가 없으면 `agygw pair approve <CODE>`를 쓰라고 안내합니다).
+3. 메시지를 한 번 더 보내면 `agy`의 첫 실제 답장을 받습니다(작업 중에는 읽음 처리 및 👀 반응, 완료 시 👍, 오류 시 👎). 전체 흐름은 `docs/QUICKSTART.md`의 **[Telegram 처음부터 끝까지 따라하기](docs/QUICKSTART.md#telegram-first-reply)**를 참고하세요.
+
+### 채널 선택하기
+
+아래 네 채널은 모두 **공개 도메인이 필요 없습니다**:
+
+| 채널 | 먼저 준비할 것 | 안내 |
+| :--- | :--- | :--- |
+| **개인 WeChat(`weixin`)** | 인스턴스 디렉터리에서 `agygw weixin-login --save`를 실행하고 출력된 QR URL을 WeChat으로 스캔해 승인(Tencent iLink Bot API 기반 개인 WeChat, WeCom 아님, DM 전용 및 선 수신 필수). | [WeChat 단계](docs/QUICKSTART.md#channel-weixin) |
+| **Telegram** | **@BotFather** `/newbot` 토큰 하나면 충분합니다. 허용 목록을 비워 두면 대화형 페어링으로 진행됩니다. | [Telegram 전체 예시](docs/QUICKSTART.md#telegram-first-reply) |
+| **Discord** | Discord Developer Portal의 Bot 토큰, **Message Content Intent** 활성화, `bot` 및 `applications.commands` 두 스코프와 메시지 권한으로 봇 초대(기본값은 DM 전용). | [Discord 단계](docs/QUICKSTART.md#channel-discord) |
+| **iMessage(Photon)** | Spectrum Dashboard의 **Project ID + Project Secret** 및 Apple 핸들 등록. **인바운드 우선 규칙:** 먼저 내 Apple 기기에서 프로젝트 번호로 첫 메시지를 보내야 합니다. | [Photon 단계](docs/QUICKSTART.md#channel-imessage) |
 
 ---
 
@@ -352,7 +395,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 - 예약 루프는 별도 세션에서 실행되어 채팅 기록이나 작업 디렉터리를 건드리지 않음
 - AI 토큰을 쓰지 않는 단방향 알림 `/remind`
 - 토큰 0개로 할당량을 확인하는 `/usage`(잔량 부족 경고 포함)
-- 스크립트에서 메시지를 보내는 `pnpm cli send`
+- 스크립트에서 메시지를 보내는 `agygw send`
 - CI 이벤트를 채팅으로 보내는 GitHub Action
 
 </td>
@@ -362,7 +405,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 - PID 잠금과 정상 종료를 지원하는 데몬 CLI
 - launchd, systemd `--user`, 작업 스케줄러를 통한 자동 시작
 - `/healthz`, `/readyz`, `/status`, Prometheus `/metrics` 엔드포인트
-- 비밀값 없는 백업과 이전(`pnpm cli export` / `import`)
+- 비밀값 없는 백업과 이전(`agygw export` / `import`)
 - GHCR의 Docker 이미지(`amd64` + `arm64`)
 - 반쯤 열린 스트림을 다시 연결하는 Photon 하트비트 감시
 
@@ -383,7 +426,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 | 명령어 | 기능 |
 | :--- | :--- |
 | `/stop` | 진행 중인 작업 취소 |
-| `/new [title]` · `/reset` | 새 세션 시작(제목 지정 가능) |
+| `/new [title\|--defaults]` · `/reset [--defaults]` | 새 세션 시작(제목 지정 가능, `--defaults`는 저장된 모델/추론 강도를 지우고 배포 기본값 복원) |
 | `/steer <prompt>` · `/s` | 실행 중인 작업에 지시를 추가(실행 중인 도구는 취소하지 않음) |
 | `/queue [prompt\|list\|clear]` · `/q` | 후속 프롬프트를 대기열에 추가, 목록 보기, 비우기 |
 | `/busy [queue\|interrupt\|steer]` | 작업 중에 온 메시지 처리 방식 선택 |
@@ -395,6 +438,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 | `/channels` | 모든 채널의 연결 상태 |
 | `/usage` | Antigravity 5시간 및 주간 할당량(토큰 0개) |
 | `/sethome` | 이 채팅을 복구용 홈으로 지정 |
+| `/reload` | `.env`를 다시 읽고 지원되는 설정을 즉시 반영(`ADMIN_SENDERS` 설정 시 및 그룹에서는 관리자 전용) |
 | `/whoami` · `/version` · `/help` | 게이트웨이가 보는 나, 버전, 도움말 |
 
 **유휴 상태일 때**
@@ -422,26 +466,29 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.4.5
 ## 🛠️ 관리 CLI
 
 ```bash
-pnpm cli init [--yes] [--channels 1,2]   # setup wizard (alias: pnpm setup)
-pnpm cli start [--foreground]     # start (daemon by default)
-pnpm cli stop | restart           # graceful, PID-verified
-pnpm cli logs -n 200              # tail the gateway log
-pnpm cli status                   # live health + store summary
-pnpm cli doctor [--json] [--probe-acp]   # check Node, agy and every channel
-pnpm cli usage                    # 0-token quota check
-pnpm cli send --channel telegram --to <chatId> "Hi"
-pnpm cli weixin-login [--save]    # 개인 WeChat QR 로그인(WEIXIN_* 출력 또는 저장)
+agygw init [--yes] [--channels 1,2]   # 설정 마법사(별칭: agygw setup)
+agygw start [--foreground]     # 소스 체크아웃 루트에서 시작(기본값은 데몬)
+agygw stop | restart           # 정상 종료 / 재시작(PID 검증)
+agygw logs -n 200              # 게이트웨이 로그 마지막 줄 출력
+agygw status                   # 실시간 상태 + 저장소 요약
+agygw doctor [--json] [--probe-acp]   # Node, agy, 모든 채널 점검
+agygw usage                    # 토큰 0개 할당량 확인
+agygw send --channel telegram --to <chatId> "Hi"
+agygw weixin-login [--save]    # 개인 WeChat QR 로그인(WEIXIN_* 출력 또는 저장)
 
-pnpm cli pair list | clear
-pnpm cli pair approve <CODE>
-pnpm cli pair revoke telegram:<userId>
+agygw pair                     # 대화형 TTY 페어링 메뉴(N) <신원> | expires in Xm)
+agygw pair list | clear
+agygw pair approve <CODE>      # 비 TTY / 스크립트용 코드 승인
+agygw pair revoke telegram:<userId>
 
-pnpm cli export [--out <file>] [--include-auth]
-pnpm cli import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
+agygw export [--out <file>] [--include-auth]
+agygw import <file> [--dry-run] [--overwrite] [--include-auth] [--remap-cwd <from>=<to>]
 
-pnpm cli service install | uninstall | status
-pnpm cli service print --platform darwin|linux   # preview the unit file
+agygw service install | uninstall | status   # 소스 설치에서만 검증됨
+agygw service print --platform darwin|linux  # 서비스 유닛 파일 미리 보기
 ```
+
+`agygw`와 `antigravity-gateway`는 모두 `dist/cli.js`를 가리키며, 기존 `pnpm cli`, `pnpm setup`, `pnpm dev`도 그대로 사용할 수 있습니다(`agygw setup`은 `agygw init`의 별칭입니다).
 
 `export`는 세션, 예약 루프, 워크스페이스 북마크를 버전이 붙은 JSON 번들로 저장합니다. `.env`는 절대 포함하지 않으며, `--include-auth`를 주지 않는 한 허용 목록과 페어링도 포함하지 않습니다. `--remap-cwd`는 다른 컴퓨터나 운영체제로 옮길 때 경로를 바꿔 씁니다.
 
@@ -472,12 +519,17 @@ DEFAULT_EFFORT=
 GEMINI_API_KEY=                # optional; disables /usage reporting
 AGY_PASSTHROUGH_ENV=           # stripped env var names to pass to agy anyway
 
+OUTBOUND_MEDIA_ALLOW_TYPES=    # image,audio,voice,video,file | none(비워 두면 채널이 지원하는 안전 유형 허용)
+OUTBOUND_MEDIA_ALLOW_EXTENSIONS= # 예: .jpg,.png,.pdf 또는 *(비워 두면 내장 안전 확장자 허용 목록 적용 및 실패 시 차단)
+CONFIG_WATCH_ENV=false         # true이면 .env 변경을 감지해 자동 핫 리로드(/reload는 항상 사용 가능)
+CONFIG_WATCH_DEBOUNCE_MS=500   # CONFIG_WATCH_ENV 디바운스 시간(100–30000 ms)
+
 DATA_DIR=./data
 LOG_DIR=
 LOG_LEVEL=info
 ```
 
-모든 허용 목록이 비어 있으면 **모두 거부**하며, DM에는 대신 페어링 코드가 전송됩니다.
+모든 허용 목록이 비어 있으면 **모두 거부**하며, DM은 페어링 요청을 등록합니다. 새로 받은 인바운드 미디어 첨부 파일은 `<DATA_DIR>/inbound-media`에 캐시되어 **24시간 동안 보관**된 뒤 시작 시점과 매일 정리됩니다(발신용 `<DATA_DIR>/media`는 그대로 유지됩니다).
 
 <details>
 <summary><b>채널 자격 증명</b>(각 채널을 켜는 값)</summary>
@@ -503,7 +555,7 @@ LOG_LEVEL=info
 | `signal` | `SIGNAL_API_URL`, `SIGNAL_ACCOUNT` | `SIGNAL_POLL_INTERVAL_MS` |
 | `teams` | `TEAMS_WEBHOOK_SECRET`, **또는** `TEAMS_APP_ID` + `TEAMS_APP_PASSWORD`, **또는** `TEAMS_INCOMING_WEBHOOK_URL` | `TEAMS_TENANT_ID`, `TEAMS_WEBHOOK_*` |
 | `googlechat` | `GOOGLECHAT_WEBHOOK_URL`, `GOOGLECHAT_ACCESS_TOKEN`, `GOOGLECHAT_VERIFICATION_TOKEN` 중 하나 | `GOOGLECHAT_AUDIENCE`(권장), `GOOGLECHAT_WEBHOOK_*` |
-| `weixin` | `WEIXIN_BOT_TOKEN`(`pnpm cli weixin-login`으로 발급) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
+| `weixin` | `WEIXIN_BOT_TOKEN`(`agygw weixin-login`으로 발급) | `WEIXIN_ACCOUNT_ID`, `WEIXIN_ALLOWED_USERS`, `WEIXIN_BASE_URL`, `WEIXIN_CDN_BASE_URL`, `WEIXIN_CHANNEL_VERSION` |
 | `webhook` | `WEBHOOK_ENABLED=true` | `WEBHOOK_TOKEN`, `WEBHOOK_SECRET`, `WEBHOOK_CALLBACK_URL`, `WEBHOOK_FIXED_SENDER`, `WEBHOOK_REPLAY_WINDOW_SEC`, `WEBHOOK_REQUIRE_TIMESTAMP` |
 
 모든 채널은 `<CHANNEL>_ALLOWED_USERS`도 받으며, 이는 `ALLOWED_SENDERS` 및 페어링된 발신자와 합쳐집니다.
@@ -578,11 +630,11 @@ curl -X POST http://127.0.0.1:18791/v1/messages \
 ### 서비스로 실행
 
 ```bash
-pnpm build
-pnpm cli service install     # macOS launchd · Linux systemd --user · Windows Task Scheduler
+pnpm install && pnpm build && npm link   # 소스 설치에서 최초 1회 실행
+agygw service install                    # macOS launchd · Linux systemd --user · Windows Task Scheduler
 ```
 
-스크립트가 더 편하다면 [`scripts/`](scripts/)를 보세요: `install-launchd.sh`, `install-systemd.sh`, `install-task.ps1`, 그리고 충돌 시 백오프하는 감독 스크립트 `start-gateway.sh` / `start-gateway.ps1`(2초→60초 백오프, 5 MB 로그 순환).
+서비스 자동 시작(`agygw service install`)은 **소스 설치에서만 검증되었습니다**(`launchd`, `systemd`, Windows 작업 스케줄러 모두 패키지 루트를 `WorkingDirectory`로 삼고 `systemd`는 `<repoRoot>/.env`를 읽으므로, 릴리스 전역 npm 설치에서는 인스턴스 디렉터리가 아니라 전역 패키지 디렉터리에서 실행됩니다). 스크립트가 더 편하다면 [`scripts/`](scripts/)를 보세요: `install-launchd.sh`, `install-systemd.sh`, `install-task.ps1`, 그리고 충돌 시 백오프하는 감독 스크립트 `start-gateway.sh` / `start-gateway.ps1`(2초→60초 백오프, 5 MB 로그 순환).
 
 ### Docker
 
@@ -590,9 +642,10 @@ pnpm cli service install     # macOS launchd · Linux systemd --user · Windows 
 cp .env.example .env               # fill in at least one channel
 docker compose pull && docker compose up -d     # or: docker compose up -d --build
 curl http://127.0.0.1:18790/healthz
+docker compose exec gateway agygw pair          # 기본적으로 TTY를 할당해 대화형 페어링 메뉴 실행
 ```
 
-이미지: `ghcr.io/relogys/antigravity-gateway`(`latest`와 `vX.Y.Z`, `amd64` + `arm64`). root가 아닌 사용자로 실행되고, `.env`를 읽기 전용으로 읽으며, 상태는 `./data`에 두고, `127.0.0.1:18790`만 공개합니다. `agy`는 포함되어 있지 않습니다: 본인의 `agy` 바이너리와 그 설정 디렉터리를 마운트해 컨테이너 안에서 `agy`가 직접 로그인하고 자격 증명을 읽게 하거나(게이트웨이는 절대 건드리지 않음), 본인의 `GEMINI_API_KEY`를 설정하세요. Linux에서는 먼저 `mkdir -p data && sudo chown -R 1000:1000 data`를 실행하세요. 자세한 내용은 [Docker 가이드](docs/QUICKSTART.md#4-docker--容器部署)를 참고하세요.
+이미지: `ghcr.io/relogys/antigravity-gateway`(`latest`와 `vX.Y.Z`, `amd64` + `arm64`), `/usr/local/bin/agygw` 포함. root가 아닌 사용자로 실행되고, `.env`를 읽기 전용으로 읽으며, 상태는 `./data`에 두고, `127.0.0.1:18790`만 공개합니다. `agy`는 포함되어 있지 않습니다: 본인의 `agy` 바이너리와 그 설정 디렉터리를 마운트해 컨테이너 안에서 `agy`가 직접 로그인하고 자격 증명을 읽게 하거나(게이트웨이는 절대 건드리지 않음), 본인의 `GEMINI_API_KEY`를 설정하세요. Linux에서는 먼저 `mkdir -p data && sudo chown -R 1000:1000 data`를 실행하세요. 자세한 내용은 [Docker 가이드](docs/QUICKSTART.md#4-docker--容器部署)를 참고하세요.
 
 ### GitHub Actions에서 알림 보내기
 
@@ -670,7 +723,7 @@ export function createAdapter(config: GatewayConfig): ChannelAdapter {
 pnpm install
 pnpm dev            # run from source with tsx
 pnpm typecheck
-pnpm test           # vitest, 51 test files
+pnpm test           # vitest, 59 test files
 pnpm probe:acp      # smoke-test the agy ACP connection
 pnpm audit:secrets
 ```
