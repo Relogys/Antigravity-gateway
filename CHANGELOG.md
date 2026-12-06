@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `agygw logs --help` and `agygw logs -h` now print usage without reading the log. `agygw logs` rejects unknown options, malformed or duplicate `-n`/`--lines`/`--tail` values (such as `-n 1garbage`) with usage on stderr and exit code 1, instead of silently printing a different number of lines.
 - `agygw start`, `agygw stop` and `agygw restart` now print usage for `--help` or `-h` without starting or stopping the gateway.
 - `agygw start` and `agygw restart` now launch the gateway in the current instance directory. The gateway reads that instance's `.env` itself; variables set in the caller's environment still take precedence.
+- `agygw logs` no longer drops a complete line when the 1 MiB read window starts immediately after a newline.
 
 ### Documentation
 

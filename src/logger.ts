@@ -59,12 +59,16 @@ export function tailLogFile(logFile: string, lines = 100): string {
     fd = fs.openSync(logFile, "r");
     const window = Math.min(stat.size, TAIL_WINDOW_BYTES);
     const start = stat.size - window;
-    const buffer = Buffer.alloc(window);
-    const bytesRead = fs.readSync(fd, buffer, 0, window, start);
+    // One lookbehind byte tells us whether the window begins exactly after a newline.
+    const lookbehind = start > 0 ? 1 : 0;
+    const buffer = Buffer.alloc(window + lookbehind);
+    const bytesRead = fs.readSync(fd, buffer, 0, window + lookbehind, start - lookbehind);
 
-    let text = buffer.subarray(0, bytesRead).toString("utf8");
-    if (start > 0) {
-      // Drop the first (likely partial) line when we did not reach EOF.
+    const alignedAfterLf = lookbehind === 1 && buffer[0] === 0x0a;
+    const body = buffer.subarray(lookbehind, Math.max(lookbehind, bytesRead));
+    let text = body.toString("utf8");
+    if (start > 0 && !alignedAfterLf) {
+      // Drop the first (partial) line when the window starts mid-line.
       const firstNewline = text.indexOf("\n");
       text = firstNewline === -1 ? "" : text.slice(firstNewline + 1);
     }
