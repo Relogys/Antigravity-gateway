@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -110,6 +110,59 @@ describe("daemon command help", () => {
     expect(output).toContain(usage);
     expect(output).not.toContain("not running");
     expect(await fsp.readFile(pidFile, "utf8")).toBe("not-a-pid");
+  }, 10_000);
+});
+
+describe("logs command options", () => {
+  async function setupLogs(): Promise<{ cwd: string; env: NodeJS.ProcessEnv; cli: string }> {
+    const cwd = await createTempDir();
+    const logDir = path.join(cwd, "logs");
+    await fsp.mkdir(logDir);
+    await fsp.writeFile(path.join(logDir, "gateway.log"), "line-one\nline-two\n");
+    const env: NodeJS.ProcessEnv = { ...process.env, DATA_DIR: path.join(cwd, "data"), LOG_DIR: logDir };
+    const cli = path.join(path.resolve(import.meta.dirname, ".."), "src", "cli.ts");
+    return { cwd, env, cli };
+  }
+
+  function runLogs(ctx: { cwd: string; env: NodeJS.ProcessEnv; cli: string }, args: string[]) {
+    return spawnSync(
+      process.execPath,
+      [createRequire(import.meta.url).resolve("tsx/cli"), ctx.cli, "logs", ...args],
+      { cwd: ctx.cwd, env: ctx.env, encoding: "utf8", timeout: 8_000 },
+    );
+  }
+
+  it.each([["--help"], ["-h"]])("prints usage for logs %s without reading the log", async (flag) => {
+    const ctx = await setupLogs();
+    const result = runLogs(ctx, [flag]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Usage: agygw logs [-n <lines>]");
+    expect(result.stdout).not.toContain("line-one");
+    expect(result.stdout).not.toContain("line-two");
+  }, 10_000);
+
+  it.each([
+    [["-n", "1"], "line-two"],
+    [["--lines=1"], "line-two"],
+  ])("tails with logs %j", async (args, expected) => {
+    const ctx = await setupLogs();
+    const result = runLogs(ctx, args);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trimEnd()).toBe(expected);
+  }, 10_000);
+
+  it.each([
+    [["-n", "1garbage"]],
+    [["-n"]],
+    [["-n", "1", "--lines", "2"]],
+    [["--bogus"]],
+  ])("rejects logs %j with usage and no log content", async (args) => {
+    const ctx = await setupLogs();
+    const result = runLogs(ctx, args);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("Usage: agygw logs [-n <lines>]");
+    expect(result.stdout).not.toContain("line-one");
+    expect(result.stdout).not.toContain("line-two");
   }, 10_000);
 });
 
