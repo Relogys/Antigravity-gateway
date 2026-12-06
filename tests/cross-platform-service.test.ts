@@ -21,6 +21,24 @@ import {
   runServiceCommand,
 } from "../src/service.js";
 
+const { execFileMock } = vi.hoisted(() => {
+  const fn = vi.fn();
+  // Stub only: production wraps execFile with promisify, which honors this custom symbol.
+  // Every call is recorded on the spy and resolves empty; no real process is spawned.
+  (fn as unknown as Record<symbol, unknown>)[Symbol.for("nodejs.util.promisify.custom")] = async (
+    ...args: unknown[]
+  ) => {
+    fn(...args);
+    return { stdout: "", stderr: "" };
+  };
+  return { execFileMock: fn };
+});
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFile: execFileMock };
+});
+
 const tempDirs: string[] = [];
 
 function createTempDir(): string {
@@ -275,5 +293,40 @@ describe("POSIX shell scripts hygiene", () => {
       );
       expect(text.includes("\r\n"), `${rel} must use LF line endings`).toBe(false);
     }
+  });
+});
+
+describe("service help requests never reach service mutations", () => {
+  const cases: [NodeJS.Platform, ...string[]][] = [
+    ["win32", "install", "--help"],
+    ["win32", "install", "-h"],
+    ["win32", "uninstall", "--help"],
+    ["win32", "uninstall", "-h"],
+    ["win32", "status", "--help"],
+    ["win32", "print", "--platform", "darwin", "--help"],
+    ["win32", "help"],
+    ["darwin", "install", "--help"],
+    ["linux", "install", "--help"],
+  ];
+
+  it.each(cases)("on %s, service %s help only prints usage", async (platform, ...args) => {
+    const repoRoot = createTempDir();
+    const homeDir = path.join(repoRoot, "home");
+    const distEntry = path.join(repoRoot, "fixture-entry.js");
+    fs.writeFileSync(distEntry, "");
+    execFileMock.mockClear();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    const exit = await runServiceCommand(args, {
+      platform, homeDir, repoRoot, distEntry,
+      dataDir: path.join(repoRoot, "data"),
+      logFile: path.join(repoRoot, "logs", "gateway.log"),
+    });
+
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(exit).toBe(0);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("agygw service uninstall"));
+    expect(fs.readdirSync(repoRoot)).toEqual(["fixture-entry.js"]);
   });
 });

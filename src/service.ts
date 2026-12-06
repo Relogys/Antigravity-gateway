@@ -242,7 +242,22 @@ function parsePlatformFlag(args: string[]): NodeJS.Platform | undefined {
   return undefined;
 }
 
-function printServiceUsage(): void {
+const SERVICE_SUBCOMMANDS_WITH_HELP_FLAG = new Set(["install", "uninstall", "status", "print"]);
+
+/**
+ * True when the `service` args ask for usage instead of performing an action.
+ * `help`, `-h` and `--help` are honored as the first token; the mutating and
+ * inspecting subcommands also honor `--help`/`-h` anywhere after the subcommand,
+ * so help never reaches a native service helper.
+ */
+export function isServiceHelpRequested(args: readonly string[]): boolean {
+  const sub = (args[0] ?? "").toLowerCase();
+  if (sub === "help" || sub === "-h" || sub === "--help") return true;
+  if (!SERVICE_SUBCOMMANDS_WITH_HELP_FLAG.has(sub)) return false;
+  return args.slice(1).some((arg) => arg === "--help" || arg === "-h");
+}
+
+export function printServiceUsage(): void {
   console.log(`Usage:
   agygw service print [--platform darwin|linux]
                               Print the generated launchd plist or systemd unit (no host changes)
@@ -256,11 +271,12 @@ export async function runServiceCommand(
   args: string[],
   ctx: ServiceCommandContext,
 ): Promise<number> {
-  const sub = (args[0] ?? "status").toLowerCase();
-  if (sub === "help" || sub === "-h" || sub === "--help") {
+  if (isServiceHelpRequested(args)) {
     printServiceUsage();
     return 0;
   }
+
+  const sub = (args[0] ?? "status").toLowerCase();
 
   const platformOverride = parsePlatformFlag(args.slice(1));
   const targetPlatform =

@@ -38,7 +38,12 @@ import {
   readPidMetadata,
   type PidMetadata,
 } from "./pid.js";
-import { resolveServicePaths, runServiceCommand } from "./service.js";
+import {
+  isServiceHelpRequested,
+  printServiceUsage,
+  resolveServicePaths,
+  runServiceCommand,
+} from "./service.js";
 import type { HealthSnapshot } from "./types.js";
 import { runSetupWizard } from "./wizard.js";
 
@@ -1406,6 +1411,10 @@ async function main(): Promise<void> {
   }
   if (cmd === "doctor" && args.slice(1).some((arg) => arg === "--help" || arg === "-h")) {
     console.log("Usage: agygw doctor [--json] [--probe-acp]");
+    return;
+  }
+  if (cmd === "service" && isServiceHelpRequested(args.slice(1))) {
+    printServiceUsage();
     return;
   }
   if (cmd === "init" || cmd === "setup") {
