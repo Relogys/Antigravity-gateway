@@ -62,8 +62,10 @@ describe("daemon startup", () => {
       "start", "--foreground",
     ], { cwd: instance, env, encoding: "utf8", timeout: 8_000 });
 
-    expect(JSON.parse(output.trimEnd().split(/\r?\n/).at(-1)!)).toEqual({
-      cwd: await fsp.realpath(instance),
+    const reported = JSON.parse(output.trimEnd().split(/\r?\n/).at(-1)!);
+    // Windows may report the same directory using an 8.3 short name.
+    expect({ ...reported, cwd: fs.realpathSync.native(reported.cwd) }).toEqual({
+      cwd: fs.realpathSync.native(instance),
       inherited: null,
       loaded: "from-file",
       override: "from-shell",
