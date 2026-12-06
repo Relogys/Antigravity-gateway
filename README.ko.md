@@ -264,7 +264,7 @@ SDK를 쓰는 채널은 5개뿐입니다(`spectrum-ts`, `discord.js`, `@slack/bo
 
 **릴리스에서 설치(`v0.4.5` 태그에 고정된 설치 스크립트):**
 
-설치 스크립트는 `v0.4.4`보다 새로운 최신 안정 릴리스를 요구하며(`v0.4.4`에는 `agygw`가 없습니다. `--version`은 최신 안정 버전이 해당 태그와 일치하는지만 확인하며 구버전 설치에는 사용할 수 없습니다), GitHub Releases의 `SHA256SUMS.txt`로 SHA-256 체크섬을 검증한 뒤 `npm install -g`를 실행합니다. 다운로드는 기본적으로 `fastgit.akare.space` 미러를 먼저 시도한 뒤 GitHub로 폴백하며, `AGYGW_RELEASE_MIRRORS`에는 최대 3개의 미러 주소 또는 `off`를 지정할 수 있습니다. 스크립트는 `PATH`를 수정하거나 서비스를 시작하지 않습니다. 체크섬은 tarball만 검증하고 설치 스크립트 자체는 검증하지 않으므로, `main`이 아닌 릴리스 태그에서 내려받아 내용을 확인한 뒤 실행하세요:
+설치 스크립트는 `v0.4.4`보다 새로운 최신 안정 릴리스를 요구하며(`v0.4.4`에는 `agygw`가 없습니다. `--version`은 최신 안정 버전이 해당 태그와 일치하는지만 확인하며 구버전 설치에는 사용할 수 없습니다), 공식 GitHub Releases API가 게시한 `asset.digest`로 SHA-256 체크섬을 검증한 뒤 `npm install -g`를 실행합니다. 다운로드는 기본적으로 `fastgit.akare.space` 미러를 먼저 시도한 뒤 GitHub로 폴백하며, `AGYGW_RELEASE_MIRRORS`에는 최대 3개의 미러 주소 또는 `off`를 지정할 수 있습니다. 스크립트는 `PATH`를 수정하거나 서비스를 시작하지 않습니다. 체크섬은 tarball만 검증하고 설치 스크립트 자체는 검증하지 않으므로, `main`이 아닌 릴리스 태그에서 내려받아 내용을 확인한 뒤 실행하세요:
 
 ```bash
 # macOS / Linux: 릴리스 태그에서 내려받아 확인한 뒤 실행
