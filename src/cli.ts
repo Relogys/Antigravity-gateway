@@ -1286,29 +1286,33 @@ async function runRestartCommand(
   return await runStartCommand(rest, dataDir, launchEnv, logDir);
 }
 
-function parseTailLines(args: string[]): number {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    const value =
-      arg === "-n" || arg === "--lines" || arg === "--tail"
-        ? args[i + 1]
-        : arg.startsWith("-n=")
-          ? arg.slice(3)
-          : undefined;
-    if (value === undefined) {
-      continue;
-    }
-    const parsed = Number.parseInt(value, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
+const LOGS_USAGE = "Usage: agygw logs [-n <lines>]";
+
+/** Returns the requested line count, or null for any unknown, malformed, or duplicate argument. */
+function parseTailLines(args: string[]): number | null {
+  const [arg, next] = args;
+  if (arg === undefined) {
+    return CLI_DEFAULT_TAIL_LINES;
   }
-  return CLI_DEFAULT_TAIL_LINES;
+  const equals = arg.indexOf("=");
+  const flag = equals < 0 ? arg : arg.slice(0, equals);
+  const value = equals < 0 ? next : arg.slice(equals + 1);
+  if ((flag !== "-n" && flag !== "--lines" && flag !== "--tail") ||
+      args.length !== (equals < 0 ? 2 : 1) || !value || /[^0-9]/.test(value)) {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 function runLogsCommand(args: string[], dataDir: string, logDir?: string): number {
+  const tailLines = parseTailLines(args);
+  if (tailLines === null) {
+    console.error(`Invalid logs arguments.\n${LOGS_USAGE}`);
+    return 1;
+  }
   const paths = resolveDaemonPaths(dataDir, { logDir });
-  const content = tailLogFile(paths.logFile, parseTailLines(args));
+  const content = tailLogFile(paths.logFile, tailLines);
   if (!content) {
     console.log(`No log output at ${paths.logFile} yet.`);
     return 0;
@@ -1394,6 +1398,10 @@ async function main(): Promise<void> {
     args.slice(1).some((arg) => arg === "--help" || arg === "-h")
   ) {
     console.log(`Usage: agygw ${cmd}${cmd === "stop" ? "" : " [--foreground]"}`);
+    return;
+  }
+  if (cmd === "logs" && args.slice(1).some((arg) => arg === "--help" || arg === "-h")) {
+    console.log(LOGS_USAGE);
     return;
   }
   if (cmd === "init" || cmd === "setup") {
