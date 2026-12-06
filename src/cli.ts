@@ -1389,6 +1389,13 @@ function hasPairingInstanceContext(dataDir: string): boolean {
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] ?? "help").toLowerCase();
+  if (
+    (cmd === "start" || cmd === "stop" || cmd === "restart") &&
+    args.slice(1).some((arg) => arg === "--help" || arg === "-h")
+  ) {
+    console.log(`Usage: agygw ${cmd}${cmd === "stop" ? "" : " [--foreground]"}`);
+    return;
+  }
   if (cmd === "init" || cmd === "setup") {
     // The wizard reads its own target file, which can differ from ./.env.
     process.exitCode = await runInitCommand(args.slice(1));
