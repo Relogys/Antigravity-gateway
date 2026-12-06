@@ -263,7 +263,7 @@ Deploy Antigravity Gateway (https://github.com/Relogys/Antigravity-gateway) on t
 
 **From a release (installer pinned to `v0.4.5`):**
 
-The installer requires a latest stable release newer than `v0.4.4` (`v0.4.4` does not include `agygw`; `--version` only verifies that the latest stable release matches that tag and cannot install older releases). It downloads the release tarball (trying `fastgit.akare.space` first, then falling back to GitHub; `AGYGW_RELEASE_MIRRORS` accepts up to 3 mirror URLs or `off` for GitHub-only), verifies its SHA-256 against `SHA256SUMS.txt` from GitHub Releases, and runs `npm install -g` without modifying `PATH` or starting a service. That checksum covers the tarball only, not the installer script itself — download the installer from a release tag (never `main`), read it, and only then run it:
+The installer requires a latest stable release newer than `v0.4.4` (`v0.4.4` does not include `agygw`; `--version` only verifies that the latest stable release matches that tag and cannot install older releases). It downloads the release tarball, trying `fastgit.akare.space` first and then falling back to GitHub (`AGYGW_RELEASE_MIRRORS` accepts up to 3 mirror URLs or `off` for GitHub-only), verifies its SHA-256 against the official GitHub Releases asset digest returned by the API, and runs `npm install -g` without modifying `PATH` or starting a service. That verification covers the tarball only, not the installer script itself — download the installer from a release tag (never `main`), read it, and only then run it:
 
 ```bash
 # macOS / Linux: download from the release tag, inspect, then run
