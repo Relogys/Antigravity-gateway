@@ -264,7 +264,7 @@ flowchart LR
 
 **從 Release 安裝（固定到 `v0.4.5` 標籤的安裝腳本）：**
 
-安裝腳本要求最新穩定版高於 `v0.4.4`（`v0.4.4` 不含 `agygw`；`--version` 只驗證最新穩定版等於該版本，不能用來安裝舊版），並依 GitHub Releases 的 `SHA256SUMS.txt` 驗證發佈包 SHA-256 後交給 `npm install -g` 全域安裝。下載預設先走 `fastgit.akare.space` 鏡像，失敗再回退 GitHub；`AGYGW_RELEASE_MIRRORS` 最多接受 3 個鏡像位址，也可設為 `off` 直連 GitHub。腳本不修改 `PATH`、不啟動服務。驗證只涵蓋發佈包而不涵蓋腳本本身，請從版本標籤（不要用 `main`）下載腳本、先閱讀再執行：
+安裝腳本要求最新穩定版高於 `v0.4.4`（`v0.4.4` 不含 `agygw`；`--version` 只驗證最新穩定版等於該版本，不能用來安裝舊版），並依 GitHub Releases API 回傳的官方發佈資產摘要驗證發佈包 SHA-256 後交給 `npm install -g` 全域安裝。下載預設先走 `fastgit.akare.space` 鏡像，失敗再回退 GitHub；`AGYGW_RELEASE_MIRRORS` 最多接受 3 個鏡像位址，也可設為 `off` 直連 GitHub。腳本不修改 `PATH`、不啟動服務。驗證只涵蓋發佈包而不涵蓋腳本本身，請從版本標籤（不要用 `main`）下載腳本、先閱讀再執行：
 
 ```bash
 # macOS / Linux：從版本標籤下載，檢查後再執行
