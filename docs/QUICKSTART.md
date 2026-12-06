@@ -89,7 +89,7 @@ agygw --help                             # any directory
 
 **Docker / 容器** — the image ships the compiled CLI on `PATH`; the existing container workflow is documented in [Docker / 容器部署](#4-docker--容器部署) (`docker compose exec gateway agygw --help`).
 
-> Keep configuration, gateway and pairing in the same instance directory. The CLI reads `./.env` from the current directory, but its `start` child runs from the package root, not necessarily that directory. Use the matching startup path below. Never paste a bot token or pairing code into a chat, issue, screenshot or log.
+> Keep configuration, gateway and pairing in the same instance directory. Current source starts the gateway from that directory; v0.4.5 starts it from the package root. Use the matching command below. Never paste a bot token or pairing code into a chat, issue, screenshot or log.
 
 ### Step 2 — Sign in `agy`, configure one channel, start / 登录 `agy`，配置并启动一个渠道
 
@@ -124,7 +124,7 @@ Run `agygw init` to configure a channel. If you used a full path above, ensure `
 **Start from the instance directory:**
 
 - **Source checkout:** remain in the checkout root and run `agygw start` for the detached daemon. The default PID is `data/gateway.pid`; its CLI log is `logs/gateway.log` (unless `LOG_DIR` overrides it).
-- **Release install:** from the instance directory run the package entry directly in the foreground, using the command for your shell. Leave that terminal open; use Ctrl+C to stop. Open a second terminal in the **same instance directory** for `agygw pair` and other CLI commands.
+- **Release install (v0.4.5):** from the instance directory run the package entry directly in the foreground, using the command for your shell. Leave that terminal open; use Ctrl+C to stop. Open a second terminal in the **same instance directory** for `agygw pair` and other CLI commands.
 
   ```bash
   node "$(npm root -g)/antigravity-gateway/dist/index.js"
@@ -134,11 +134,11 @@ Run `agygw init` to configure a channel. If you used a full path above, ensure `
   node (Join-Path (npm.cmd root -g) 'antigravity-gateway/dist/index.js')
   ```
 
-  Watch the foreground terminal for output. Do **not** use `agygw start` or `agygw start --foreground` for a release instance: both spawn the gateway with the package root as its working directory, so it can read a different `.env` and relative `DATA_DIR`. Setting `DATA_DIR` alone does not correct this. The packaged `dist/index.js` is included in the npm package.
+  Watch the foreground terminal for output. On v0.4.5, `agygw start` and `agygw start --foreground` use the package directory and can select a different `.env` and data directory. Setting `DATA_DIR` alone does not correct this. Builds that include the instance-directory fix can instead use `agygw start --foreground` from the instance directory.
 
 The wizard walks four steps: environment check, channel selection, access control and safety, then writing `.env`. Channel numbers are `1` Photon iMessage, `2` Telegram, `3` Discord, `4` Slack, and so on; personal WeChat is **not** in the wizard, it uses `agygw weixin-login` (see the [channel table](#choose-your-channel--选一个渠道)). For a first demo, leave the global `ALLOWED_SENDERS` and the channel's `*_ALLOWED_USERS` **blank**: that is interactive pairing mode, and nothing is routed until you approve the request.
 
-> 中文提示：源码版始终留在仓库根目录启动；发布版进入实例目录，用上面的 Node 命令前台启动，并在同目录的第二个终端配对，Ctrl+C 停止。`agy` 不在 PATH 时，两次调用都使用完整路径，并在实例 `.env` 中设置同一绝对路径的 `AGY_BIN`。首次演示把全局 `ALLOWED_SENDERS` 和渠道自己的 `*_ALLOWED_USERS` 都留空，未授权的消息会触发配对，不会交给 `agy`。
+> 中文提示：源码版始终留在仓库根目录启动；v0.4.5 发布版进入实例目录，用上面的 Node 命令前台启动，并在同目录的第二个终端配对，Ctrl+C 停止。`agy` 不在 PATH 时，两次调用都使用完整路径，并在实例 `.env` 中设置同一绝对路径的 `AGY_BIN`。首次演示把全局 `ALLOWED_SENDERS` 和渠道自己的 `*_ALLOWED_USERS` 都留空，未授权的消息会触发配对，不会交给 `agy`。
 
 Prefer editing `.env` by hand? The following copy command is for a source checkout with `.env.example` and no existing `.env`. In a release instance, use the wizard to create `.env` or create it yourself from the [channel examples](#2-credentials--minimal-env-recipes--凭据获取与最小配置).
 
@@ -448,12 +448,12 @@ TOOL_PROGRESS_EDIT_INTERVAL_MS=1500       # throttle between in-place edits
 
 ## 3. Daily operations / 日常运维
 
-The daemon start/restart commands below are for a source checkout run from its root. For a release instance use the foreground Node command in Step 2, not CLI start/restart; stop with Ctrl+C. Service setup is separate from this first-reply path and is not established here for release instances.
+Run the start/restart commands below from the configured instance directory (the checkout root in the source example). For v0.4.5 release installs, use the foreground Node command in Step 2 instead; stop with Ctrl+C. Service setup is separate and has not been verified for release instances.
 
 | Command | What it does |
 | :--- | :--- |
-| `agygw start` | Source checkout root: start the background daemon (default PID `data/gateway.pid`, log `logs/gateway.log`). |
-| `agygw start --foreground` | Source checkout root only: run in the foreground (Ctrl+C to stop). |
+| `agygw start` | Start the background daemon in the current instance directory (default PID `data/gateway.pid`). See `agygw logs` below for log paths. |
+| `agygw start --foreground` | Run in the foreground from the current instance directory (Ctrl+C to stop). |
 | `agygw stop` | Graceful shutdown (`SIGTERM`, then `taskkill` fallback on Windows); cleans stale PID files. |
 | `agygw restart` | Stop + start. |
 | `agygw logs -n 200` | Print the last 200 lines of the detached CLI log. Default: source `logs/gateway.log`, npm install `<DATA_DIR>/logs/gateway.log` (default `data/logs/gateway.log`); `LOG_DIR` overrides either. Direct foreground output is in its terminal. |

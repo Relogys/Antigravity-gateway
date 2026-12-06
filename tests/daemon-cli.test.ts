@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,6 +26,49 @@ afterEach(async () => {
     const dir = tempDirs.pop()!;
     await fsp.rm(dir, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+describe("daemon startup", () => {
+  it("starts the installed entry in the instance directory without freezing dotenv values in the child environment", async () => {
+    const root = await createTempDir();
+    const packageRoot = path.join(root, "node_modules", "antigravity-gateway");
+    const instance = path.join(root, "separate instance");
+    const sourceRoot = path.resolve(import.meta.dirname, "..");
+    await fsp.mkdir(path.join(packageRoot, "dist"), { recursive: true });
+    await fsp.mkdir(instance);
+    await fsp.cp(path.join(sourceRoot, "src"), path.join(packageRoot, "src"), { recursive: true });
+    await fsp.symlink(path.join(sourceRoot, "node_modules"), path.join(packageRoot, "node_modules"), "junction");
+    await fsp.writeFile(path.join(packageRoot, "package.json"), '{"type":"module"}');
+    await fsp.writeFile(path.join(instance, ".env"), "AGYGW_TEST_INSTANCE=from-file\nAGYGW_TEST_OVERRIDE=from-file\n");
+    // The stub exits without starting any real gateway, network, or service.
+    await fsp.writeFile(path.join(packageRoot, "dist", "index.js"), `
+      import dotenv from "dotenv";
+      const inherited = process.env.AGYGW_TEST_INSTANCE ?? null;
+      dotenv.config({ quiet: true });
+      console.log(JSON.stringify({
+        cwd: process.cwd(), inherited,
+        loaded: process.env.AGYGW_TEST_INSTANCE,
+        override: process.env.AGYGW_TEST_OVERRIDE,
+      }));
+    `);
+
+    const env = { ...process.env, AGYGW_TEST_OVERRIDE: "from-shell" };
+    delete (env as NodeJS.ProcessEnv).AGYGW_TEST_INSTANCE;
+    delete (env as NodeJS.ProcessEnv).DATA_DIR;
+    delete (env as NodeJS.ProcessEnv).LOG_DIR;
+    const output = execFileSync(process.execPath, [
+      createRequire(import.meta.url).resolve("tsx/cli"),
+      path.join(packageRoot, "src", "cli.ts"),
+      "start", "--foreground",
+    ], { cwd: instance, env, encoding: "utf8", timeout: 8_000 });
+
+    expect(JSON.parse(output.trimEnd().split(/\r?\n/).at(-1)!)).toEqual({
+      cwd: await fsp.realpath(instance),
+      inherited: null,
+      loaded: "from-file",
+      override: "from-shell",
+    });
+  }, 10_000);
 });
 
 describe("redactSecrets", () => {
