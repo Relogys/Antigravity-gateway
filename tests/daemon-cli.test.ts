@@ -166,6 +166,37 @@ describe("logs command options", () => {
   }, 10_000);
 });
 
+describe("doctor command help", () => {
+  it.each([
+    [["--help"]],
+    [["--json", "-h"]],
+  ])("prints doctor usage without diagnostics for doctor %j", async (args) => {
+    const cwd = await createTempDir();
+    const home = path.join(cwd, "home");
+    await fsp.mkdir(home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      AGY_BIN: path.join(cwd, "missing-agy-binary"),
+      HEALTH_ENABLED: "false",
+      DATA_DIR: path.join(cwd, "data"),
+      LOG_DIR: path.join(cwd, "logs"),
+      HOME: home,
+      USERPROFILE: home,
+    };
+    const cli = path.join(path.resolve(import.meta.dirname, ".."), "src", "cli.ts");
+
+    const result = spawnSync(
+      process.execPath,
+      [createRequire(import.meta.url).resolve("tsx/cli"), cli, "doctor", ...args],
+      { cwd, env, encoding: "utf8", timeout: 8_000 },
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe("Usage: agygw doctor [--json] [--probe-acp]\n");
+    expect(result.stderr).not.toContain("ENOENT");
+  }, 10_000);
+});
+
 describe("redactSecrets", () => {
   it("redacts bearer tokens", () => {
     const out = redactSecrets(
