@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `agygw import --dry-run` no longer creates `DATA_DIR` or quarantines/restores state files. It reads the primary `state.json` only: a missing directory with no backup is treated as empty, and a backup-only, corrupt, or inaccessible state fails with an actionable message instead of being counted as empty.
 - `agygw pair` and its `list`, `approve`, `revoke`, and `clear` subcommands now display help for `--help` or `-h` without accessing pairing state.
 - `agygw service install|uninstall|status|print` with `--help` or `-h` now print usage and exit 0 without invoking the native service helper or writing service files.
 - `agygw logs --help` and `agygw logs -h` now print usage without reading the log. `agygw logs` rejects unknown options, malformed or duplicate `-n`/`--lines`/`--tail` values (such as `-n 1garbage`) with usage on stderr and exit code 1, instead of silently printing a different number of lines.
