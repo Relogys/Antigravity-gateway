@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runPairCommand } from "../src/cli.js";
 import { GatewayStore } from "../src/gateway/store.js";
 import type { SessionInfo } from "../src/types.js";
@@ -43,6 +43,36 @@ function session(chatId: string): SessionInfo {
 }
 
 describe("cross-process pairing state propagation", () => {
+  it.each([
+    ["clear", "--help"],
+    ["clear", "-h"],
+  ])("prints usage without clearing pending pairings for `pair %s %s`", async (...args) => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    const issued = await store.createOrGetPairing("telegram:help-guard");
+    expect(issued.code).toBeDefined();
+    const before = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
+    expect(store.listPendingPairings()).toHaveLength(1);
+
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
+      logs.push(parts.map(String).join(" "));
+    });
+    try {
+      expect(await runPairCommand(args, dataDir)).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(logs.join("\n")).toContain("Usage:");
+    expect(logs.join("\n")).not.toContain("Cleared");
+    expect(await fs.readFile(path.join(dataDir, "state.json"), "utf8")).toBe(before);
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.listPendingPairings().map((p) => p.code)).toEqual([issued.code]);
+  });
+
   it("does not replace state.json for a no-op transaction", async () => {
     const dir = await createTempDir();
     const store = new GatewayStore(dir);
