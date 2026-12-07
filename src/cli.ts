@@ -370,7 +370,24 @@ async function runPairMenu(store: GatewayStore, ask?: PairQuestion): Promise<num
   }
 }
 
+const PAIR_SUBCOMMANDS_WITH_HELP_FLAG = new Set(["list", "approve", "revoke", "clear"]);
+
+/**
+ * True when the `pair` args ask for usage instead of performing an action.
+ * `args` excludes the leading `pair` token.
+ */
+function isPairHelpRequested(args: readonly string[]): boolean {
+  const sub = (args[0] ?? "").toLowerCase();
+  if (sub === "help" || sub === "-h" || sub === "--help") return true;
+  if (!PAIR_SUBCOMMANDS_WITH_HELP_FLAG.has(sub)) return false;
+  return args.slice(1).some((arg) => arg === "--help" || arg === "-h");
+}
+
 export async function runPairCommand(args: string[], dataDir: string, ask?: PairQuestion): Promise<number> {
+  if (isPairHelpRequested(args)) {
+    printUsage();
+    return 0;
+  }
   const sub = (args[0] ?? "").toLowerCase();
   const store = new GatewayStore(dataDir);
 
@@ -1415,6 +1432,10 @@ async function main(): Promise<void> {
   }
   if (cmd === "service" && isServiceHelpRequested(args.slice(1))) {
     printServiceUsage();
+    return;
+  }
+  if (cmd === "pair" && isPairHelpRequested(args.slice(1))) {
+    printUsage();
     return;
   }
   if (cmd === "init" || cmd === "setup") {
