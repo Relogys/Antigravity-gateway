@@ -1003,6 +1003,36 @@ async function runExportCommand(args: string[], dataDir: string): Promise<number
   return 0;
 }
 
+/**
+ * Load state for a dry run without side effects. `store.load()` would create
+ * DATA_DIR and quarantine or restore state, so read the primary only. A missing
+ * primary is an empty store unless a backup exists, which must be restored
+ * manually rather than silently counted as empty.
+ */
+async function prepareDryRunStore(store: GatewayStore): Promise<void> {
+  const status = await store.loadPrimaryOnly();
+  if (status === "loaded") return;
+  if (status === "unreadable") {
+    throw new Error(
+      `State file is unreadable or corrupt: ${store.stateFilePath}. ` +
+        "Dry run does not repair or quarantine it. Restore it manually, then retry.",
+    );
+  }
+  try {
+    await fs.promises.lstat(store.backupStateFilePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new Error(
+      `Backup state file is inaccessible: ${store.backupStateFilePath}. ` +
+        "Dry run cannot confirm the state is empty. Fix access, then retry.",
+    );
+  }
+  throw new Error(
+    `State file is missing but a backup exists: ${store.backupStateFilePath}. ` +
+      "Dry run does not restore backups. Restore state.json manually, then retry.",
+  );
+}
+
 async function runImportCommand(args: string[], dataDir: string): Promise<number> {
   let inputFile: string | undefined;
   let dryRun = false;
@@ -1058,7 +1088,7 @@ async function runImportCommand(args: string[], dataDir: string): Promise<number
 
   const parsed = JSON.parse(fs.readFileSync(resolved, "utf8")) as unknown;
   const store = new GatewayStore(dataDir);
-  if (dryRun) await store.load();
+  if (dryRun) await prepareDryRunStore(store);
   const importOptions = {
     dryRun,
     overwrite,

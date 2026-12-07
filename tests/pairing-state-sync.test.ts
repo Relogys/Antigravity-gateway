@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -432,5 +432,92 @@ describe("cross-process pairing state propagation", () => {
     expect(reloaded.listPendingPairings().map((entry) => entry.code)).toEqual([
       issued.code,
     ]);
+  });
+
+  describe("import --dry-run primary-state guard", () => {
+    async function setupBundle(): Promise<{ root: string; bundleFile: string }> {
+      const root = await createTempDir();
+      const bundleFile = path.join(root, "bundle.json");
+      await fs.writeFile(bundleFile, JSON.stringify({
+        formatVersion: 1,
+        exportedAt: "2026-01-01T00:00:00Z",
+        sessions: [session("telegram:dry")],
+        loops: [],
+        workspaces: {},
+        boundChannels: [],
+      }));
+      return { root, bundleFile };
+    }
+
+    function runDryImport(bundleFile: string, dataDir: string) {
+      return spawnSync(process.execPath, [
+        createRequire(import.meta.url).resolve("tsx/cli"),
+        fileURLToPath(new URL("../src/cli.ts", import.meta.url)),
+        "import", bundleFile, "--dry-run",
+      ], { cwd: path.dirname(bundleFile), env: { ...process.env, DATA_DIR: dataDir }, encoding: "utf8" });
+    }
+
+    async function seedBackup(dataDir: string): Promise<Buffer> {
+      await fs.mkdir(dataDir);
+      const seed = new GatewayStore(path.join(path.dirname(dataDir), "seed"));
+      await seed.upsertSession(session("telegram:backup"));
+      const bytes = await fs.readFile(seed.stateFilePath);
+      await fs.writeFile(path.join(dataDir, "state.json.bak"), bytes);
+      return bytes;
+    }
+
+    it("reports counts for a valid primary without writing", async () => {
+      const { root, bundleFile } = await setupBundle();
+      const dataDir = path.join(root, "data");
+      const store = new GatewayStore(dataDir);
+      await store.load();
+      await store.upsertSession(session("telegram:dry"));
+      const before = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
+
+      const result = runDryImport(bundleFile, dataDir);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("[DRY RUN]");
+      expect(result.stdout).toContain("Sessions:   +0 added, 0 updated, 1 skipped");
+      expect(await fs.readFile(path.join(dataDir, "state.json"), "utf8")).toBe(before);
+      expect(await fs.readdir(dataDir)).toEqual(["state.json"]);
+    });
+
+    it("leaves a missing data directory absent", async () => {
+      const { root, bundleFile } = await setupBundle();
+      const dataDir = path.join(root, "absent-data");
+
+      const result = runDryImport(bundleFile, dataDir);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("[DRY RUN]");
+      expect(result.stdout).toContain("Sessions:   +1 added");
+      await expect(fs.lstat(dataDir)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+
+    it("rejects backup-only state without creating a primary", async () => {
+      const { root, bundleFile } = await setupBundle();
+      const dataDir = path.join(root, "data");
+      const backup = await seedBackup(dataDir);
+
+      const result = runDryImport(bundleFile, dataDir);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Dry run does not restore backups");
+      expect(await fs.readdir(dataDir)).toEqual(["state.json.bak"]);
+      expect(await fs.readFile(path.join(dataDir, "state.json.bak"))).toEqual(backup);
+    });
+
+    it("rejects a corrupt primary with backup without quarantining", async () => {
+      const { root, bundleFile } = await setupBundle();
+      const dataDir = path.join(root, "data");
+      const backup = await seedBackup(dataDir);
+      const broken = Buffer.from("{not json");
+      await fs.writeFile(path.join(dataDir, "state.json"), broken);
+
+      const result = runDryImport(bundleFile, dataDir);
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toMatch(/State file is unreadable or corrupt/);
+      expect((await fs.readdir(dataDir)).sort()).toEqual(["state.json", "state.json.bak"]);
+      expect(await fs.readFile(path.join(dataDir, "state.json"))).toEqual(broken);
+      expect(await fs.readFile(path.join(dataDir, "state.json.bak"))).toEqual(backup);
+    });
   });
 });
