@@ -556,6 +556,128 @@ describe("MatrixChannelAdapter", () => {
     await expect(adapter.sendTyping("!room:example.org", true)).resolves.toBeUndefined();
     expect(adapter.getStats().lastError).toMatch(/403/);
   });
+
+  it("sends dual-phase inline JSON filters for initial and incremental syncs", async () => {
+    const syncUrls: URL[] = [];
+    const { impl } = createFetch((url, init) => {
+      if (url.includes("/account_data/m.direct")) {
+        return json({});
+      }
+      if (url.includes("/_matrix/client/v3/sync")) {
+        const parsed = new URL(url);
+        syncUrls.push(parsed);
+        if (syncUrls.length === 1) {
+          return json({ next_batch: "s1" });
+        }
+        return pendingSync(init);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const adapter = new MatrixChannelAdapter(matrixConfig("@bot:example.org"), { fetchImpl: impl });
+    running.push(adapter);
+    await adapter.start(() => undefined);
+
+    await waitFor(() => expect(syncUrls.length).toBeGreaterThanOrEqual(2));
+
+    const initialUrl = syncUrls[0]!;
+    expect(initialUrl.searchParams.get("timeout")).toBe("30000");
+    expect(initialUrl.searchParams.get("since")).toBeNull();
+    const initialFilterRaw = initialUrl.searchParams.get("filter");
+    expect(initialFilterRaw).not.toBeNull();
+    expect(JSON.parse(initialFilterRaw!)).toEqual({
+      presence: { not_types: ["*"] },
+      account_data: { types: ["m.direct"] },
+      room: {
+        include_leave: false,
+        state: { types: [], lazy_load_members: true },
+        ephemeral: { types: [] },
+        account_data: { types: [] },
+        timeline: { types: [], limit: 0 },
+      },
+    });
+
+    const incrementalUrl = syncUrls[1]!;
+    expect(incrementalUrl.searchParams.get("timeout")).toBe("30000");
+    expect(incrementalUrl.searchParams.get("since")).toBe("s1");
+    const incrementalFilterRaw = incrementalUrl.searchParams.get("filter");
+    expect(incrementalFilterRaw).not.toBeNull();
+    expect(JSON.parse(incrementalFilterRaw!)).toEqual({
+      presence: { not_types: ["*"] },
+      account_data: { types: ["m.direct"] },
+      room: {
+        include_leave: false,
+        state: { types: [], lazy_load_members: true },
+        ephemeral: { types: [] },
+        account_data: { types: [] },
+        timeline: { types: ["m.room.message"] },
+      },
+    });
+  });
+
+  it("resets to initial sync filter after HTTP 400 clears since and resumes incremental filter", async () => {
+    let syncStep = 0;
+    const syncRequests: Array<{ since: string | null; filter: unknown }> = [];
+    const { impl } = createFetch((url, init) => {
+      if (url.includes("/account_data/m.direct")) {
+        return json({});
+      }
+      if (url.includes("/_matrix/client/v3/sync")) {
+        syncStep += 1;
+        const parsed = new URL(url);
+        const filterRaw = parsed.searchParams.get("filter");
+        syncRequests.push({
+          since: parsed.searchParams.get("since"),
+          filter: filterRaw ? JSON.parse(filterRaw) : null,
+        });
+        if (syncStep === 1) {
+          return json({ next_batch: "stale-token" });
+        }
+        if (syncStep === 2) {
+          return json({ errcode: "M_UNKNOWN_TOKEN" }, 400);
+        }
+        if (syncStep === 3) {
+          return json({ next_batch: "fresh-token" });
+        }
+        return pendingSync(init);
+      }
+      throw new Error(`Unexpected request ${url}`);
+    });
+
+    const adapter = new MatrixChannelAdapter(matrixConfig("@bot:example.org"), { fetchImpl: impl });
+    running.push(adapter);
+    await adapter.start(() => undefined);
+
+    await waitFor(() => expect(syncRequests.length).toBeGreaterThanOrEqual(4));
+
+    const expectedInitialFilter = {
+      presence: { not_types: ["*"] },
+      account_data: { types: ["m.direct"] },
+      room: {
+        include_leave: false,
+        state: { types: [], lazy_load_members: true },
+        ephemeral: { types: [] },
+        account_data: { types: [] },
+        timeline: { types: [], limit: 0 },
+      },
+    };
+    const expectedIncrementalFilter = {
+      presence: { not_types: ["*"] },
+      account_data: { types: ["m.direct"] },
+      room: {
+        include_leave: false,
+        state: { types: [], lazy_load_members: true },
+        ephemeral: { types: [] },
+        account_data: { types: [] },
+        timeline: { types: ["m.room.message"] },
+      },
+    };
+
+    expect(syncRequests[0]).toEqual({ since: null, filter: expectedInitialFilter });
+    expect(syncRequests[1]).toEqual({ since: "stale-token", filter: expectedIncrementalFilter });
+    expect(syncRequests[2]).toEqual({ since: null, filter: expectedInitialFilter });
+    expect(syncRequests[3]).toEqual({ since: "fresh-token", filter: expectedIncrementalFilter });
+  });
 });
 
 class FakeWebSocket {
