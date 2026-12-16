@@ -93,6 +93,8 @@ export interface ChannelCapabilities {
   readonly editMessage?: boolean;
   /** Extensions the adapter renders as a voice bubble (a distinct form from a plain audio file). */
   readonly voiceExtensions?: readonly string[];
+  /** Maximum outbound local attachment size in bytes (defaults to `MAX_INLINE_MEDIA_BYTES`, 20 MiB). */
+  readonly maxFileBytes?: number;
 }
 
 /** Fully resolved capabilities (declarations merged with runtime method reflection). */
@@ -104,6 +106,8 @@ export interface ResolvedChannelCapabilities {
    * allowed, even when the same extension is also a plain audio file.
    */
   readonly voiceExtensions?: readonly string[];
+  /** Maximum outbound local attachment size in bytes (defaults to `MAX_INLINE_MEDIA_BYTES`, 20 MiB). */
+  readonly maxFileBytes?: number;
   readonly messageEffects: boolean;
   readonly reactions: boolean;
   readonly editMessage: boolean;

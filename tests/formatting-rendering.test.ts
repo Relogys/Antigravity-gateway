@@ -96,6 +96,27 @@ describe("stripIdeFileLinks", () => {
     expect(output).toContain("[keep](file:///tmp/x.ts#L1-L2)");
     expect(output).toContain("`strip:5`");
   });
+
+  it("normalizes CRLF when no file:// links are present and preserves fenced blocks with trailing args", () => {
+    expect(stripIdeFileLinks("first line\r\nsecond line\r\nthird line")).toBe(
+      "first line\nsecond line\nthird line",
+    );
+
+    const fencedWithArgs = [
+      '```ts title="example.ts"',
+      "[keep](file:///tmp/keep.ts#L1-L3)",
+      "```",
+      "[convert](file:///tmp/convert.ts#L9)",
+    ].join("\r\n");
+    expect(stripIdeFileLinks(fencedWithArgs)).toBe(
+      [
+        '```ts title="example.ts"',
+        "[keep](file:///tmp/keep.ts#L1-L3)",
+        "```",
+        "`convert:9`",
+      ].join("\n"),
+    );
+  });
 });
 
 describe("stripMarkdownToReadableText", () => {
@@ -171,6 +192,51 @@ describe("stripMarkdownToReadableText", () => {
     const output = stripMarkdownToReadableText(input);
     expect(output).toContain("▸ api");
     expect(output).toContain(`  • Description: ${description}`);
+  });
+
+  it("handles inline markup and empty headers across compact, wide 2-column, and multi-column tables", () => {
+    // Exact 60-char compact threshold: "• K: 12345678901234567890 | V: 12345678901234567890123456789"
+    const exact60 = [
+      "| **K** | `V` |",
+      "| --- | --- |",
+      "| 12345678901234567890 | 12345678901234567890123456789 |",
+    ].join("\n");
+    const exact60Out = stripMarkdownToReadableText(exact60);
+    expect(exact60Out).toBe("• K: 12345678901234567890 | V: 12345678901234567890123456789");
+    expect(exact60Out.length).toBe(60);
+
+    const over60 = [
+      "| **K** | `V` |",
+      "| --- | --- |",
+      "| 12345678901234567890 | 123456789012345678901234567890 |",
+    ].join("\n");
+    expect(stripMarkdownToReadableText(over60)).toBe(
+      "▸ 12345678901234567890\n  • V: 123456789012345678901234567890",
+    );
+
+    const multiCol = [
+      "| **Service** | `Status` | |",
+      "| --- | --- | --- |",
+      "| *api* | `ok` | [docs](https://example.com) |",
+      "| **web** | ~~old~~ | plain |",
+    ].join("\n");
+    expect(stripMarkdownToReadableText(multiCol)).toBe(
+      [
+        "▸ api",
+        "  • Status: ok",
+        "  • docs (https://example.com)",
+        "▸ web",
+        "  • Status: old",
+        "  • plain",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves plain prose without markup and normalizes CRLF inputs", () => {
+    const input = "Plain status update 12345.\r\nSecond plain line with no markup.";
+    expect(stripMarkdownToReadableText(input)).toBe(
+      "Plain status update 12345.\nSecond plain line with no markup.",
+    );
   });
 
   it("keeps links readable and unwraps inline code", () => {
@@ -278,6 +344,45 @@ describe("markdownToTelegramHtml", () => {
     expect(card).toContain("▸ <b>Alpha</b>");
     expect(card).toContain("<b>Speed</b>: Fast");
     expect(card).toContain("<b>Cost</b>: Low");
+  });
+
+  it("handles inline markup, empty headers, and 60-char threshold in Telegram tables", () => {
+    const wideTwoCol = markdownToTelegramHtml(
+      [
+        "| `Service` | *Description* |",
+        "| --- | --- |",
+        `| **api** | ${"x".repeat(60)} |`,
+      ].join("\n"),
+    );
+    expect(wideTwoCol).toBe(
+      `▸ <b><b>api</b></b>\n  <b><i>Description</i></b>: ${"x".repeat(60)}`,
+    );
+
+    const multiCol = markdownToTelegramHtml(
+      [
+        "| **Name** | `State` | |",
+        "| --- | --- | --- |",
+        "| svc-a | `ok` | [link](https://example.com) |",
+        "| svc-b | ~~down~~ | plain |",
+      ].join("\n"),
+    );
+    expect(multiCol).toBe(
+      [
+        "▸ <b>svc-a</b>",
+        "  <b><code>State</code></b>: <code>ok</code>",
+        '  <a href="https://example.com">link</a>',
+        "▸ <b>svc-b</b>",
+        "  <b><code>State</code></b>: <s>down</s>",
+        "  plain",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves plain prose without markup and normalizes CRLF inputs", () => {
+    const input = "Plain status update 12345.\r\nSecond plain line with no markup.";
+    expect(markdownToTelegramHtml(input)).toBe(
+      "Plain status update 12345.\nSecond plain line with no markup.",
+    );
   });
 
   it("converts bullet lists and strips IDE file links", () => {

@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig, MattermostConfig } from "../config.js";
 import type {
@@ -16,10 +15,13 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   chunkText,
   isMentioned,
+  mapWithConcurrency,
+  readFileWithinLimit,
   readResponseWithinLimit,
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
+  toArrayBufferView,
   resolveInboundMediaDir,
 } from "./utils.js";
 
@@ -416,25 +418,38 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
 
     const isGroup = frame.data.channel_type ? frame.data.channel_type !== "D" : true;
     const text = post.message ?? "";
-    const attachments: InboundAttachment[] = [];
-    for (const fileId of post.file_ids ?? []) {
-      if (typeof fileId !== "string" || !fileId) {
-        continue;
-      }
-      try {
-        const file = await this.downloadFile(fileId);
-        const localPath = await saveInboundMedia(this.mediaDir, this.name, post.id, file.name, file.data);
-        attachments.push({
-          type: attachmentKindFor(file.mimeType),
-          mimeType: file.mimeType,
-          name: file.name,
-          sizeBytes: file.data.byteLength,
-          localPath,
-        });
-      } catch (err) {
-        this.noteError(err);
-      }
-    }
+    const fileIds = (post.file_ids ?? []).filter(
+      (fileId): fileId is string => typeof fileId === "string" && fileId.length > 0,
+    );
+    const results = await mapWithConcurrency(
+      fileIds,
+      async (fileId): Promise<InboundAttachment | undefined> => {
+        if (this.stopped) {
+          return undefined;
+        }
+        try {
+          const file = await this.downloadFile(fileId);
+          const localPath = await saveInboundMedia(
+            this.mediaDir,
+            this.name,
+            post.id!,
+            file.name,
+            file.data,
+          );
+          return {
+            type: attachmentKindFor(file.mimeType),
+            mimeType: file.mimeType,
+            name: file.name,
+            sizeBytes: file.data.byteLength,
+            localPath,
+          };
+        } catch (err) {
+          this.noteError(err);
+          return undefined;
+        }
+      },
+    );
+    const attachments = results.filter((att): att is InboundAttachment => att !== undefined);
 
     if (this.stopped) {
       return;
@@ -530,7 +545,7 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
     form.append("channel_id", channelId);
     form.append(
       "files",
-      new Blob([new Uint8Array(data)], { type: attachment.mimeType ?? "application/octet-stream" }),
+      new Blob([toArrayBufferView(data)], { type: attachment.mimeType ?? "application/octet-stream" }),
       name,
     );
     const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/files`, {
@@ -552,10 +567,13 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
 
   private async readAttachment(attachment: OutboundAttachment): Promise<Buffer> {
     if (attachment.buffer) {
+      if (attachment.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`Mattermost outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       return attachment.buffer;
     }
     if (attachment.path) {
-      return readFile(attachment.path);
+      return readFileWithinLimit(attachment.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (attachment.url) {
       const res = await this.fetchImpl(attachment.url, { signal: AbortSignal.timeout(30_000) });

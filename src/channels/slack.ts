@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -17,6 +16,8 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  mapWithConcurrency,
+  readFileWithinLimit,
   saveInboundMedia,
   type DownloadOptions,
   resolveInboundMediaDir,
@@ -390,40 +391,44 @@ export class SlackChannelAdapter extends BaseChannelAdapter {
   }
 
   private async collectAttachments(event: SlackEventLike): Promise<InboundAttachment[]> {
-    const out: InboundAttachment[] = [];
-    for (const file of event.files ?? []) {
-      const url = file.url_private_download ?? file.url_private;
-      if (!url) {
-        continue;
-      }
-      try {
-        if ((file.size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
-          throw new Error(`Slack file exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+    const files = event.files ?? [];
+    const results = await mapWithConcurrency(
+      files,
+      async (file, idx): Promise<InboundAttachment | undefined> => {
+        const url = file.url_private_download ?? file.url_private;
+        if (!url) {
+          return undefined;
         }
-        const data = await this.download(url, {
-          headers: { Authorization: `Bearer ${this.botToken}` },
-        });
-        const name = file.name ?? file.title;
-        const localPath = await saveInboundMedia(
-          this.mediaDir,
-          this.name,
-          `${event.ts}-${file.id ?? out.length}`,
-          name,
-          data,
-        );
-        out.push({
-          type: kindFromMime(file.mimetype),
-          mimeType: file.mimetype,
-          name,
-          sizeBytes: data.byteLength,
-          data,
-          localPath,
-        });
-      } catch (err) {
-        this.noteError(err);
-      }
-    }
-    return out;
+        try {
+          if ((file.size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
+            throw new Error(`Slack file exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+          }
+          const data = await this.download(url, {
+            headers: { Authorization: `Bearer ${this.botToken}` },
+          });
+          const name = file.name ?? file.title;
+          const localPath = await saveInboundMedia(
+            this.mediaDir,
+            this.name,
+            `${event.ts}-${file.id ?? idx}`,
+            name,
+            data,
+          );
+          return {
+            type: kindFromMime(file.mimetype),
+            mimeType: file.mimetype,
+            name,
+            sizeBytes: data.byteLength,
+            data,
+            localPath,
+          };
+        } catch (err) {
+          this.noteError(err);
+          return undefined;
+        }
+      },
+    );
+    return results.filter((att): att is InboundAttachment => att !== undefined);
   }
 
   // ----------------------------------------------------------------- helpers
@@ -480,8 +485,11 @@ export class SlackChannelAdapter extends BaseChannelAdapter {
     }
 
     let data: Buffer | undefined = att.buffer;
+    if (data && data.byteLength > MAX_INLINE_MEDIA_BYTES) {
+      throw new Error(`Slack outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+    }
     if (!data && att.path) {
-      data = await readFile(att.path);
+      data = await readFileWithinLimit(att.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (!data) {
       return undefined;

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   WEIXIN_MAX_TEXT,
   WeixinChannelAdapter,
@@ -241,6 +241,138 @@ describe("WeixinChannelAdapter", () => {
     expect(b.getCursor()).toBe("cursor-42");
     const files = await fs.readdir(path.join(dir, "weixin"));
     expect(files.sort()).toEqual(["bot123_im.bot.context-tokens.json", "bot123_im.bot.sync.json"]);
+  });
+
+  it("batches context token flushes to one write per pollOnce before persisting the cursor", async () => {
+    const dir = await tempDir();
+    const msgs: WeixinMessage[] = Array.from({ length: 10 }, (_, i) => ({
+      ...textMessage(`m-${i}`, `msg ${i}`, `ctx-${i}`),
+      from_user_id: i < 5 ? `peer-${i}@im.wechat` : `peer-${i - 5}@im.wechat`,
+    }));
+    const { impl } = fakeFetch({
+      "ilink/bot/getupdates": () => json({ ret: 0, get_updates_buf: "cursor-batch", msgs }),
+    });
+    const adapter = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: impl });
+    const persistSpy = vi.spyOn(
+      adapter as unknown as { persist: (task: () => Promise<void>) => Promise<void> },
+      "persist",
+    );
+    const tokenFile = path.join(dir, "weixin", "bot123_im.bot.context-tokens.json");
+    const syncFile = path.join(dir, "weixin", "bot123_im.bot.sync.json");
+    const seenTokensInHandler: Array<string | undefined> = [];
+    const tokenFileExistedDuringEmit: boolean[] = [];
+    (adapter as unknown as { handler: (m: InboundMessage) => Promise<void> }).handler = async (m) => {
+      seenTokensInHandler.push(adapter.getContextToken(m.senderId));
+      tokenFileExistedDuringEmit.push(
+        await fs
+          .access(tokenFile)
+          .then(() => true)
+          .catch(() => false),
+      );
+    };
+
+    const persistOrder: string[] = [];
+    const origPersist = persistSpy.getMockImplementation();
+    persistSpy.mockImplementation(async function (
+      this: WeixinChannelAdapter,
+      task: () => Promise<void>,
+    ): Promise<void> {
+      const beforeTokens = await fs
+        .access(tokenFile)
+        .then(() => true)
+        .catch(() => false);
+      const beforeSync = await fs
+        .access(syncFile)
+        .then(() => true)
+        .catch(() => false);
+      await (origPersist
+        ? origPersist.call(this, task)
+        : (WeixinChannelAdapter.prototype as unknown as { persist: (t: () => Promise<void>) => Promise<void> }).persist.call(
+            this,
+            task,
+          ));
+      const afterTokens = await fs
+        .access(tokenFile)
+        .then(() => true)
+        .catch(() => false);
+      const afterSync = await fs
+        .access(syncFile)
+        .then(() => true)
+        .catch(() => false);
+      if (!beforeTokens && afterTokens) persistOrder.push("tokens");
+      if (!beforeSync && afterSync) persistOrder.push("cursor");
+    });
+
+    expect(await adapter.pollOnce()).toBe("ok");
+    expect(seenTokensInHandler).toEqual(Array.from({ length: 10 }, (_, i) => `ctx-${i}`));
+    expect(tokenFileExistedDuringEmit).toEqual(Array(10).fill(false));
+    expect(persistSpy).toHaveBeenCalledTimes(2);
+    expect(persistOrder).toEqual(["tokens", "cursor"]);
+
+    const restored = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: fakeFetch({}).impl });
+    await restored.loadState();
+    expect(restored.getCursor()).toBe("cursor-batch");
+    for (let i = 0; i < 5; i += 1) {
+      expect(restored.getContextToken(`peer-${i}@im.wechat`)).toBe(`ctx-${i + 5}`);
+    }
+  });
+
+  it("skips disk writes when inbound messages carry unchanged context tokens", async () => {
+    const dir = await tempDir();
+    const { impl } = fakeFetch({
+      "ilink/bot/getupdates": [
+        () => json({ ret: 0, get_updates_buf: "cursor-1", msgs: [textMessage("u-1", "first", "ctx-same")] }),
+        () => json({ ret: 0, get_updates_buf: "cursor-1", msgs: [textMessage("u-2", "second", "ctx-same")] }),
+      ],
+    });
+    const adapter = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: impl });
+    const persistSpy = vi.spyOn(
+      adapter as unknown as { persist: (task: () => Promise<void>) => Promise<void> },
+      "persist",
+    );
+
+    expect(await adapter.pollOnce()).toBe("ok");
+    expect(persistSpy).toHaveBeenCalledTimes(2);
+
+    persistSpy.mockClear();
+    expect(await adapter.pollOnce()).toBe("ok");
+    expect(persistSpy).not.toHaveBeenCalled();
+  });
+
+  it("flushes pending context tokens during stop() and retries after a write failure", async () => {
+    const dir = await tempDir();
+    const adapter = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: fakeFetch({}).impl });
+    const tokenFile = path.join(dir, "weixin", "bot123_im.bot.context-tokens.json");
+
+    await adapter.handleMessage(textMessage("s-1", "before stop", "ctx-stop"));
+    expect(
+      await fs
+        .access(tokenFile)
+        .then(() => true)
+        .catch(() => false),
+    ).toBe(false);
+
+    await adapter.stop();
+    const restored = new WeixinChannelAdapter(makeConfig(dir), { fetchImpl: fakeFetch({}).impl });
+    await restored.loadState();
+    expect(restored.getContextToken(PEER)).toBe("ctx-stop");
+
+    // Simulate a failed flush by blocking the target path with a directory, then recover on stop().
+    const retryDir = await tempDir();
+    const blockedTokenFile = path.join(retryDir, "weixin", "bot123_im.bot.context-tokens.json");
+    await fs.mkdir(blockedTokenFile, { recursive: true });
+    const { impl } = fakeFetch({
+      "ilink/bot/getupdates": () => json({ ret: 0, msgs: [textMessage("r-1", "retry me", "ctx-retry")] }),
+    });
+    const retrying = new WeixinChannelAdapter(makeConfig(retryDir), { fetchImpl: impl });
+    expect(await retrying.pollOnce()).toBe("ok");
+    expect(retrying.getStats().lastError).toBeTruthy();
+
+    await fs.rm(blockedTokenFile, { recursive: true, force: true });
+    await retrying.stop();
+    const afterRetry = new WeixinChannelAdapter(makeConfig(retryDir), { fetchImpl: fakeFetch({}).impl });
+    await afterRetry.loadState();
+    expect(afterRetry.getContextToken(PEER)).toBe("ctx-retry");
   });
 
   it("echoes the peer's latest context_token on every reply and chunks long text", async () => {

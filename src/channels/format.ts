@@ -12,6 +12,12 @@ const FILE_LINK_RE = /\[([^\]]*)\]\((file:\/\/[^)\s]*)\)/g;
 const LINE_FRAGMENT_RE = /#L(\d+)(?:-L?(\d+))?/;
 const MARKDOWN_LINK_RE = /(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const INLINE_CODE_RE = /(`+)([^`\n]*?)\1/g;
+const DOUBLE_UNDERSCORE_RE = /(?<![\w])__(?=\S)([^_\n]+?)__(?![\w])/g;
+const SINGLE_ASTERISK_RE = /(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g;
+const SINGLE_UNDERSCORE_RE = /(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/g;
+const CODE_SENTINEL_RE = /\u0000(\d+)\u0000/g;
+const LINK_SENTINEL_RE = /\u0001(\d+)\u0001/g;
+const HTML_ESCAPE_RE = /[&<>]/g;
 
 function splitCells(trimmedLine: string): string[] {
   return trimmedLine
@@ -70,6 +76,26 @@ function replaceFileLinks(line: string): string {
   });
 }
 
+function splitLinesWithoutIdeFileLinks(text: string): string[] {
+  const normalized = text.includes("\r\n") ? text.replace(/\r\n/g, "\n") : text;
+  const lines = normalized.split("\n");
+  if (!normalized.includes("file://")) {
+    return lines;
+  }
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (FENCE_LINE_RE.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && line.includes("file://")) {
+      lines[i] = replaceFileLinks(line);
+    }
+  }
+  return lines;
+}
+
 /**
  * Replace IDE `[label](file:///...#L10-L20)` links with concise inline code.
  * Content inside fenced code blocks is left byte-for-byte untouched.
@@ -78,16 +104,10 @@ export function stripIdeFileLinks(text: string): string {
   if (!text) {
     return "";
   }
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  let inFence = false;
-  const out = lines.map((line) => {
-    if (FENCE_LINE_RE.test(line.trim())) {
-      inFence = !inFence;
-      return line;
-    }
-    return inFence ? line : replaceFileLinks(line);
-  });
-  return out.join("\n");
+  if (!text.includes("file://")) {
+    return text.includes("\r\n") ? text.replace(/\r\n/g, "\n") : text;
+  }
+  return splitLinesWithoutIdeFileLinks(text).join("\n");
 }
 
 function protectInlineCode(input: string): { text: string; spans: string[] } {
@@ -157,43 +177,78 @@ function replaceDelimitedEmphasis(
 }
 
 function unwrapEmphasis(input: string): string {
+  const hasAsterisk = input.includes("*");
+  const hasUnderscore = input.includes("_");
+  const hasTilde = input.includes("~");
+  if (!hasAsterisk && !hasUnderscore && !hasTilde) {
+    return input;
+  }
+
   let text = input;
-  text = replaceDelimitedEmphasis(text, "**", "", "");
-  // Intraword underscores (foo_bar_baz) are excluded by the word-boundary guards.
-  text = text.replace(/(?<![\w])__(?=\S)([^_\n]+?)__(?![\w])/g, "$1");
-  text = replaceDelimitedEmphasis(text, "~~", "", "");
-  text = text.replace(/(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, "$1");
-  text = text.replace(/(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/g, "$1");
+  if (hasAsterisk) {
+    text = replaceDelimitedEmphasis(text, "**", "", "");
+  }
+  if (hasUnderscore && text.includes("__")) {
+    // Intraword underscores (foo_bar_baz) are excluded by the word-boundary guards.
+    text = text.replace(DOUBLE_UNDERSCORE_RE, "$1");
+  }
+  if (hasTilde) {
+    text = replaceDelimitedEmphasis(text, "~~", "", "");
+  }
+  if (hasAsterisk && text.includes("*")) {
+    text = text.replace(SINGLE_ASTERISK_RE, "$1");
+  }
+  if (hasUnderscore && text.includes("_")) {
+    text = text.replace(SINGLE_UNDERSCORE_RE, "$1");
+  }
   return text;
 }
 
 function formatInlineText(input: string): string {
-  const { text: protectedText, spans } = protectInlineCode(input);
-  let text = protectedText.replace(
-    MARKDOWN_LINK_RE,
-    (_match, label: string, url: string) =>
-      label.trim() === url.trim() ? url : `${label} (${url})`,
-  );
+  if (!input) {
+    return "";
+  }
+  let text = input;
+  let spans: string[] | null = null;
+  if (text.includes("`")) {
+    const protectedCode = protectInlineCode(text);
+    text = protectedCode.text;
+    if (protectedCode.spans.length > 0) {
+      spans = protectedCode.spans;
+    }
+  }
+  if (text.includes("](") && text.includes("[")) {
+    text = text.replace(
+      MARKDOWN_LINK_RE,
+      (_match, label: string, url: string) =>
+        label.trim() === url.trim() ? url : `${label} (${url})`,
+    );
+  }
   text = unwrapEmphasis(text);
-  text = text.replace(/\u0000(\d+)\u0000/g, (_match, idx: string) => spans[Number(idx)] ?? "");
+  if (spans) {
+    text = text.replace(CODE_SENTINEL_RE, (_match, idx: string) => spans[Number(idx)] ?? "");
+  }
   return text;
 }
 
-function renderPlainTableRow(headers: string[], cells: string[]): string[] {
-  const pairs = cells.map((cell, idx) => {
-    const header = headers[idx];
-    return header ? `${formatInlineText(header)}: ${formatInlineText(cell)}` : formatInlineText(cell);
-  });
-  const compact = `• ${pairs.join(" | ")}`;
-  if (headers.length <= 2 && compact.length <= 60) {
-    return [compact];
+function renderPlainTableRow(formattedHeaders: string[], cells: string[]): string[] {
+  const formattedCells = cells.map(formatInlineText);
+  if (formattedHeaders.length <= 2) {
+    const pairs = formattedCells.map((value, idx) => {
+      const header = formattedHeaders[idx];
+      return header ? `${header}: ${value}` : value;
+    });
+    const compact = `• ${pairs.join(" | ")}`;
+    if (compact.length <= 60) {
+      return [compact];
+    }
   }
 
-  const lines = [`▸ ${formatInlineText(cells[0] ?? "")}`];
-  for (let idx = 1; idx < cells.length; idx += 1) {
-    const header = headers[idx];
-    const value = formatInlineText(cells[idx] ?? "");
-    lines.push(header ? `  • ${formatInlineText(header)}: ${value}` : `  • ${value}`);
+  const lines = [`▸ ${formattedCells[0] ?? ""}`];
+  for (let idx = 1; idx < formattedCells.length; idx += 1) {
+    const header = formattedHeaders[idx];
+    const value = formattedCells[idx] ?? "";
+    lines.push(header ? `  • ${header}: ${value}` : `  • ${value}`);
   }
   return lines;
 }
@@ -206,7 +261,7 @@ export function stripMarkdownToReadableText(text: string): string {
   if (!text) {
     return "";
   }
-  const lines = stripIdeFileLinks(text).replace(/\r\n/g, "\n").split("\n");
+  const lines = splitLinesWithoutIdeFileLinks(text);
   const out: string[] = [];
   let inFence = false;
   let tableHeaders: string[] | null = null;
@@ -264,7 +319,7 @@ export function stripMarkdownToReadableText(text: string): string {
         isTableLine(nextLine) &&
         splitCells(nextLine).every(isSeparatorCell)
       ) {
-        tableHeaders = cells;
+        tableHeaders = cells.map((header) => (header ? formatInlineText(header) : ""));
         continue;
       }
 
@@ -306,7 +361,12 @@ export function stripMarkdownToReadableText(text: string): string {
 // --------------------------------------------------------------- Telegram HTML
 
 function escapeHtml(text: string): string {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  if (!text.includes("&") && !text.includes("<") && !text.includes(">")) {
+    return text;
+  }
+  return text.replace(HTML_ESCAPE_RE, (ch) =>
+    ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : "&gt;",
+  );
 }
 
 function escapeAttribute(text: string): string {
@@ -318,67 +378,104 @@ function sanitizeLanguage(lang: string): string {
 }
 
 function renderEmphasis(escapedText: string): string {
+  const hasAsterisk = escapedText.includes("*");
+  const hasUnderscore = escapedText.includes("_");
+  const hasTilde = escapedText.includes("~");
+  if (!hasAsterisk && !hasUnderscore && !hasTilde) {
+    return escapedText;
+  }
+
   let text = escapedText;
-  text = replaceDelimitedEmphasis(text, "**", "<b>", "</b>");
-  text = text.replace(
-    /(?<![\w])__(?=\S)([^_\n]+?)__(?![\w])/g,
-    "<b>$1</b>",
-  );
-  text = replaceDelimitedEmphasis(text, "~~", "<s>", "</s>");
-  text = text.replace(/(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, "<i>$1</i>");
-  text = text.replace(/(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/g, "<i>$1</i>");
+  if (hasAsterisk) {
+    text = replaceDelimitedEmphasis(text, "**", "<b>", "</b>");
+  }
+  if (hasUnderscore && text.includes("__")) {
+    text = text.replace(DOUBLE_UNDERSCORE_RE, "<b>$1</b>");
+  }
+  if (hasTilde) {
+    text = replaceDelimitedEmphasis(text, "~~", "<s>", "</s>");
+  }
+  if (hasAsterisk && text.includes("*")) {
+    text = text.replace(SINGLE_ASTERISK_RE, "<i>$1</i>");
+  }
+  if (hasUnderscore && text.includes("_")) {
+    text = text.replace(SINGLE_UNDERSCORE_RE, "<i>$1</i>");
+  }
   return text;
 }
 
 const SAFE_LINK_SCHEME_RE = /^(?:https?:\/\/|mailto:|tg:\/\/)/i;
 
 function renderTelegramInline(input: string): string {
-  const { text: protectedText, spans } = protectInlineCode(input);
-  const restoreCode = (value: string): string =>
-    value.replace(/\u0000(\d+)\u0000/g, (_match, idx: string) => {
-      const raw = escapeHtml(spans[Number(idx)] ?? "");
-      return `<code>${raw}</code>`;
-    });
-
-  const links: string[] = [];
-  let text = protectedText.replace(
-    MARKDOWN_LINK_RE,
-    (_match, label: string, url: string) => {
-      if (!SAFE_LINK_SCHEME_RE.test(url)) {
-        return `[${label}](${url})`;
-      }
-      const renderedLabel = restoreCode(renderEmphasis(escapeHtml(label)));
-      links.push(`<a href="${escapeAttribute(url)}">${renderedLabel}</a>`);
-      return `\u0001${links.length - 1}\u0001`;
-    },
-  );
-
-  text = escapeHtml(text);
-  text = renderEmphasis(text);
-  text = restoreCode(text);
-  text = text.replace(/\u0001(\d+)\u0001/g, (_match, idx: string) => links[Number(idx)] ?? "");
-  return text;
-}
-
-function renderTelegramTableRow(headers: string[], cells: string[]): string[] {
-  if (headers.length <= 2) {
-    const pairs = cells.map((cell, idx) => {
-      const header = headers[idx];
-      return header
-        ? `<b>${renderTelegramInline(header)}</b>: ${renderTelegramInline(cell)}`
-        : renderTelegramInline(cell);
-    });
-    const plainLength = pairs.join(" | ").length + 2;
-    if (plainLength <= 60) {
-      return [`• ${pairs.join(" | ")}`];
+  if (!input) {
+    return "";
+  }
+  let text = input;
+  let spans: string[] | null = null;
+  if (text.includes("`")) {
+    const protectedCode = protectInlineCode(text);
+    text = protectedCode.text;
+    if (protectedCode.spans.length > 0) {
+      spans = protectedCode.spans;
     }
   }
 
-  const lines = [`▸ <b>${renderTelegramInline(cells[0] ?? "")}</b>`];
-  for (let idx = 1; idx < cells.length; idx += 1) {
-    const header = headers[idx];
-    const value = renderTelegramInline(cells[idx] ?? "");
-    lines.push(header ? `  <b>${renderTelegramInline(header)}</b>: ${value}` : `  ${value}`);
+  const restoreCode = (value: string): string =>
+    spans
+      ? value.replace(CODE_SENTINEL_RE, (_match, idx: string) => {
+          const raw = escapeHtml(spans[Number(idx)] ?? "");
+          return `<code>${raw}</code>`;
+        })
+      : value;
+
+  let links: string[] | null = null;
+  if (text.includes("](") && text.includes("[")) {
+    const collectedLinks: string[] = [];
+    text = text.replace(
+      MARKDOWN_LINK_RE,
+      (_match, label: string, url: string) => {
+        if (!SAFE_LINK_SCHEME_RE.test(url)) {
+          return `[${label}](${url})`;
+        }
+        const renderedLabel = restoreCode(renderEmphasis(escapeHtml(label)));
+        collectedLinks.push(`<a href="${escapeAttribute(url)}">${renderedLabel}</a>`);
+        return `\u0001${collectedLinks.length - 1}\u0001`;
+      },
+    );
+    if (collectedLinks.length > 0) {
+      links = collectedLinks;
+    }
+  }
+
+  text = escapeHtml(text);
+  text = renderEmphasis(text);
+  if (spans) {
+    text = restoreCode(text);
+  }
+  if (links) {
+    text = text.replace(LINK_SENTINEL_RE, (_match, idx: string) => links[Number(idx)] ?? "");
+  }
+  return text;
+}
+
+function renderTelegramTableRow(formattedHeaders: string[], cells: string[]): string[] {
+  const formattedCells = cells.map(renderTelegramInline);
+  if (formattedHeaders.length <= 2) {
+    const pairs = formattedCells.map((value, idx) => {
+      const header = formattedHeaders[idx];
+      return header ? `<b>${header}</b>: ${value}` : value;
+    });
+    const joined = pairs.join(" | ");
+    if (joined.length + 2 <= 60) {
+      return [`• ${joined}`];
+    }
+  }
+
+  const lines = [`▸ <b>${formattedCells[0] ?? ""}</b>`];
+  for (let idx = 1; idx < formattedCells.length; idx += 1) {
+    const header = formattedHeaders[idx];
+    const value = formattedCells[idx] ?? "";
+    lines.push(header ? `  <b>${header}</b>: ${value}` : `  ${value}`);
   }
   return lines;
 }
@@ -392,7 +489,7 @@ export function markdownToTelegramHtml(text: string): string {
   if (!text) {
     return "";
   }
-  const lines = stripIdeFileLinks(text).replace(/\r\n/g, "\n").split("\n");
+  const lines = splitLinesWithoutIdeFileLinks(text);
   const out: string[] = [];
   let inFence = false;
   let fenceLang = "";
@@ -481,7 +578,7 @@ export function markdownToTelegramHtml(text: string): string {
         isTableLine(nextLine) &&
         splitCells(nextLine).every(isSeparatorCell)
       ) {
-        tableHeaders = cells;
+        tableHeaders = cells.map((header) => (header ? renderTelegramInline(header) : ""));
         continue;
       }
 

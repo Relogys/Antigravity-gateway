@@ -295,6 +295,10 @@ function timingSafeCodeMatch(a: string, b: string): boolean {
  * `state.json.bak` snapshot of the previous on-disk state, and recover from a
  * corrupt/truncated primary file without losing the last good snapshot.
  */
+interface BatchContext {
+  dirty: boolean;
+}
+
 export class GatewayStore {
   private readonly filePath: string;
   private readonly backupFilePath: string;
@@ -322,6 +326,7 @@ export class GatewayStore {
   private activeFlush?: Promise<void>;
 
   private readonly lockContext = new AsyncLocalStorage<true>();
+  private readonly batchContext = new AsyncLocalStorage<BatchContext>();
 
   constructor(private readonly dataDir: string) {
     this.filePath = path.join(dataDir, "state.json");
@@ -406,6 +411,12 @@ export class GatewayStore {
   }
 
   async save(): Promise<void> {
+    const batch = this.batchContext.getStore();
+    if (batch) {
+      batch.dirty = true;
+      return;
+    }
+
     if (this.lockContext.getStore()) {
       await this.flushOnceLocked();
       return;
@@ -434,7 +445,7 @@ export class GatewayStore {
 
   private async flushOnceLocked(): Promise<void> {
     await this.refreshStateFromDisk();
-    const content = JSON.stringify(this.state, null, 2);
+    const content = JSON.stringify(this.state);
     if (content !== this.lastLoadedContent) {
       const snapshot = snapshotPersistedState(this.state);
       await this.persistLocked(content, snapshot);
@@ -503,14 +514,78 @@ export class GatewayStore {
 
   /**
    * Read-modify-write a fresh snapshot under the cross-process lock so CLI
-   * invocations never clobber a concurrently running daemon.
+   * invocations never clobber a concurrently running daemon. Intermediate
+   * `save()` calls inside `fn` are deferred into a single flush on success;
+   * if `fn` throws, in-memory state is rolled back and disk is left untouched.
    */
   async mutateAtomic<T>(fn: () => T | Promise<T>): Promise<T> {
+    const existingBatch = this.batchContext.getStore();
+    if (existingBatch) {
+      const preBatchState = snapshotPersistedState(this.state);
+      const prevDirty = existingBatch.dirty;
+      try {
+        return await fn();
+      } catch (err) {
+        this.state = preBatchState;
+        existingBatch.dirty = prevDirty;
+        throw err;
+      }
+    }
+
     await this.ensureDataDir();
     return this.withFileLock(async () => {
       await this.load();
-      const result = await fn();
-      await this.save();
+      const preBatchState = snapshotPersistedState(this.state);
+      const batch: BatchContext = { dirty: false };
+      let result: T;
+      try {
+        result = await this.batchContext.run(batch, () => fn());
+      } catch (err) {
+        this.state = preBatchState;
+        throw err;
+      }
+      if (batch.dirty) {
+        await this.flushOnceLocked();
+      }
+      return result;
+    });
+  }
+
+  /**
+   * Batch same-process multi-step mutations under a single lock acquisition,
+   * merging external disk changes once up front and persisting once at the end.
+   * Nested calls reuse the enclosing batch; thrown errors roll back in-memory
+   * mutations without touching disk.
+   */
+  async batch<T>(fn: () => T | Promise<T>): Promise<T> {
+    const existingBatch = this.batchContext.getStore();
+    if (existingBatch) {
+      const preNestedState = snapshotPersistedState(this.state);
+      const prevDirty = existingBatch.dirty;
+      try {
+        return await fn();
+      } catch (err) {
+        this.state = preNestedState;
+        existingBatch.dirty = prevDirty;
+        throw err;
+      }
+    }
+
+    await this.ensureDataDir();
+    return this.withFileLock(async () => {
+      await this.refreshStateFromDisk();
+      const preBatchState = snapshotPersistedState(this.state);
+      const batch: BatchContext = { dirty: false };
+      let result: T;
+      try {
+        result = await this.batchContext.run(batch, () => fn());
+      } catch (err) {
+        this.state = preBatchState;
+        throw err;
+      }
+      if (batch.dirty) {
+        await this.flushOnceLocked();
+      }
       return result;
     });
   }
@@ -879,6 +954,16 @@ export class GatewayStore {
       this.lastLoadedContent === this.lastWrittenContent &&
       signaturesEqual(this.lastWrittenSignature, currentSignature)
     ) {
+      return;
+    }
+
+    if (
+      this.lastLoadedContent !== undefined &&
+      signaturesEqual(this.lastSeenSignature, currentSignature)
+    ) {
+      if (this.lastLoadedContent !== this.lastWrittenContent) {
+        await fs.copyFile(this.filePath, this.backupFilePath).catch(() => {});
+      }
       return;
     }
 

@@ -254,39 +254,41 @@ export async function handleSessionCommand(
         return true;
       }
       await ctx.backend.resetSession(chatId);
-      await ctx.store.deleteSession(chatId);
       const freshTitle = args.trim()
         ? `[${ctx.resolveChannelGroup()}] ${args.trim()}`
         : undefined;
-      if (freshTitle) {
-        await ctx.ensureSessionRecord({
-          sessionId: "",
-          promptInjected: false,
-          ...(prev
-            ? {
-                cwd: prev.cwd,
-                model: prev.model,
-                effort: prev.effort,
-                mode: prev.mode,
-                approvalMode: prev.approvalMode,
-                busyMode: prev.busyMode,
-              }
-            : {}),
-          title: freshTitle,
-        });
-      } else if (prev && prev.cwd !== ctx.config.defaultCwd) {
-        await ctx.ensureSessionRecord({
-          sessionId: "",
-          cwd: prev.cwd,
-          model: prev.model,
-          effort: prev.effort,
-          mode: prev.mode,
-          approvalMode: prev.approvalMode,
-          busyMode: prev.busyMode,
-          title: undefined,
-          promptInjected: false,
-        });
-      }
+      await ctx.store.batch(async () => {
+        await ctx.store.deleteSession(chatId);
+        if (freshTitle) {
+          await ctx.ensureSessionRecord({
+            sessionId: "",
+            promptInjected: false,
+            ...(prev
+              ? {
+                  cwd: prev.cwd,
+                  model: prev.model,
+                  effort: prev.effort,
+                  mode: prev.mode,
+                  approvalMode: prev.approvalMode,
+                  busyMode: prev.busyMode,
+                }
+              : {}),
+            title: freshTitle,
+          });
+        } else if (prev && prev.cwd !== ctx.config.defaultCwd) {
+          await ctx.ensureSessionRecord({
+            sessionId: "",
+            cwd: prev.cwd,
+            model: prev.model,
+            effort: prev.effort,
+            mode: prev.mode,
+            approvalMode: prev.approvalMode,
+            busyMode: prev.busyMode,
+            title: undefined,
+            promptInjected: false,
+          });
+        }
+      });
       await ctx.sendReply(
         chatId,
         freshTitle ? `🆕 Started a fresh session: ${freshTitle}` : "🆕 Started a fresh session.",

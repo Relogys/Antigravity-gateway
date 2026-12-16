@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -16,6 +15,7 @@ import {
   errorMessage,
   isMentioned,
   MAX_INLINE_MEDIA_BYTES,
+  readFileWithinLimit,
   saveInboundMedia,
   resolveInboundMediaDir,
 } from "./utils.js";
@@ -535,10 +535,13 @@ export class FeishuChannelAdapter extends BaseChannelAdapter {
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
     if (att.buffer) {
+      if (att.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`Feishu outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       return att.buffer;
     }
     if (att.path) {
-      return readFile(att.path);
+      return readFileWithinLimit(att.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (att.url) {
       return downloadToBuffer(att.url);

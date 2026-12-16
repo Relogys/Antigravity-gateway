@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { stripIdeFileLinks } from "../channels/format.js";
-import { resolveInboundMediaDir } from "../channels/utils.js";
+import { MAX_INLINE_MEDIA_BYTES, resolveInboundMediaDir } from "../channels/utils.js";
 import { normalizeSenderId, type GatewayConfig } from "../config.js";
 import type { OutboundMediaCategory } from "../types.js";
 
@@ -425,6 +425,8 @@ export interface OutboundMediaPolicy {
    * a different outbound form from an audio attachment.
    */
   readonly voiceExtensions?: readonly string[];
+  /** Maximum allowed local file size in bytes (defaults to `MAX_INLINE_MEDIA_BYTES`, 20 MiB). */
+  readonly maxFileBytes?: number;
 }
 
 /** Intersect channel-declared categories with `OUTBOUND_MEDIA_ALLOW_TYPES`. */
@@ -447,6 +449,7 @@ export function buildOutboundMediaPolicy(
   capabilities: {
     readonly outboundMedia: readonly OutboundMediaCategory[];
     readonly voiceExtensions?: readonly string[];
+    readonly maxFileBytes?: number;
   },
   config: Pick<GatewayConfig, "outboundMediaAllowTypes" | "outboundMediaAllowExtensions">,
 ): OutboundMediaPolicy {
@@ -457,6 +460,7 @@ export function buildOutboundMediaPolicy(
     ),
     allowedExtensions: config.outboundMediaAllowExtensions,
     voiceExtensions: capabilities.voiceExtensions,
+    maxFileBytes: capabilities.maxFileBytes ?? MAX_INLINE_MEDIA_BYTES,
   };
 }
 
@@ -686,10 +690,19 @@ export function extractOutboundMedia(
 
 async function resolveTargetRealpath(
   resolved: string,
-): Promise<{ exists: boolean; realPath: string }> {
+): Promise<{ exists: boolean; realPath: string; size?: number }> {
   try {
     const realPath = await fs.promises.realpath(resolved);
-    return { exists: true, realPath };
+    let size: number | undefined;
+    try {
+      const st = await fs.promises.stat(realPath);
+      if (st.isFile()) {
+        size = st.size;
+      }
+    } catch {
+      // Leave size undefined if stat fails; channel adapters enforce size on open.
+    }
+    return { exists: true, realPath, size };
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code === "ENOENT" || code === "ENOTDIR") {
@@ -748,7 +761,7 @@ export async function extractOutboundMediaAsync(
   const entries: DirectiveEntry[] = [];
   const candidateRealpathPromises = new Map<
     string,
-    Promise<{ exists: boolean; realPath: string }>
+    Promise<{ exists: boolean; realPath: string; size?: number }>
   >();
 
   for (const rawTarget of rawTargets) {
@@ -776,7 +789,7 @@ export async function extractOutboundMediaAsync(
     }
   }
 
-  const resolvedTargets = new Map<string, { exists: boolean; realPath: string }>();
+  const resolvedTargets = new Map<string, { exists: boolean; realPath: string; size?: number }>();
   if (candidateRealpathPromises.size > 0) {
     const resolvedList = await Promise.all(
       [...candidateRealpathPromises.entries()].map(async ([target, promise]) => [
@@ -819,6 +832,8 @@ export async function extractOutboundMediaAsync(
     blockedReasons.add(reason);
   };
 
+  const maxFileBytes = policy?.maxFileBytes ?? MAX_INLINE_MEDIA_BYTES;
+
   for (const entry of entries) {
     if (entry.kind === "blocked") {
       block(entry.reason);
@@ -847,6 +862,11 @@ export async function extractOutboundMediaAsync(
         block(verdict.reason ?? "extension_not_allowed");
         continue;
       }
+    }
+
+    if (info?.exists && info.size !== undefined && info.size > maxFileBytes) {
+      block("file_too_large");
+      continue;
     }
 
     if (!seen.has(resolved)) {

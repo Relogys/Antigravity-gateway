@@ -1,5 +1,4 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import http from "node:http";
 import type { GatewayConfig, WhatsAppConfig } from "../config.js";
 import type {
@@ -15,6 +14,7 @@ import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import { downloadInboundMedia } from "./media.js";
 import {
   BoundedDedupeCache,
+  MAX_INLINE_MEDIA_BYTES,
   chunkText,
   closeHttpServer,
   configureHttpServerTimeouts,
@@ -23,7 +23,9 @@ import {
   listenHttpServer,
   parseRequestUrl,
   readBoundedHttpBody,
+  readFileWithinLimit,
   resolveInboundMediaDir,
+  toArrayBufferView,
 } from "./utils.js";
 
 const GRAPH_BASE = "https://graph.facebook.com";
@@ -620,8 +622,11 @@ export class WhatsAppChannelAdapter extends BaseChannelAdapter {
       return undefined;
     }
     let data = attachment.buffer;
+    if (data && data.byteLength > MAX_INLINE_MEDIA_BYTES) {
+      throw new Error(`WhatsApp outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+    }
     if (!data && attachment.path) {
-      data = await readFile(attachment.path);
+      data = await readFileWithinLimit(attachment.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (!data || data.byteLength === 0) {
       return undefined;
@@ -642,7 +647,7 @@ export class WhatsAppChannelAdapter extends BaseChannelAdapter {
     form.append("type", mimeType);
     form.append(
       "file",
-      new Blob([new Uint8Array(data)], { type: mimeType }),
+      new Blob([toArrayBufferView(data)], { type: mimeType }),
       filename ?? "upload",
     );
 

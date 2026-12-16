@@ -5,7 +5,6 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
@@ -28,15 +27,17 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   parseRequestUrl,
   readBoundedHttpBody,
+  readFileWithinLimit,
   readResponseWithinLimit,
   saveInboundMedia,
+  toArrayBufferView,
   resolveInboundMediaDir,
 } from "./utils.js";
 
 const API_BASE = "https://qyapi.weixin.qq.com";
 const MAX_TEXT = 2000;
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_OUTBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
+const MAX_OUTBOUND_MEDIA_BYTES = MAX_INLINE_MEDIA_BYTES;
 const INVALID_TOKEN_ERRCODES = new Set([40001, 40014, 42001]);
 
 export interface WeComAdapterOptions {
@@ -220,6 +221,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   private token?: { value: string; expiresAt: number };
   private tokenRequest?: Promise<string>;
   private lifecycle = new AbortController();
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     private readonly config: GatewayConfig,
@@ -282,6 +284,8 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     this.boundPort = null;
     this.handler = undefined;
     await closeHttpServer(server);
+    await Promise.allSettled(this.inFlight);
+    this.inFlight.clear();
   }
 
   private text(res: http.ServerResponse, status: number, body: string): void {
@@ -361,8 +365,13 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     const encrypted = xmlValue(body, "Encrypt");
     this.checkSignature(url, encrypted);
     const xml = encrypted ? this.decrypt(body) : body;
-    await this.handleXml(xml);
     this.text(res, 200, "success");
+    const task = this.handleXml(xml)
+      .catch((err) => this.noteError(err))
+      .finally(() => {
+        this.inFlight.delete(task);
+      });
+    this.inFlight.add(task);
   }
 
   /** Parse and deliver one decrypted (or plaintext) WeCom XML callback. Exposed for tests. */
@@ -443,7 +452,9 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
       const url = new URL(`${API_BASE}/cgi-bin/gettoken`);
       url.searchParams.set("corpid", cfg.corpId);
       url.searchParams.set("corpsecret", cfg.secret);
-      const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+      const res = await this.fetchImpl(url, {
+        signal: AbortSignal.any([AbortSignal.timeout(15_000), this.lifecycle.signal]),
+      });
       const body = (await res.json().catch(() => ({}))) as WeComApiResponse & {
         access_token?: string;
         expires_in?: number;
@@ -472,7 +483,10 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     const url = new URL(`${API_BASE}${pathname}`);
     // Preserve operation params such as media_id and the media upload type.
     url.searchParams.set("access_token", token);
-    return this.fetchImpl(url, { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) });
+    return this.fetchImpl(url, {
+      ...init,
+      signal: AbortSignal.any([init.signal ?? AbortSignal.timeout(30_000), this.lifecycle.signal]),
+    });
   }
 
   private async apiJsonCall(
@@ -570,11 +584,16 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   }
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
-    const data = att.buffer ?? (att.path ? await readFile(att.path) : await this.downloadOutbound(att.url));
-    if (data.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
-      throw new Error(`WeCom outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
+    if (att.buffer) {
+      if (att.buffer.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
+        throw new Error(`WeCom outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
+      }
+      return att.buffer;
     }
-    return data;
+    if (att.path) {
+      return readFileWithinLimit(att.path, MAX_OUTBOUND_MEDIA_BYTES);
+    }
+    return this.downloadOutbound(att.url);
   }
 
   private async downloadOutbound(url: string | undefined): Promise<Buffer> {
@@ -609,7 +628,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
         const form = new FormData();
         form.append(
           "media",
-          new Blob([new Uint8Array(data)], { type: mimeType }),
+          new Blob([toArrayBufferView(data)], { type: mimeType }),
           att.name ?? (att.path ? path.basename(att.path) : `attachment.${type === "image" ? "jpg" : "bin"}`),
         );
         return { method: "POST", body: form };

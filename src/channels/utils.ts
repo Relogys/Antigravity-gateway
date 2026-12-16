@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import type http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import path from "node:path";
@@ -393,6 +394,115 @@ export async function readResponseWithinLimit(
   return Buffer.concat(chunks);
 }
 
+/** Error thrown when a local file exceeds the configured byte cap. */
+export class FileSizeLimitError extends Error {
+  readonly maxBytes: number;
+  readonly actualBytes?: number;
+
+  constructor(maxBytes: number, actualBytes?: number) {
+    super(`File exceeds ${maxBytes} bytes`);
+    this.name = "FileSizeLimitError";
+    this.maxBytes = maxBytes;
+    this.actualBytes = actualBytes;
+  }
+}
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Open a local regular file, check its size on the open descriptor before
+ * allocating a payload buffer, and read up to `maxBytes` while guarding
+ * against TOCTOU file growth during the read.
+ */
+export async function readFileWithinLimit(filePath: string, maxBytes: number): Promise<Buffer> {
+  if (!Number.isFinite(maxBytes) || maxBytes < 0) {
+    throw new RangeError("maxBytes must be a non-negative finite number");
+  }
+  const openFlags = (fsConstants.O_RDONLY ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const handle = await open(filePath, openFlags);
+  try {
+    const st = await handle.stat();
+    if (!st.isFile()) {
+      throw new Error(`Not a regular file: ${filePath}`);
+    }
+    if (st.size > maxBytes) {
+      throw new FileSizeLimitError(maxBytes, st.size);
+    }
+
+    if (st.size > 0) {
+      const buf = Buffer.allocUnsafe(st.size);
+      let offset = 0;
+      while (offset < st.size) {
+        const { bytesRead } = await handle.read(buf, offset, st.size - offset, null);
+        if (bytesRead === 0) {
+          return buf.subarray(0, offset);
+        }
+        offset += bytesRead;
+      }
+
+      // Probe past the initially stated size to detect TOCTOU file growth.
+      const remainingAllowance = maxBytes - offset;
+      const probeLen = Math.min(READ_CHUNK_BYTES, remainingAllowance + 1);
+      const probe = Buffer.allocUnsafe(probeLen);
+      const probeRead = await handle.read(probe, 0, probeLen, null);
+      if (probeRead.bytesRead === 0) {
+        return buf;
+      }
+      let total = offset + probeRead.bytesRead;
+      if (total > maxBytes) {
+        throw new FileSizeLimitError(maxBytes, total);
+      }
+      const chunks: Buffer[] = [buf, probe.subarray(0, probeRead.bytesRead)];
+      for (;;) {
+        const nextLen = Math.min(READ_CHUNK_BYTES, maxBytes - total + 1);
+        const chunk = Buffer.allocUnsafe(nextLen);
+        const { bytesRead } = await handle.read(chunk, 0, nextLen, null);
+        if (bytesRead === 0) {
+          return Buffer.concat(chunks, total);
+        }
+        total += bytesRead;
+        if (total > maxBytes) {
+          throw new FileSizeLimitError(maxBytes, total);
+        }
+        chunks.push(chunk.subarray(0, bytesRead));
+      }
+    }
+
+    // Stated size is 0; still perform bounded reads in case the file grew after stat().
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const nextLen = Math.min(READ_CHUNK_BYTES, maxBytes - total + 1);
+      const chunk = Buffer.allocUnsafe(nextLen);
+      const { bytesRead } = await handle.read(chunk, 0, nextLen, null);
+      if (bytesRead === 0) {
+        return chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
+      }
+      total += bytesRead;
+      if (total > maxBytes) {
+        throw new FileSizeLimitError(maxBytes, total);
+      }
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/**
+ * Return a zero-copy `Uint8Array<ArrayBuffer>` view over `buf` for Web APIs
+ * (`Blob`, `fetch` body) that require an `ArrayBuffer`-backed view. Copies
+ * bytes only when `buf.buffer` is a `SharedArrayBuffer`.
+ */
+export function toArrayBufferView(buf: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (buf.buffer instanceof ArrayBuffer) {
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const copy = new Uint8Array(buf.byteLength);
+  copy.set(buf);
+  return copy;
+}
+
 /** True for loopback hosts (`127.0.0.0/8`, `localhost`, `::1`). */
 export function isLoopbackHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -685,4 +795,47 @@ export function reconnectDelayMs(attempt: number, initialMs = 500, maxMs = 30_00
 
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** Default maximum number of concurrent attachment transfers per message. */
+export const DEFAULT_ATTACHMENT_CONCURRENCY = 4;
+
+/**
+ * Run an async mapper over `items` with at most `concurrency` in-flight calls,
+ * preserving the original input order in the returned array.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  fn: (item: T, index: number) => Promise<R>,
+  concurrency = DEFAULT_ATTACHMENT_CONCURRENCY,
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  if (items.length === 1) {
+    return [await fn(items[0]!, 0)];
+  }
+  const limit = Number.isNaN(concurrency)
+    ? DEFAULT_ATTACHMENT_CONCURRENCY
+    : Math.max(1, Math.floor(concurrency));
+  const workerCount = Math.min(limit, items.length);
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const worker = async (): Promise<void> => {
+    while (!failed && nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      try {
+        results[idx] = await fn(items[idx]!, idx);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
 }

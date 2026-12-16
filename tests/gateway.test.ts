@@ -1,7 +1,9 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { runPairCommand } from "../src/cli.js";
 import type { GatewayConfig } from "../src/config.js";
 import {
   GatewayRouter,
@@ -1087,6 +1089,201 @@ describe("GatewayRouter integration", () => {
     const outbound = channel.sent.at(-1);
     expect(outbound?.text).toBe("Report ready.");
     expect(outbound?.attachments).toEqual([{ path: path.resolve(cwdDir, "report.png") }]);
+  });
+
+  it("short-circuits disallowed and unmentioned group messages before store auth and performs zero sync fs I/O during handleInbound", async () => {
+    const disallowed = await setupRouter({
+      configOverrides: {
+        allowedSenders: new Set(),
+        allowGroups: false,
+      },
+    });
+    await disallowed.store.addApprovedSender("+15550009999");
+
+    const allowed = await setupRouter({
+      configOverrides: {
+        allowedSenders: new Set(),
+        allowGroups: true,
+      },
+    });
+    await allowed.store.addApprovedSender("+15550009999");
+    // Reload a fresh store instance over the persisted state.json so we also
+    // verify the cold post-load check performs zero fs.open/fs.readFile calls.
+    const freshStore = new GatewayStore(allowed.dataDir);
+    await freshStore.load();
+    const freshChannel = new MockChannel();
+    const freshBackend = new MockBackend();
+    const freshRouter = new GatewayRouter({
+      config: allowed.config,
+      channel: freshChannel,
+      backend: freshBackend,
+      store: freshStore,
+      scheduler: new LoopScheduler(freshStore, async () => {}),
+    });
+    freshRouter.markReady();
+
+    const discordGuilds = await setupRouter({
+      configOverrides: {
+        allowedSenders: new Set(),
+        allowGroups: false,
+        discord: {
+          botToken: "discord-token",
+          allowGuilds: true,
+          allowedUsers: new Set(),
+        },
+      },
+    });
+    await discordGuilds.store.addApprovedSender("discord:777");
+
+    const statSyncSpy = vi.spyOn(fsSync, "statSync");
+    const readFileSyncSpy = vi.spyOn(fsSync, "readFileSync");
+    const statSpy = vi.spyOn(fs, "stat");
+    const openSpy = vi.spyOn(fs, "open");
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    const disallowedAuthSpy = vi.spyOn(disallowed.store, "isApprovedSender");
+    const freshAuthSpy = vi.spyOn(freshStore, "isApprovedSender");
+    const discordAuthSpy = vi.spyOn(discordGuilds.store, "isApprovedSender");
+
+    try {
+      // 1. Disallowed groups (allowGroups=false) drop before store lookup or disk I/O.
+      await disallowed.router.handleInbound(
+        makeInbound({
+          id: "grp-disallowed-mention",
+          chatId: "any;+;grp1",
+          senderId: "+15550009999",
+          isGroup: true,
+          mentionsBot: true,
+          text: "@agy /ping",
+        }),
+      );
+      await disallowed.router.handleInbound(
+        makeInbound({
+          id: "grp-disallowed-nomention",
+          chatId: "any;+;grp1",
+          senderId: "+15550009999",
+          isGroup: true,
+          mentionsBot: false,
+          text: "casual chat",
+        }),
+      );
+      expect(disallowedAuthSpy).not.toHaveBeenCalled();
+      expect(statSpy).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(disallowed.channel.sent).toHaveLength(0);
+
+      // 2. Unmentioned group messages (allowGroups=true, mentionsBot=false) drop before store/disk.
+      await freshRouter.handleInbound(
+        makeInbound({
+          id: "grp-unmentioned",
+          chatId: "any;+;grp2",
+          senderId: "+15550009999",
+          isGroup: true,
+          mentionsBot: false,
+          text: "regular group chatter",
+        }),
+      );
+      expect(freshAuthSpy).not.toHaveBeenCalled();
+      expect(statSpy).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(freshChannel.sent).toHaveLength(0);
+
+      // 3. Discord allowGuilds=true drops unmentioned guild messages before store/disk,
+      //    and authorizes mentioned guild messages asynchronously.
+      await discordGuilds.router.handleInbound(
+        makeInbound({
+          id: "discord-unmentioned",
+          channel: "discord",
+          chatId: "discord::guild-1",
+          senderId: "777",
+          isGroup: true,
+          mentionsBot: false,
+          text: "guild chatter",
+        }),
+      );
+      expect(discordAuthSpy).not.toHaveBeenCalled();
+      expect(statSpy).not.toHaveBeenCalled();
+
+      await discordGuilds.router.handleInbound(
+        makeInbound({
+          id: "discord-mentioned",
+          channel: "discord",
+          chatId: "discord::guild-1",
+          senderId: "777",
+          isGroup: true,
+          mentionsBot: true,
+          text: "@agy /ping",
+        }),
+      );
+      expect(discordAuthSpy).toHaveBeenCalledTimes(1);
+      expect(discordGuilds.channel.sent).toHaveLength(1);
+      expect(discordGuilds.channel.sent[0]?.text).toContain("Pong!");
+
+      // 4. First authorized inbound check after load() skips fs.open/fs.readFile on unchanged state.json.
+      statSpy.mockClear();
+      openSpy.mockClear();
+      readFileSpy.mockClear();
+      await freshRouter.handleInbound(
+        makeInbound({
+          id: "grp-mentioned-first",
+          chatId: "any;+;grp2",
+          senderId: "+15550009999",
+          isGroup: true,
+          mentionsBot: true,
+          text: "@agy /whoami",
+        }),
+      );
+      expect(freshChannel.sent).toHaveLength(1);
+      expect(freshChannel.sent[0]?.text).toContain("Auth: paired allowlist");
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // 5. Concurrent inbound burst coalesces onto a single async fs.stat check.
+      statSpy.mockClear();
+      await Promise.all(
+        Array.from({ length: 6 }, (_, idx) =>
+          freshRouter.handleInbound(
+            makeInbound({
+              id: `burst-${idx}`,
+              chatId: "any;+;grp2",
+              senderId: "+15550009999",
+              isGroup: true,
+              mentionsBot: true,
+              text: "@agy /ping",
+            }),
+          ),
+        ),
+      );
+      expect(freshChannel.sent).toHaveLength(7);
+      expect(statSpy).toHaveBeenCalledTimes(1);
+
+      // 6. External CLI revoke is honored immediately on the very next inbound message.
+      expect(await runPairCommand(["revoke", "+15550009999"], allowed.dataDir)).toBe(0);
+      await freshRouter.handleInbound(
+        makeInbound({
+          id: "grp-after-revoke",
+          chatId: "any;+;grp2",
+          senderId: "+15550009999",
+          isGroup: true,
+          mentionsBot: true,
+          text: "@agy /ping",
+        }),
+      );
+      expect(freshChannel.sent).toHaveLength(7);
+
+      expect(statSyncSpy).not.toHaveBeenCalled();
+      expect(readFileSyncSpy).not.toHaveBeenCalled();
+    } finally {
+      statSyncSpy.mockRestore();
+      readFileSyncSpy.mockRestore();
+      statSpy.mockRestore();
+      openSpy.mockRestore();
+      readFileSpy.mockRestore();
+      disallowedAuthSpy.mockRestore();
+      freshAuthSpy.mockRestore();
+      discordAuthSpy.mockRestore();
+    }
   });
 });
 

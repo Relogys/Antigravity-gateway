@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -23,9 +22,11 @@ import {
   downloadToBuffer,
   errorMessage,
   isMentioned,
+  readFileWithinLimit,
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
+  toArrayBufferView,
   type DownloadOptions,
   resolveInboundMediaDir,
 } from "./utils.js";
@@ -768,9 +769,12 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
 
     let data: Buffer;
     if (att.buffer) {
+      if (att.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`Telegram outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       data = att.buffer;
     } else if (att.path) {
-      data = await readFile(att.path);
+      data = await readFileWithinLimit(att.path, MAX_INLINE_MEDIA_BYTES);
     } else {
       return undefined;
     }
@@ -782,7 +786,7 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     }
     form.append(
       field,
-      new Blob([new Uint8Array(data)], { type: att.mimeType ?? "application/octet-stream" }),
+      new Blob([toArrayBufferView(data)], { type: att.mimeType ?? "application/octet-stream" }),
       filename,
     );
     const sent = await this.call<{ message_id: number }>(method, form);
