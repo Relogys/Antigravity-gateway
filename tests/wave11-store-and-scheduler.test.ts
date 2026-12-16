@@ -452,6 +452,232 @@ describe("GatewayStore persistence hardening", () => {
     expect(reloaded.isApprovedSender("+15550002002")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
   });
+
+  it("skips fs.readFile and fs.mkdir on steady-state upsertSession saves", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ sessionId: "sess-1" }));
+
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    const mkdirSpy = vi.spyOn(fs, "mkdir");
+    try {
+      await store.upsertSession(makeSession({ sessionId: "sess-2", updatedAt: 3000 }));
+      expect(readFileSpy).not.toHaveBeenCalled();
+      expect(mkdirSpy).not.toHaveBeenCalled();
+    } finally {
+      readFileSpy.mockRestore();
+      mkdirSpy.mockRestore();
+    }
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.getSession("+15550001111")?.sessionId).toBe("sess-2");
+  });
+
+  it("coalesces 10 simultaneous upsertSession calls into 1 lock acquisition and 1 atomic rename", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "seed", sessionId: "sess-seed" }));
+
+    const openSpy = vi.spyOn(fs, "open");
+    const renameSpy = vi.spyOn(fs, "rename");
+    try {
+      await Promise.all(
+        Array.from({ length: 10 }, (_, i) =>
+          store.upsertSession(
+            makeSession({
+              chatId: `+155500010${i}`,
+              sessionId: `sess-burst-${i}`,
+              updatedAt: 3000 + i,
+            }),
+          ),
+        ),
+      );
+
+      const lockOpens = openSpy.mock.calls.filter(
+        ([target]) => String(target) === path.join(dataDir, "state.json.lock"),
+      );
+      const stateRenames = renameSpy.mock.calls.filter(
+        ([, dest]) => String(dest) === path.join(dataDir, "state.json"),
+      );
+      expect(lockOpens).toHaveLength(1);
+      expect(stateRenames).toHaveLength(1);
+    } finally {
+      openSpy.mockRestore();
+      renameSpy.mockRestore();
+    }
+
+    expect(await fileExists(path.join(dataDir, "state.json.lock"))).toBe(false);
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    for (let i = 0; i < 10; i += 1) {
+      expect(reloaded.getSession(`+155500010${i}`)?.sessionId).toBe(`sess-burst-${i}`);
+    }
+  });
+
+  it("coalesces staggered concurrent upsertSession calls arriving during an in-flight write", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "seed", sessionId: "sess-seed" }));
+
+    const origWriteFile = fs.writeFile.bind(fs);
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    let pausedOnce = false;
+
+    const openSpy = vi.spyOn(fs, "open");
+    const writeFileSpy = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      if (!pausedOnce && target.includes("state.json.") && target.endsWith(".tmp")) {
+        pausedOnce = true;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      return origWriteFile(...args);
+    });
+
+    try {
+      const first = store.upsertSession(
+        makeSession({ chatId: "stagger-0", sessionId: "sess-0", updatedAt: 4000 }),
+      );
+      await writeStarted.promise;
+
+      const staggered = Array.from({ length: 6 }, (_, i) =>
+        store.upsertSession(
+          makeSession({
+            chatId: `stagger-${i + 1}`,
+            sessionId: `sess-${i + 1}`,
+            updatedAt: 4001 + i,
+          }),
+        ),
+      );
+
+      releaseWrite.resolve();
+      await Promise.all([first, ...staggered]);
+
+      const lockOpens = openSpy.mock.calls.filter(
+        ([target]) => String(target) === path.join(dataDir, "state.json.lock"),
+      );
+      // 1 lock cycle for the in-flight batch + 1 coalesced follow-up cycle for all 6 staggered callers.
+      expect(lockOpens).toHaveLength(2);
+    } finally {
+      releaseWrite.resolve();
+      writeFileSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    for (let i = 0; i < 7; i += 1) {
+      expect(reloaded.getSession(`stagger-${i}`)?.sessionId).toBe(`sess-${i}`);
+    }
+  });
+
+  it("creates state.json.bak on the first write after load and after an external process modifies state.json", async () => {
+    const dataDir = await createTempDir();
+    const initial = new GatewayStore(dataDir);
+    await initial.load();
+    await initial.upsertSession(makeSession({ chatId: "chat-a", sessionId: "sess-a" }));
+    expect(await fileExists(path.join(dataDir, "state.json.bak"))).toBe(false);
+
+    // First write after load() must back up the previously persisted state.
+    const daemon = new GatewayStore(dataDir);
+    await daemon.load();
+    await daemon.upsertSession(makeSession({ chatId: "chat-b", sessionId: "sess-b" }));
+
+    const firstBackup = await readJson(path.join(dataDir, "state.json.bak"));
+    expect((firstBackup.sessions as Record<string, SessionInfo>)["chat-a"]?.sessionId).toBe("sess-a");
+    expect((firstBackup.sessions as Record<string, SessionInfo>)["chat-b"]).toBeUndefined();
+
+    // Steady-state write by the same daemon does not overwrite state.json.bak.
+    await daemon.upsertSession(makeSession({ chatId: "chat-c", sessionId: "sess-c" }));
+    const steadyBackup = await readJson(path.join(dataDir, "state.json.bak"));
+    expect((steadyBackup.sessions as Record<string, SessionInfo>)["chat-b"]).toBeUndefined();
+
+    // External process modifies state.json; daemon's next write must back up the external state.
+    const external = new GatewayStore(dataDir);
+    await external.load();
+    await external.upsertSession(makeSession({ chatId: "chat-ext", sessionId: "sess-ext" }));
+
+    await daemon.upsertSession(makeSession({ chatId: "chat-d", sessionId: "sess-d" }));
+    const postExternalBackup = await readJson(path.join(dataDir, "state.json.bak"));
+    expect((postExternalBackup.sessions as Record<string, SessionInfo>)["chat-ext"]?.sessionId).toBe(
+      "sess-ext",
+    );
+    expect((postExternalBackup.sessions as Record<string, SessionInfo>)["chat-d"]).toBeUndefined();
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.getSession("chat-ext")?.sessionId).toBe("sess-ext");
+    expect(reloaded.getSession("chat-d")?.sessionId).toBe("sess-d");
+  });
+
+  it("recreates dataDir automatically if it is deleted between saves", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ sessionId: "sess-before" }));
+
+    await fs.rm(dataDir, { recursive: true, force: true });
+    expect(await fileExists(dataDir)).toBe(false);
+
+    const mkdirSpy = vi.spyOn(fs, "mkdir");
+    try {
+      await store.upsertSession(makeSession({ sessionId: "sess-after", updatedAt: 5000 }));
+      expect(mkdirSpy).toHaveBeenCalledWith(dataDir, { recursive: true });
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.getSession("+15550001111")?.sessionId).toBe("sess-after");
+    expect(await fileExists(path.join(dataDir, "state.json.lock"))).toBe(false);
+  });
+
+  it("rejects waiters of a failing flush batch without wedging subsequent saves", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "seed", sessionId: "sess-seed" }));
+
+    const origWriteFile = fs.writeFile.bind(fs);
+    let failOnce = true;
+    const writeFileSpy = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
+      const target = String(args[0]);
+      if (failOnce && target.includes("state.json.") && target.endsWith(".tmp")) {
+        failOnce = false;
+        throw new Error("simulated disk failure");
+      }
+      return origWriteFile(...args);
+    });
+
+    try {
+      const results = await Promise.allSettled([
+        store.upsertSession(makeSession({ chatId: "fail-1", sessionId: "sess-f1" })),
+        store.upsertSession(makeSession({ chatId: "fail-2", sessionId: "sess-f2" })),
+      ]);
+      expect(results).toHaveLength(2);
+      for (const result of results) {
+        expect(result.status).toBe("rejected");
+        if (result.status === "rejected") {
+          expect(String(result.reason)).toContain("simulated disk failure");
+        }
+      }
+    } finally {
+      writeFileSpy.mockRestore();
+    }
+
+    // Subsequent saves must succeed normally after the failed batch.
+    await store.upsertSession(makeSession({ chatId: "recover-1", sessionId: "sess-ok" }));
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.getSession("recover-1")?.sessionId).toBe("sess-ok");
+    expect(await fileExists(path.join(dataDir, "state.json.lock"))).toBe(false);
+  });
 });
 
 describe("LoopScheduler one-shot retry", () => {
