@@ -856,12 +856,48 @@ export class GatewayStore {
    * prefix, or "photon" for unqualified legacy chat ids.
    */
   listSessionsByChannel(channelGroup?: string): SessionInfo[] {
-    const all = this.listSessions();
     if (!channelGroup) {
-      return all;
+      return this.listSessions();
     }
     const target = channelGroup.trim().toLowerCase();
-    return all.filter((session) => sessionChannelGroup(session) === target);
+    const matched: SessionInfo[] = [];
+    for (const session of Object.values(this.state.sessions)) {
+      if (sessionChannelGroup(session) === target) {
+        matched.push({ ...session });
+      }
+    }
+    return matched.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /**
+   * Count stored sessions belonging to a channel group in a single pass
+   * without cloning or sorting.
+   */
+  countSessionsByChannel(channelGroup: string, excludeChatId?: string): number {
+    const target = channelGroup.trim().toLowerCase();
+    let count = 0;
+    for (const session of Object.values(this.state.sessions)) {
+      if (
+        session.chatId !== excludeChatId &&
+        sessionChannelGroup(session) === target
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Count stored sessions per normalized channel group in a single pass
+   * without cloning or sorting.
+   */
+  countSessionsByChannelGroup(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const session of Object.values(this.state.sessions)) {
+      const group = sessionChannelGroup(session);
+      counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return counts;
   }
 
   /**
