@@ -16,6 +16,7 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  mapWithConcurrency,
   readFileWithinLimit,
   saveInboundMedia,
   type DownloadOptions,
@@ -390,40 +391,44 @@ export class SlackChannelAdapter extends BaseChannelAdapter {
   }
 
   private async collectAttachments(event: SlackEventLike): Promise<InboundAttachment[]> {
-    const out: InboundAttachment[] = [];
-    for (const file of event.files ?? []) {
-      const url = file.url_private_download ?? file.url_private;
-      if (!url) {
-        continue;
-      }
-      try {
-        if ((file.size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
-          throw new Error(`Slack file exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+    const files = event.files ?? [];
+    const results = await mapWithConcurrency(
+      files,
+      async (file, idx): Promise<InboundAttachment | undefined> => {
+        const url = file.url_private_download ?? file.url_private;
+        if (!url) {
+          return undefined;
         }
-        const data = await this.download(url, {
-          headers: { Authorization: `Bearer ${this.botToken}` },
-        });
-        const name = file.name ?? file.title;
-        const localPath = await saveInboundMedia(
-          this.mediaDir,
-          this.name,
-          `${event.ts}-${file.id ?? out.length}`,
-          name,
-          data,
-        );
-        out.push({
-          type: kindFromMime(file.mimetype),
-          mimeType: file.mimetype,
-          name,
-          sizeBytes: data.byteLength,
-          data,
-          localPath,
-        });
-      } catch (err) {
-        this.noteError(err);
-      }
-    }
-    return out;
+        try {
+          if ((file.size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
+            throw new Error(`Slack file exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+          }
+          const data = await this.download(url, {
+            headers: { Authorization: `Bearer ${this.botToken}` },
+          });
+          const name = file.name ?? file.title;
+          const localPath = await saveInboundMedia(
+            this.mediaDir,
+            this.name,
+            `${event.ts}-${file.id ?? idx}`,
+            name,
+            data,
+          );
+          return {
+            type: kindFromMime(file.mimetype),
+            mimeType: file.mimetype,
+            name,
+            sizeBytes: data.byteLength,
+            data,
+            localPath,
+          };
+        } catch (err) {
+          this.noteError(err);
+          return undefined;
+        }
+      },
+    );
+    return results.filter((att): att is InboundAttachment => att !== undefined);
   }
 
   // ----------------------------------------------------------------- helpers

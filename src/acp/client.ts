@@ -12,6 +12,7 @@ import type {
   SessionContextUsage,
   TurnTokenUsage,
 } from "../types.js";
+import { mapWithConcurrency } from "../channels/utils.js";
 import { normalizeAcpCwd } from "./paths.js";
 
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
@@ -1154,54 +1155,68 @@ export class AgyAcpClient {
     text: string,
     attachments: InboundAttachment[] = [],
   ): Promise<acp.ContentBlock[]> {
+    const resolved = await mapWithConcurrency(
+      attachments,
+      async (att): Promise<{ block?: acp.ContentBlock; note?: string }> => {
+        const isImage =
+          att.type === "image" || (att.mimeType?.toLowerCase().startsWith("image/") ?? false);
+
+        if (isImage) {
+          let buf = att.data;
+          if (!buf && att.localPath) {
+            try {
+              const stat = await fs.stat(att.localPath);
+              if (stat.size <= MAX_INLINE_IMAGE_BYTES) {
+                buf = await fs.readFile(att.localPath);
+              }
+            } catch {
+              buf = undefined;
+            }
+          } else if (!buf && att.read) {
+            try {
+              buf = await att.read();
+            } catch {
+              buf = undefined;
+            }
+          }
+
+          if (buf && buf.byteLength <= MAX_INLINE_IMAGE_BYTES) {
+            return {
+              block: {
+                type: "image",
+                mimeType: att.mimeType || "image/png",
+                data: buf.toString("base64"),
+              },
+              note: att.localPath
+                ? `[Image "${att.name ?? "image"}" also cached at: ${att.localPath}]`
+                : undefined,
+            };
+          }
+        }
+
+        const details = [
+          att.name ?? att.type,
+          att.mimeType,
+          att.sizeBytes ? `${att.sizeBytes} bytes` : undefined,
+        ]
+          .filter(Boolean)
+          .join(", ");
+        const pathPart = att.localPath ? ` — local path: ${att.localPath}` : "";
+        return {
+          note: `[Attached ${att.type}: ${details}${pathPart}]`,
+        };
+      },
+    );
+
     const blocks: acp.ContentBlock[] = [];
     const notes: string[] = [];
-
-    for (const att of attachments) {
-      const isImage =
-        att.type === "image" || (att.mimeType?.toLowerCase().startsWith("image/") ?? false);
-
-      if (isImage) {
-        let buf = att.data;
-        if (!buf && att.localPath) {
-          try {
-            const stat = await fs.stat(att.localPath);
-            if (stat.size <= MAX_INLINE_IMAGE_BYTES) {
-              buf = await fs.readFile(att.localPath);
-            }
-          } catch {
-            buf = undefined;
-          }
-        } else if (!buf && att.read) {
-          try {
-            buf = await att.read();
-          } catch {
-            buf = undefined;
-          }
-        }
-
-        if (buf && buf.byteLength <= MAX_INLINE_IMAGE_BYTES) {
-          blocks.push({
-            type: "image",
-            mimeType: att.mimeType || "image/png",
-            data: buf.toString("base64"),
-          });
-          if (att.localPath) {
-            notes.push(`[Image "${att.name ?? "image"}" also cached at: ${att.localPath}]`);
-          }
-          continue;
-        }
+    for (const item of resolved) {
+      if (item.block) {
+        blocks.push(item.block);
       }
-
-      const details = [
-        att.name ?? att.type,
-        att.mimeType,
-        att.sizeBytes ? `${att.sizeBytes} bytes` : undefined,
-      ]
-        .filter(Boolean)
-        .join(", ");
-      const pathPart = att.localPath ? ` — local path: ${att.localPath}` : "";
-      notes.push(`[Attached ${att.type}: ${details}${pathPart}]`);
+      if (item.note) {
+        notes.push(item.note);
+      }
     }
 
     const combinedText = [text.trim(), ...notes].filter(Boolean).join("\n\n");

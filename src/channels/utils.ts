@@ -796,3 +796,46 @@ export function reconnectDelayMs(attempt: number, initialMs = 500, maxMs = 30_00
 export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
+
+/** Default maximum number of concurrent attachment transfers per message. */
+export const DEFAULT_ATTACHMENT_CONCURRENCY = 4;
+
+/**
+ * Run an async mapper over `items` with at most `concurrency` in-flight calls,
+ * preserving the original input order in the returned array.
+ */
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  fn: (item: T, index: number) => Promise<R>,
+  concurrency = DEFAULT_ATTACHMENT_CONCURRENCY,
+): Promise<R[]> {
+  if (items.length === 0) {
+    return [];
+  }
+  if (items.length === 1) {
+    return [await fn(items[0]!, 0)];
+  }
+  const limit = Number.isNaN(concurrency)
+    ? DEFAULT_ATTACHMENT_CONCURRENCY
+    : Math.max(1, Math.floor(concurrency));
+  const workerCount = Math.min(limit, items.length);
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+
+  const worker = async (): Promise<void> => {
+    while (!failed && nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      try {
+        results[idx] = await fn(items[idx]!, idx);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}

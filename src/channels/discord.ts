@@ -29,6 +29,7 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  mapWithConcurrency,
   reconnectDelayMs,
   saveInboundMedia,
   type DownloadOptions,
@@ -943,8 +944,11 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
     message: DiscordMessageLike,
     skipped: string[] = [],
   ): Promise<InboundAttachment[]> {
-    const out: InboundAttachment[] = [];
-    for (const att of iterateAttachments(message.attachments)) {
+    const items = Array.from(iterateAttachments(message.attachments));
+    const results = await mapWithConcurrency<
+      DiscordAttachmentLike,
+      { attachment: InboundAttachment } | { skipped: string }
+    >(items, async (att, idx) => {
       const label = att.name || "attachment";
       if (this.useInboundMediaBridge && isInboundImage(att)) {
         try {
@@ -958,20 +962,21 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
             mimeTypeHint: att.contentType ?? undefined,
             fetchImpl: this.fetchImpl,
           });
-          out.push({
-            type: "image",
-            kind: "image",
-            mimeType: media.mimeType,
-            name: media.name,
-            sizeBytes: media.sizeBytes,
-            localPath: media.localPath,
-            url: att.url,
-          } as InboundAttachment);
+          return {
+            attachment: {
+              type: "image",
+              kind: "image",
+              mimeType: media.mimeType,
+              name: media.name,
+              sizeBytes: media.sizeBytes,
+              localPath: media.localPath,
+              url: att.url,
+            } as InboundAttachment,
+          };
         } catch (err) {
           this.noteError(err);
-          skipped.push(describeSkippedAttachment(label, err));
+          return { skipped: describeSkippedAttachment(label, err) };
         }
-        continue;
       }
 
       try {
@@ -983,22 +988,33 @@ export class DiscordChannelAdapter extends BaseChannelAdapter {
         const localPath = await saveInboundMedia(
           this.mediaDir,
           this.name,
-          `${message.id}-${att.id ?? out.length}`,
+          `${message.id}-${att.id ?? idx}`,
           name,
           data,
         );
-        out.push({
-          type: kindFromMime(att.contentType),
-          mimeType: att.contentType ?? undefined,
-          name,
-          sizeBytes: data.byteLength,
-          data,
-          localPath,
-          url: att.url,
-        });
+        return {
+          attachment: {
+            type: kindFromMime(att.contentType),
+            mimeType: att.contentType ?? undefined,
+            name,
+            sizeBytes: data.byteLength,
+            data,
+            localPath,
+            url: att.url,
+          },
+        };
       } catch (err) {
         this.noteError(err);
-        skipped.push(describeSkippedAttachment(label, err));
+        return { skipped: describeSkippedAttachment(label, err) };
+      }
+    });
+
+    const out: InboundAttachment[] = [];
+    for (const res of results) {
+      if ("attachment" in res) {
+        out.push(res.attachment);
+      } else {
+        skipped.push(res.skipped);
       }
     }
     return out;

@@ -802,7 +802,9 @@ describe("Audit HTTP & webhook hardening regressions", () => {
       body: xml,
     });
     expect(res.status).toBe(200);
-    expect(seen).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(seen).toHaveLength(1);
+    });
     expect(seen[0]?.text).toContain("hi");
   });
 

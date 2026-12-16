@@ -36,6 +36,7 @@ import {
   chunkText,
   errorMessage,
   isPrivateOrLoopbackHost,
+  mapWithConcurrency,
   readFileWithinLimit,
   readResponseWithinLimit,
   sanitizeFilename,
@@ -589,6 +590,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
   private loop?: Promise<void>;
   private cursor = "";
   private stateLoaded = false;
+  private contextTokensDirty = false;
   private persistChain: Promise<void> = Promise.resolve();
 
   constructor(config: GatewayConfig, options: WeixinAdapterOptions = {}) {
@@ -684,6 +686,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       // recorded already
     }
     this.loop = undefined;
+    await this.flushContextTokens();
     await this.persistChain.catch(() => undefined);
     if (abort) {
       await this.api
@@ -736,6 +739,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
         this.noteError(err);
       }
     }
+    await this.flushContextTokens();
     // Persist only a non-empty cursor that moved (an idle poll echoes the same buffer).
     if (typeof body.get_updates_buf === "string" && body.get_updates_buf && body.get_updates_buf !== this.cursor) {
       this.cursor = body.get_updates_buf;
@@ -785,7 +789,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     await this.persistChain;
   }
 
-  private async rememberContextToken(peerId: string, token: string): Promise<void> {
+  private rememberContextToken(peerId: string, token: string): void {
     if (this.contextTokens.get(peerId) === token) {
       return;
     }
@@ -796,8 +800,23 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       if (oldest === undefined) break;
       this.contextTokens.delete(oldest);
     }
+    this.contextTokensDirty = true;
+  }
+
+  private async flushContextTokens(): Promise<void> {
+    if (!this.contextTokensDirty) {
+      return;
+    }
+    this.contextTokensDirty = false;
     const snapshot = Object.fromEntries(this.contextTokens);
-    await this.persist(() => writeJsonAtomic(this.contextTokenFile, snapshot));
+    await this.persist(async () => {
+      try {
+        await writeJsonAtomic(this.contextTokenFile, snapshot);
+      } catch (err) {
+        this.contextTokensDirty = true;
+        throw err;
+      }
+    });
   }
 
   // -------------------------------------------------------------- inbound
@@ -818,17 +837,23 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     }
     const contextToken = String(message.context_token ?? "").trim();
     if (contextToken) {
-      await this.rememberContextToken(senderId, contextToken);
+      this.rememberContextToken(senderId, contextToken);
     }
 
     const items = message.item_list ?? [];
     let text = extractWeixinText(items);
     const attachments: InboundAttachment[] = [];
     const notes: string[] = [];
+    const jobs: InboundMediaJob[] = [];
     for (const [index, item] of items.entries()) {
       const job = this.mediaJob(item, messageId, index);
-      if (!job) continue;
-      const result = await this.downloadInbound(job, messageId);
+      if (job) jobs.push(job);
+    }
+    const results = await mapWithConcurrency(jobs, async (job) => ({
+      job,
+      result: await this.downloadInbound(job, messageId),
+    }));
+    for (const { job, result } of results) {
       if ("attachment" in result) {
         attachments.push(result.attachment);
       } else {
