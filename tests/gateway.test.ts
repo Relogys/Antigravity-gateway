@@ -377,13 +377,13 @@ describe("GatewayStore", () => {
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
     expect(reloaded.getSession("+15550001111")?.sessionId).toBe("sess-1");
-    expect(reloaded.isApprovedSender("+15552223333")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15552223333")).toBe(true);
     expect(reloaded.getHomeChatId()).toBe("+15550001111");
     expect(reloaded.getLoops()).toHaveLength(1);
     expect(reloaded.getLoops()[0]?.id).toBe("loop01");
 
     expect(await reloaded.revokeApprovedSender("+15552223333")).toBe(true);
-    expect(reloaded.isApprovedSender("+15552223333")).toBe(false);
+    expect(await reloaded.isApprovedSender("+15552223333")).toBe(false);
     expect(await reloaded.deleteSession("+15550001111")).toBe(true);
     expect(await reloaded.deleteLoop("loop01")).toBe(true);
   });
@@ -450,7 +450,7 @@ describe("GatewayStore", () => {
       senderId: "+15550001002",
       reason: "approved",
     });
-    expect(store.isApprovedSender("+15550001002")).toBe(true);
+    expect(await store.isApprovedSender("+15550001002")).toBe(true);
 
     // 5. Remaining code expires after 1 hour TTL
     await vi.advanceTimersByTimeAsync(60 * 60_000);
@@ -460,9 +460,9 @@ describe("GatewayStore", () => {
 
     // 6. Clear pending pairings resets pending & lockout
     await store.createOrGetPairing("+15550001005");
-    expect(store.listPendingPairings()).toHaveLength(1);
+    expect(await store.listPendingPairings()).toHaveLength(1);
     expect(await store.clearPendingPairings()).toBe(1);
-    expect(store.listPendingPairings()).toHaveLength(0);
+    expect(await store.listPendingPairings()).toHaveLength(0);
   });
 });
 

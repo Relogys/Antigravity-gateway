@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -160,7 +159,7 @@ interface DiskSignature {
   ino: number;
 }
 
-function signatureOf(stat: fsSync.Stats): DiskSignature {
+function signatureOf(stat: DiskSignature): DiskSignature {
   return {
     mtimeMs: stat.mtimeMs,
     size: stat.size,
@@ -283,6 +282,7 @@ export class GatewayStore {
   /** Content last observed on disk, whether loaded, merged, or written. */
   private lastLoadedContent?: string;
   private lastSeenSignature?: DiskSignature;
+  private inFlightRefresh?: Promise<void>;
   /** State as last observed on disk; used to derive local (unsaved) changes. */
   private syncedState: PersistedState = emptyState();
 
@@ -334,8 +334,7 @@ export class GatewayStore {
       throw err;
     }
     this.syncedState = structuredClone(this.state);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = undefined;
+    await this.observeDisk(raw);
   }
 
   /**
@@ -366,8 +365,7 @@ export class GatewayStore {
 
     this.state = parsed;
     this.syncedState = structuredClone(parsed);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = undefined;
+    await this.observeDisk(raw);
     this.recoveredFromBackup = false;
     return "loaded";
   }
@@ -375,7 +373,7 @@ export class GatewayStore {
   async save(): Promise<void> {
     await fs.mkdir(this.dataDir, { recursive: true });
     await this.withFileLock(async () => {
-      this.refreshStateFromDisk();
+      await this.refreshStateFromDisk();
       const content = JSON.stringify(this.state, null, 2);
       if (content !== this.lastLoadedContent) await this.persistLocked(content);
     });
@@ -403,7 +401,7 @@ export class GatewayStore {
   private async mutatePairings<T>(fn: () => T | Promise<T>): Promise<T> {
     await fs.mkdir(this.dataDir, { recursive: true });
     return this.withFileLock(async () => {
-      this.refreshStateFromDisk();
+      await this.refreshStateFromDisk();
       return fn();
     });
   }
@@ -414,10 +412,10 @@ export class GatewayStore {
   }
 
   /** Record the content/signature of the file just loaded or written. */
-  private observeDisk(content: string): void {
+  private async observeDisk(content: string): Promise<void> {
     this.lastLoadedContent = content;
     try {
-      this.lastSeenSignature = signatureOf(fsSync.statSync(this.filePath));
+      this.lastSeenSignature = signatureOf(await fs.stat(this.filePath));
     } catch {
       this.lastSeenSignature = undefined;
     }
@@ -427,11 +425,41 @@ export class GatewayStore {
    * Refresh in-memory state when another writer (pair CLI or import) has
    * replaced `state.json`. Unsaved local changes survive the merge, and a
    * locally unchanged field follows the on-disk value.
+   *
+   * Concurrent unlocked callers coalesce onto a single in-flight disk check.
+   * Callers holding the cross-process file lock wait for any in-flight refresh
+   * to settle and then run a fresh post-lock check so they never rely on a
+   * pre-lock observation.
    */
-  private refreshStateFromDisk(): void {
-    let stat: fsSync.Stats;
+  private async refreshStateFromDisk(): Promise<void> {
+    if (this.lockContext.getStore()) {
+      while (this.inFlightRefresh) {
+        await this.inFlightRefresh.catch(() => {});
+      }
+      const run = this.performRefreshFromDisk().finally(() => {
+        if (this.inFlightRefresh === run) {
+          this.inFlightRefresh = undefined;
+        }
+      });
+      this.inFlightRefresh = run;
+      return run;
+    }
+
+    if (!this.inFlightRefresh) {
+      const run = this.performRefreshFromDisk().finally(() => {
+        if (this.inFlightRefresh === run) {
+          this.inFlightRefresh = undefined;
+        }
+      });
+      this.inFlightRefresh = run;
+    }
+    return this.inFlightRefresh;
+  }
+
+  private async performRefreshFromDisk(): Promise<void> {
+    let stat: DiskSignature;
     try {
-      stat = fsSync.statSync(this.filePath);
+      stat = await fs.stat(this.filePath);
     } catch {
       return;
     }
@@ -442,7 +470,7 @@ export class GatewayStore {
 
     let raw: string;
     try {
-      raw = fsSync.readFileSync(this.filePath, "utf8");
+      raw = await fs.readFile(this.filePath, "utf8");
     } catch {
       return;
     }
@@ -616,7 +644,7 @@ export class GatewayStore {
 
     this.state = this.hydrateState(migrated);
     this.syncedState = structuredClone(this.state);
-    this.observeDisk(raw);
+    await this.observeDisk(raw);
     try {
       await this.writeAtomic(raw);
     } catch {
@@ -661,7 +689,7 @@ export class GatewayStore {
       // while the write is in flight stay local changes for the next save.
       this.syncedState =
         this.parseStateQuietly(content) ?? structuredClone(this.state);
-      this.observeDisk(content);
+      await this.observeDisk(content);
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
       throw err;
@@ -913,8 +941,8 @@ export class GatewayStore {
     return true;
   }
 
-  isApprovedSender(senderId: string): boolean {
-    this.refreshStateFromDisk();
+  async isApprovedSender(senderId: string): Promise<boolean> {
+    await this.refreshStateFromDisk();
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return false;
@@ -959,8 +987,13 @@ export class GatewayStore {
     return true;
   }
 
-  listApprovedSenders(): string[] {
-    this.refreshStateFromDisk();
+  async listApprovedSenders(): Promise<string[]> {
+    await this.refreshStateFromDisk();
+    return [...this.state.approvedSenders];
+  }
+
+  /** Return a copy of the currently loaded approved senders without hitting disk. */
+  getApprovedSendersSnapshot(): string[] {
     return [...this.state.approvedSenders];
   }
 
@@ -1153,8 +1186,8 @@ export class GatewayStore {
     };
   }
 
-  listPendingPairings(): PendingPairing[] {
-    this.refreshStateFromDisk();
+  async listPendingPairings(): Promise<PendingPairing[]> {
+    await this.refreshStateFromDisk();
     const now = Date.now();
     return this.state.pendingPairings
       .filter((entry) => entry.expiresAt > now)

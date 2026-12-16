@@ -383,7 +383,7 @@ export class GatewayRouter {
     const channel = msg.channel || this.channel.name;
     const rawSender = msg.senderId || msg.rawSenderId || "";
     const senderId = senderKeyFor(channel, rawSender);
-    const authSource = this.resolveAuthSource(channel, rawSender, senderId);
+    const authSource = await this.resolveAuthSource(channel, rawSender, senderId);
     const authorized = senderId.length > 0 && authSource !== undefined;
     const groupsAllowed =
       this.config.allowGroups ||
@@ -540,11 +540,11 @@ export class GatewayRouter {
    * - global `ALLOWED_SENDERS` (photon: phone/email; others: `<channel>:<id>` entries)
    * - paired senders in the store (`senderKey` is channel-namespaced for non-photon)
    */
-  private resolveAuthSource(
+  private async resolveAuthSource(
     channel: string,
     rawSender: string,
     senderKey: string,
-  ): "channel allowlist" | "env allowlist" | "paired allowlist" | undefined {
+  ): Promise<"channel allowlist" | "env allowlist" | "paired allowlist" | undefined> {
     if (!senderKey) {
       return undefined;
     }
@@ -557,7 +557,7 @@ export class GatewayRouter {
     if (this.config.allowedSenders.has(senderKey)) {
       return "env allowlist";
     }
-    if (this.store.isApprovedSender(senderKey)) {
+    if (await this.store.isApprovedSender(senderKey)) {
       return "paired allowlist";
     }
     return undefined;

@@ -373,8 +373,8 @@ describe("Audit security & store regressions", () => {
     await store.load();
 
     await store.addApprovedSender("+15551234567");
-    expect(store.isApprovedSender("iMessage;-;+15551234567")).toBe(true);
-    expect(store.isApprovedSender("webhook:evil;-;+15551234567")).toBe(false);
+    expect(await store.isApprovedSender("iMessage;-;+15551234567")).toBe(true);
+    expect(await store.isApprovedSender("webhook:evil;-;+15551234567")).toBe(false);
 
     const pairing = await store.createOrGetPairing("discord:UserOne");
     expect(pairing.code).toBeTruthy();
@@ -388,12 +388,12 @@ describe("Audit security & store regressions", () => {
       senderId: "discord:userone",
       reason: "approved",
     });
-    expect(store.isApprovedSender("discord:USERONE")).toBe(true);
-    expect(store.isApprovedSender("telegram:userone")).toBe(false);
+    expect(await store.isApprovedSender("discord:USERONE")).toBe(true);
+    expect(await store.isApprovedSender("telegram:userone")).toBe(false);
 
     expect(await store.revokeApprovedSender("discord:UserOne")).toBe(true);
-    expect(store.isApprovedSender("discord:userone")).toBe(false);
-    expect(store.isApprovedSender("+15551234567")).toBe(true);
+    expect(await store.isApprovedSender("discord:userone")).toBe(false);
+    expect(await store.isApprovedSender("+15551234567")).toBe(true);
   });
 });
 

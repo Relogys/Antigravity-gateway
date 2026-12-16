@@ -329,7 +329,7 @@ async function runPairMenu(store: GatewayStore, ask?: PairQuestion): Promise<num
     );
     return 1;
   }
-  const pending = store.listPendingPairings();
+  const pending = await store.listPendingPairings();
   if (primary === "missing" || pending.length === 0) {
     console.log("No pending pairing requests in this instance. DM the bot, then run this menu again.");
     return 0;
@@ -395,8 +395,8 @@ export async function runPairCommand(args: string[], dataDir: string, ask?: Pair
 
   if (sub === "list") {
     await store.load();
-    const pending = store.listPendingPairings();
-    const approved = store.listApprovedSenders();
+    const pending = await store.listPendingPairings();
+    const approved = await store.listApprovedSenders();
     console.log(`Approved senders (${approved.length}):`);
     if (approved.length === 0) {
       console.log("  (none)");
@@ -473,8 +473,8 @@ async function runStatusCommand(): Promise<number> {
   console.log("\nPersisted Store Summary:");
   console.log(`  State file: ${store.stateFilePath}`);
   console.log(`  Sessions: ${store.listSessions().length}`);
-  console.log(`  Approved paired senders: ${store.listApprovedSenders().length}`);
-  console.log(`  Pending pairings: ${store.listPendingPairings().length}`);
+  console.log(`  Approved paired senders: ${(await store.listApprovedSenders()).length}`);
+  console.log(`  Pending pairings: ${(await store.listPendingPairings()).length}`);
   console.log(`  Loops/reminders: ${store.getLoops().length}`);
   return 0;
 }
@@ -810,8 +810,8 @@ async function runDoctorCommand(args: string[] = []): Promise<number> {
   // 5. Allowlist & pairing
   const store = new GatewayStore(info.dataDir);
   await store.load();
-  const pairedCount = store.listApprovedSenders().length;
-  const pendingCount = store.listPendingPairings().length;
+  const pairedCount = (await store.listApprovedSenders()).length;
+  const pendingCount = (await store.listPendingPairings()).length;
   if (info.allowedCount + pairedCount > 0) {
     report(
       "access_control",

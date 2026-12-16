@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -53,7 +54,7 @@ describe("cross-process pairing state propagation", () => {
     const issued = await store.createOrGetPairing("telegram:help-guard");
     expect(issued.code).toBeDefined();
     const before = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
-    expect(store.listPendingPairings()).toHaveLength(1);
+    expect(await store.listPendingPairings()).toHaveLength(1);
 
     const logs: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => {
@@ -70,7 +71,7 @@ describe("cross-process pairing state propagation", () => {
     expect(await fs.readFile(path.join(dataDir, "state.json"), "utf8")).toBe(before);
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.listPendingPairings().map((p) => p.code)).toEqual([issued.code]);
+    expect((await reloaded.listPendingPairings()).map((p) => p.code)).toEqual([issued.code]);
   });
 
   it("does not replace state.json for a no-op transaction", async () => {
@@ -150,9 +151,9 @@ describe("cross-process pairing state propagation", () => {
     expect(await runPairCommand(["approve", created.code!], dataDir)).toBe(0);
 
     // The already-loaded daemon must not need a restart to honour the CLI approval.
-    expect(daemon.isApprovedSender("telegram:alice")).toBe(true);
-    expect(daemon.listApprovedSenders()).toContain("telegram:alice");
-    expect(daemon.listPendingPairings()).toHaveLength(0);
+    expect(await daemon.isApprovedSender("telegram:alice")).toBe(true);
+    expect(await daemon.listApprovedSenders()).toContain("telegram:alice");
+    expect(await daemon.listPendingPairings()).toHaveLength(0);
   });
 
   it("does not resurrect a CLI-revoked sender on later daemon writes", async () => {
@@ -169,11 +170,11 @@ describe("cross-process pairing state propagation", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("telegram:bob")).toBe(false);
+    expect(await reloaded.isApprovedSender("telegram:bob")).toBe(false);
     expect(reloaded.getSession("telegram:bob")?.sessionId).toBe(
       "sess-telegram:bob",
     );
-    expect(reloaded.listPendingPairings().map((entry) => entry.senderId)).toEqual([
+    expect((await reloaded.listPendingPairings()).map((entry) => entry.senderId)).toEqual([
       "telegram:bob",
     ]);
   });
@@ -196,8 +197,8 @@ describe("cross-process pairing state propagation", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("telegram:alice")).toBe(true);
-    expect(reloaded.listPendingPairings().map((entry) => entry.code)).toEqual([
+    expect(await reloaded.isApprovedSender("telegram:alice")).toBe(true);
+    expect((await reloaded.listPendingPairings()).map((entry) => entry.code)).toEqual([
       carol.code,
     ]);
     expect(reloaded.getSession("telegram:home")?.sessionId).toBe(
@@ -216,11 +217,11 @@ describe("cross-process pairing state propagation", () => {
     await cli.createOrGetPairing("telegram:external");
 
     expect(await daemon.clearPendingPairings()).toBe(2);
-    expect(daemon.listPendingPairings()).toHaveLength(0);
+    expect(await daemon.listPendingPairings()).toHaveLength(0);
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.listPendingPairings()).toHaveLength(0);
+    expect(await reloaded.listPendingPairings()).toHaveLength(0);
   });
 
   it("refreshes paired reads when another process rewrites state", async () => {
@@ -233,18 +234,18 @@ describe("cross-process pairing state propagation", () => {
     await first.addApprovedSender("telegram:alice");
     await first.addApprovedSender("telegram:bob");
 
-    expect(daemon.listApprovedSenders()).toEqual([
+    expect(await daemon.listApprovedSenders()).toEqual([
       "telegram:alice",
       "telegram:bob",
     ]);
-    expect(daemon.isApprovedSender("telegram:bob")).toBe(true);
+    expect(await daemon.isApprovedSender("telegram:bob")).toBe(true);
 
     const second = new GatewayStore(dataDir);
     await second.load();
     await second.revokeApprovedSender("telegram:bob");
 
-    expect(daemon.listApprovedSenders()).toEqual(["telegram:alice"]);
-    expect(daemon.isApprovedSender("telegram:bob")).toBe(false);
+    expect(await daemon.listApprovedSenders()).toEqual(["telegram:alice"]);
+    expect(await daemon.isApprovedSender("telegram:bob")).toBe(false);
   });
 
   it("does not resurrect pending codes after an external clear", async () => {
@@ -262,7 +263,7 @@ describe("cross-process pairing state propagation", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.listPendingPairings()).toHaveLength(0);
+    expect(await reloaded.listPendingPairings()).toHaveLength(0);
     expect(reloaded.getSession("telegram:home")?.sessionId).toBe(
       "sess-telegram:home",
     );
@@ -281,7 +282,7 @@ describe("cross-process pairing state propagation", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("telegram:new")).toBe(true);
+    expect(await reloaded.isApprovedSender("telegram:new")).toBe(true);
     expect(reloaded.getSession("telegram:external")?.sessionId).toBe(
       "sess-telegram:external",
     );
@@ -307,8 +308,8 @@ describe("cross-process pairing state propagation", () => {
     await fs.utimes(replacement, before.atime, before.mtime);
     await fs.rename(replacement, statePath);
 
-    expect(daemon.isApprovedSender("telegram:bbbb")).toBe(true);
-    expect(daemon.isApprovedSender("telegram:aaaa")).toBe(false);
+    expect(await daemon.isApprovedSender("telegram:bbbb")).toBe(true);
+    expect(await daemon.isApprovedSender("telegram:aaaa")).toBe(false);
   });
 
   it("honours a lockout recorded by another process before deciding", async () => {
@@ -383,7 +384,7 @@ describe("cross-process pairing state propagation", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("telegram:new")).toBe(true);
+    expect(await reloaded.isApprovedSender("telegram:new")).toBe(true);
     expect(reloaded.getLoops().map((loop) => loop.id)).toEqual(["loop-cli"]);
     expect(reloaded.getWorkspace("project")).toBe(expectedWorkspace);
     expect(reloaded.getHomeChatId()).toBe("telegram:home");
@@ -429,7 +430,7 @@ describe("cross-process pairing state propagation", () => {
     );
     expect(reloaded.getWorkspace("project")).toBeDefined();
     expect(reloaded.getHomeChatId()).toBeUndefined();
-    expect(reloaded.listPendingPairings().map((entry) => entry.code)).toEqual([
+    expect((await reloaded.listPendingPairings()).map((entry) => entry.code)).toEqual([
       issued.code,
     ]);
   });
@@ -518,6 +519,114 @@ describe("cross-process pairing state propagation", () => {
       expect((await fs.readdir(dataDir)).sort()).toEqual(["state.json", "state.json.bak"]);
       expect(await fs.readFile(path.join(dataDir, "state.json"))).toEqual(broken);
       expect(await fs.readFile(path.join(dataDir, "state.json.bak"))).toEqual(backup);
+    });
+  });
+
+  describe("async disk refresh & coalescing", () => {
+    it("performs zero synchronous fs calls during load, reads, CLI sync, and save, and coalesces concurrent checks", async () => {
+      const dataDir = await createTempDir();
+      const seed = new GatewayStore(dataDir);
+      await seed.load();
+      const created = await seed.createOrGetPairing("telegram:async-user");
+      expect(created.code).toBeDefined();
+
+      const statSyncSpy = vi.spyOn(fsSync, "statSync");
+      const readFileSyncSpy = vi.spyOn(fsSync, "readFileSync");
+      const readFileSpy = vi.spyOn(fs, "readFile");
+      const statSpy = vi.spyOn(fs, "stat");
+
+      try {
+        const daemon = new GatewayStore(dataDir);
+        await daemon.load();
+
+        // Cold post-load check on unchanged state.json must not re-read the file.
+        readFileSpy.mockClear();
+        expect(await daemon.isApprovedSender("telegram:async-user")).toBe(false);
+        expect(await daemon.listApprovedSenders()).toEqual([]);
+        expect(await daemon.listPendingPairings()).toHaveLength(1);
+        expect(readFileSpy).not.toHaveBeenCalled();
+
+        // loadPrimaryOnly() must also record the signature so immediate reads skip readFile.
+        const reviewer = new GatewayStore(dataDir);
+        expect(await reviewer.loadPrimaryOnly()).toBe("loaded");
+        readFileSpy.mockClear();
+        expect(await reviewer.listPendingPairings()).toHaveLength(1);
+        expect(readFileSpy).not.toHaveBeenCalled();
+
+        // External CLI approval becomes immediately visible without synchronous fs calls.
+        expect(await runPairCommand(["approve", created.code!], dataDir)).toBe(0);
+        expect(await daemon.isApprovedSender("telegram:async-user")).toBe(true);
+        expect(await daemon.listApprovedSenders()).toContain("telegram:async-user");
+        expect(await daemon.listPendingPairings()).toHaveLength(0);
+
+        // Concurrent isApprovedSender() calls coalesce onto a single fs.stat call.
+        statSpy.mockClear();
+        const results = await Promise.all(
+          Array.from({ length: 8 }, () => daemon.isApprovedSender("telegram:async-user")),
+        );
+        expect(results).toEqual(Array(8).fill(true));
+        expect(statSpy).toHaveBeenCalledTimes(1);
+
+        // Saving local changes also performs zero synchronous fs calls.
+        await daemon.upsertSession(session("telegram:async-user"));
+
+        expect(statSyncSpy).not.toHaveBeenCalled();
+        expect(readFileSyncSpy).not.toHaveBeenCalled();
+      } finally {
+        statSyncSpy.mockRestore();
+        readFileSyncSpy.mockRestore();
+        readFileSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+    });
+
+    it("runs a fresh post-lock refresh when save() enters the lock during an in-flight unlocked refresh", async () => {
+      const dataDir = await createTempDir();
+      const daemon = new GatewayStore(dataDir);
+      await daemon.load();
+      await daemon.upsertSession(session("telegram:initial"));
+
+      const statePath = daemon.stateFilePath;
+      const realStat = fs.stat.bind(fs);
+      const statEntered = Promise.withResolvers<void>();
+      const releaseStat = Promise.withResolvers<void>();
+      let interceptFirstStateStat = true;
+
+      const statSpy = vi.spyOn(fs, "stat").mockImplementation(async (p, opts) => {
+        if (interceptFirstStateStat && String(p) === statePath) {
+          interceptFirstStateStat = false;
+          statEntered.resolve();
+          await releaseStat.promise;
+        }
+        return realStat(p, opts as Parameters<typeof fs.stat>[1]);
+      });
+
+      try {
+        // Start an unlocked refresh and pause it mid-stat.
+        const unlockedRead = daemon.isApprovedSender("telegram:external-approved");
+        await statEntered.promise;
+
+        // While the unlocked refresh is in flight, an external writer updates state.json.
+        const cli = new GatewayStore(dataDir);
+        await cli.load();
+        await cli.addApprovedSender("telegram:external-approved");
+
+        // Now daemon saves a local session; it acquires the lock, drains the in-flight
+        // unlocked refresh, and runs a fresh post-lock refresh so it never drops the external write.
+        const savePromise = daemon.upsertSession(session("telegram:local-update"));
+
+        releaseStat.resolve();
+        await Promise.all([unlockedRead, savePromise]);
+
+        const reloaded = new GatewayStore(dataDir);
+        await reloaded.load();
+        expect(await reloaded.isApprovedSender("telegram:external-approved")).toBe(true);
+        expect(reloaded.getSession("telegram:local-update")?.sessionId).toBe(
+          "sess-telegram:local-update",
+        );
+      } finally {
+        statSpy.mockRestore();
+      }
     });
   });
 });

@@ -54,7 +54,7 @@ export interface RouterCommandContext {
 
   isChannelConnected(): boolean;
   getChannelStatuses(): Record<string, ChannelHealthStatus>;
-  resolveAuthSource(): string | undefined;
+  resolveAuthSource(): string | undefined | Promise<string | undefined>;
   resolveNativeAdapter(): { adapter: unknown; rawChatId: string };
   getEnabledPhotonCommands?(): readonly string[];
   isAdminSender(): boolean;
@@ -331,7 +331,7 @@ export async function handleSystemCommand(
       return true;
 
     case "whoami": {
-      const source = ctx.resolveAuthSource() ?? "unknown";
+      const source = (await ctx.resolveAuthSource()) ?? "unknown";
       await ctx.sendReply(
         chatId,
         [
