@@ -220,6 +220,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   private token?: { value: string; expiresAt: number };
   private tokenRequest?: Promise<string>;
   private lifecycle = new AbortController();
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     private readonly config: GatewayConfig,
@@ -282,6 +283,8 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     this.boundPort = null;
     this.handler = undefined;
     await closeHttpServer(server);
+    await Promise.allSettled(this.inFlight);
+    this.inFlight.clear();
   }
 
   private text(res: http.ServerResponse, status: number, body: string): void {
@@ -361,8 +364,13 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     const encrypted = xmlValue(body, "Encrypt");
     this.checkSignature(url, encrypted);
     const xml = encrypted ? this.decrypt(body) : body;
-    await this.handleXml(xml);
     this.text(res, 200, "success");
+    const task = this.handleXml(xml)
+      .catch((err) => this.noteError(err))
+      .finally(() => {
+        this.inFlight.delete(task);
+      });
+    this.inFlight.add(task);
   }
 
   /** Parse and deliver one decrypted (or plaintext) WeCom XML callback. Exposed for tests. */
@@ -443,7 +451,9 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
       const url = new URL(`${API_BASE}/cgi-bin/gettoken`);
       url.searchParams.set("corpid", cfg.corpId);
       url.searchParams.set("corpsecret", cfg.secret);
-      const res = await this.fetchImpl(url, { signal: AbortSignal.timeout(15_000) });
+      const res = await this.fetchImpl(url, {
+        signal: AbortSignal.any([AbortSignal.timeout(15_000), this.lifecycle.signal]),
+      });
       const body = (await res.json().catch(() => ({}))) as WeComApiResponse & {
         access_token?: string;
         expires_in?: number;
@@ -472,7 +482,10 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
     const url = new URL(`${API_BASE}${pathname}`);
     // Preserve operation params such as media_id and the media upload type.
     url.searchParams.set("access_token", token);
-    return this.fetchImpl(url, { ...init, signal: init.signal ?? AbortSignal.timeout(30_000) });
+    return this.fetchImpl(url, {
+      ...init,
+      signal: AbortSignal.any([init.signal ?? AbortSignal.timeout(30_000), this.lifecycle.signal]),
+    });
   }
 
   private async apiJsonCall(
