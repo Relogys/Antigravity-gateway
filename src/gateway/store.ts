@@ -144,6 +144,31 @@ function emptyState(): PersistedState {
   };
 }
 
+/**
+ * Capture a shallow structural snapshot of `PersistedState` before disk I/O.
+ *
+ * Top-level collections are copied so subsequent map/array mutations do not
+ * bleed into `syncedState`. Entry objects in `sessions`, `boundChannels`, and
+ * `loops` are shared by reference and must stay copy-on-write (mutators replace
+ * whole entries rather than mutating fields in place). `pendingPairings` items
+ * are shallow-cloned because `createOrGetPairingLocked` updates `lastNotifiedAt`
+ * in place.
+ */
+function snapshotPersistedState(state: PersistedState): PersistedState {
+  return {
+    version: state.version,
+    sessions: { ...state.sessions },
+    approvedSenders: [...state.approvedSenders],
+    pendingPairings: state.pendingPairings.map((entry) => ({ ...entry })),
+    pairingFailedAttempts: state.pairingFailedAttempts,
+    pairingLockedUntil: state.pairingLockedUntil,
+    loops: [...state.loops],
+    homeChatId: state.homeChatId,
+    boundChannels: { ...state.boundChannels },
+    workspaces: state.workspaces ? { ...state.workspaces } : {},
+  };
+}
+
 function delay(ms: number): Promise<void> {
   // Lock waiting must not depend on the (possibly fake) global timer clock.
   return sleep(ms);
@@ -413,7 +438,8 @@ export class GatewayStore {
     this.refreshStateFromDisk();
     const content = JSON.stringify(this.state, null, 2);
     if (content !== this.lastLoadedContent) {
-      await this.persistLocked(content);
+      const snapshot = snapshotPersistedState(this.state);
+      await this.persistLocked(content, snapshot);
     }
   }
 
@@ -714,7 +740,7 @@ export class GatewayStore {
     this.syncedState = structuredClone(this.state);
     this.observeDisk(raw);
     try {
-      await this.writeAtomic(raw);
+      await this.writeAtomic(raw, snapshotPersistedState(this.state));
     } catch {
       // Recovery still succeeds in memory even if the primary file cannot be rewritten.
     }
@@ -732,9 +758,9 @@ export class GatewayStore {
     }
   }
 
-  private async writeAtomic(content: string): Promise<void> {
+  private async writeAtomic(content: string, snapshot?: PersistedState): Promise<void> {
     await this.ensureDataDir();
-    await this.withFileLock(() => this.persistLocked(content));
+    await this.withFileLock(() => this.persistLocked(content, snapshot));
   }
 
   private async maybeBackupBeforeOverwrite(): Promise<void> {
@@ -771,7 +797,7 @@ export class GatewayStore {
   }
 
   /** Must run while the state lock is held (reentrant or freshly acquired). */
-  private async persistLocked(content: string): Promise<void> {
+  private async persistLocked(content: string, snapshot?: PersistedState): Promise<void> {
     await this.maybeBackupBeforeOverwrite();
 
     const tmpName = `state.json.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
@@ -793,7 +819,7 @@ export class GatewayStore {
       // Base the next merge on exactly what reached disk. Mutations that land
       // while the write is in flight stay local changes for the next save.
       this.syncedState =
-        this.parseStateQuietly(content) ?? structuredClone(this.state);
+        snapshot ?? this.parseStateQuietly(content) ?? snapshotPersistedState(this.state);
       this.observeDisk(content);
       this.lastWrittenSignature = this.lastSeenSignature;
     } catch (err) {
@@ -998,12 +1024,48 @@ export class GatewayStore {
    * prefix, or "photon" for unqualified legacy chat ids.
    */
   listSessionsByChannel(channelGroup?: string): SessionInfo[] {
-    const all = this.listSessions();
     if (!channelGroup) {
-      return all;
+      return this.listSessions();
     }
     const target = channelGroup.trim().toLowerCase();
-    return all.filter((session) => sessionChannelGroup(session) === target);
+    const matched: SessionInfo[] = [];
+    for (const session of Object.values(this.state.sessions)) {
+      if (sessionChannelGroup(session) === target) {
+        matched.push({ ...session });
+      }
+    }
+    return matched.sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  /**
+   * Count stored sessions belonging to a channel group in a single pass
+   * without cloning or sorting.
+   */
+  countSessionsByChannel(channelGroup: string, excludeChatId?: string): number {
+    const target = channelGroup.trim().toLowerCase();
+    let count = 0;
+    for (const session of Object.values(this.state.sessions)) {
+      if (
+        session.chatId !== excludeChatId &&
+        sessionChannelGroup(session) === target
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Count stored sessions per normalized channel group in a single pass
+   * without cloning or sorting.
+   */
+  countSessionsByChannelGroup(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const session of Object.values(this.state.sessions)) {
+      const group = sessionChannelGroup(session);
+      counts.set(group, (counts.get(group) ?? 0) + 1);
+    }
+    return counts;
   }
 
   /**

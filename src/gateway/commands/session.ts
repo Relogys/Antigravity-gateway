@@ -796,20 +796,18 @@ export async function handleSessionCommand(
         return true;
       }
       const currentGroup = ctx.resolveChannelGroup().toLowerCase();
+      const counts = ctx.store.countSessionsByChannelGroup();
       const groups = new Set<string>();
       for (const record of ctx.store.getBoundChannels()) {
         groups.add((record.groupName || record.channel).toLowerCase());
       }
-      for (const session of ctx.store.listSessions()) {
-        groups.add(
-          (session.channelGroup ??
-            ctx.resolveChannelGroupFor(session.chatId)).toLowerCase(),
-        );
+      for (const group of counts.keys()) {
+        groups.add(group);
       }
       groups.add(currentGroup);
 
       const lines = [...groups].sort().map((group) => {
-        const count = ctx.store.listSessionsByChannel(group).length;
+        const count = counts.get(group.trim()) ?? 0;
         const cwd = ctx.config.channelDefaultCwds?.[group as ChannelName];
         const cwdHint = cwd ? ` | cwd: ${cwd}` : "";
         const marker = group === currentGroup ? " (this channel)" : "";
