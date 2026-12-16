@@ -99,12 +99,69 @@ function protectInlineCode(input: string): { text: string; spans: string[] } {
   return { text, spans };
 }
 
+const NON_WHITESPACE_RE = /\S/;
+
+function replaceDelimitedEmphasis(
+  input: string,
+  delimiter: string,
+  openTag: string,
+  closeTag: string,
+): string {
+  const delimLen = delimiter.length;
+  let openIdx = input.indexOf(delimiter);
+  if (openIdx === -1) {
+    return input;
+  }
+
+  let out = "";
+  let pos = 0;
+
+  while (openIdx !== -1 && openIdx + delimLen * 2 < input.length) {
+    if (!NON_WHITESPACE_RE.test(input[openIdx + delimLen]!)) {
+      openIdx = input.indexOf(delimiter, openIdx + delimLen);
+      continue;
+    }
+
+    let searchFrom = openIdx + delimLen + 1;
+    let closeIdx = -1;
+    while (searchFrom < input.length) {
+      const candidate = input.indexOf(delimiter, searchFrom);
+      if (candidate === -1) {
+        break;
+      }
+      if (NON_WHITESPACE_RE.test(input[candidate - 1]!)) {
+        closeIdx = candidate;
+        break;
+      }
+      searchFrom = candidate + 1;
+    }
+
+    if (closeIdx === -1) {
+      // No valid closer exists anywhere in the remainder, so no later opener can close either.
+      break;
+    }
+
+    out +=
+      input.slice(pos, openIdx) +
+      openTag +
+      input.slice(openIdx + delimLen, closeIdx) +
+      closeTag;
+    pos = closeIdx + delimLen;
+    openIdx = input.indexOf(delimiter, pos);
+  }
+
+  if (pos === 0) {
+    return input;
+  }
+  return out + input.slice(pos);
+}
+
 function unwrapEmphasis(input: string): string {
   let text = input;
-  text = text.replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "$1");
+  text = replaceDelimitedEmphasis(text, "**", "", "");
   // Intraword underscores (foo_bar_baz) are excluded by the word-boundary guards.
   text = text.replace(/(?<![\w])__(?=\S)([^_\n]+?)__(?![\w])/g, "$1");
-  text = text.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "$1");
+  text = replaceDelimitedEmphasis(text, "~~", "", "");
   text = text.replace(/(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, "$1");
   text = text.replace(/(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/g, "$1");
   return text;
@@ -262,12 +319,12 @@ function sanitizeLanguage(lang: string): string {
 
 function renderEmphasis(escapedText: string): string {
   let text = escapedText;
-  text = text.replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<b>$1</b>");
+  text = replaceDelimitedEmphasis(text, "**", "<b>", "</b>");
   text = text.replace(
     /(?<![\w])__(?=\S)([^_\n]+?)__(?![\w])/g,
     "<b>$1</b>",
   );
-  text = text.replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<s>$1</s>");
+  text = replaceDelimitedEmphasis(text, "~~", "<s>", "</s>");
   text = text.replace(/(?<![\w*])\*(?=\S)([^*\n]*?\S)\*(?![\w*])/g, "<i>$1</i>");
   text = text.replace(/(?<![\w])_(?=\S)([^_\n]*?\S)_(?![\w])/g, "<i>$1</i>");
   return text;
