@@ -1,5 +1,4 @@
 import { lookup as dnsLookup } from "node:dns/promises";
-import { mkdir } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { PerChatInboundDispatcher } from "../channels/inbound-dispatcher.js";
@@ -8,8 +7,6 @@ import {
   isPrivateOrLoopbackHost,
   isPrivateOrReservedIp,
   readResponseWithinLimit,
-  resolveInboundMediaDir,
-  saveInboundMedia,
 } from "../channels/utils.js";
 import {
   type Content,
@@ -86,7 +83,6 @@ const DEDUPE_MAX_ENTRIES = 4000;
 const MAX_CACHED_MESSAGES = 1000;
 const MAX_CHAT_CACHE = 2000;
 const MAX_ACTIVE_REACTIONS = 500;
-const MAX_INLINE_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const RICH_LINK_SUPPRESS_WINDOW_MS = 30 * 1000;
 const TYPING_COOLDOWN_MS = 5 * 1000;
 const REACTION_SNIPPET_MAX_CHARS = 80;
@@ -363,7 +359,6 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   private readonly heartbeatTimeoutMs: number;
   private initialProbeSpaceId?: string;
   private resolveReady?: () => void;
-  private readonly mediaDir: string;
   private readonly backgroundFetchDeps?: BackgroundImageFetchDeps;
   private readonly dispatcher: PerChatInboundDispatcher;
 
@@ -420,7 +415,6 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       options.initialProbeSpaceId ?? process.env.PHOTON_PROBE_SPACE_ID;
     this.initialProbeSpaceId = seededSpace?.trim() || undefined;
     this.lastHeartbeatAt = Date.now();
-    this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.backgroundFetchDeps = options.backgroundFetchDeps;
     this.dispatcher = new PerChatInboundDispatcher({
       maxConcurrency: options.maxInboundConcurrency,
@@ -472,8 +466,6 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     this.dispatcher.reset();
     this.onMessageHandler = onMessage;
     this.loopAbort = new AbortController();
-
-    await mkdir(this.mediaDir, { recursive: true });
 
     this.watchdog = new StreamStalenessWatchdog({
       probeSpaceId: this.initialProbeSpaceId,
@@ -911,19 +903,6 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
           guid: rawContent.id,
           read: rawContent.read,
         };
-
-        const knownSize = rawContent.size ?? 0;
-        if (knownSize <= MAX_INLINE_ATTACHMENT_BYTES) {
-          try {
-            const data = await rawContent.read();
-            if (data.byteLength <= MAX_INLINE_ATTACHMENT_BYTES) {
-              inboundAtt.data = data;
-              inboundAtt.localPath = await saveInboundMedia(this.mediaDir, this.name, rawContent.id ?? "msg", fileName, data);
-            }
-          } catch {
-            // Keep metadata-only attachment if download fails or exceeds cap
-          }
-        }
 
         return {
           textParts: [],

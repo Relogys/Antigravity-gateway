@@ -6,6 +6,7 @@ import type {
 import { fetchAgyQuota } from "../acp/quota.js";
 import { resolveAdapterCapabilities } from "../channels/base.js";
 import { splitQualifiedChatId } from "../channels/hub.js";
+import { resolveInboundMediaDir } from "../channels/utils.js";
 import {
   ALL_PHOTON_NATIVE_COMMANDS,
   DEFAULT_ACP_PASSTHROUGH_COMMANDS,
@@ -42,6 +43,7 @@ import type {
   ToolProgressMode,
   TurnActivitySnapshot,
 } from "../types.js";
+import { materializeInboundAttachments } from "./attachments.js";
 import { IngressBurstCoalescer, type ReplyQuoteMetadata } from "./burst.js";
 import { handleLoopCommand } from "./commands/loop.js";
 import { handlePhotonNativeCommand } from "./commands/photon.js";
@@ -422,6 +424,14 @@ export class GatewayRouter {
         : Promise.resolve();
 
     try {
+      if (msg.attachments.length > 0) {
+        await materializeInboundAttachments(msg.attachments, {
+          mediaDir: resolveInboundMediaDir(this.config.dataDir),
+          channel,
+          msgId: msg.id,
+        });
+      }
+
       const bodyText = this.stripGroupMention(msg.text ?? "", msg.isGroup).trim();
       const cmdMatch = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(bodyText);
 

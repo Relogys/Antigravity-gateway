@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayConfig } from "../src/config.js";
+import { resolveInboundMediaDir } from "../src/channels/utils.js";
+import { materializeInboundAttachments } from "../src/gateway/attachments.js";
 import type { InboundMessage } from "../src/types.js";
 
 interface Deferred<T = void> {
@@ -164,7 +166,12 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
     stops.push(() => adapter.stop());
 
     const received: InboundMessage[] = [];
-    await adapter.start((msg) => {
+    await adapter.start(async (msg) => {
+      await materializeInboundAttachments(msg.attachments, {
+        mediaDir: resolveInboundMediaDir(tmp),
+        channel: adapter.name,
+        msgId: msg.id,
+      });
       received.push(msg);
     });
 
@@ -221,7 +228,12 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
     stops.push(() => adapter.stop());
 
     const received: InboundMessage[] = [];
-    await adapter.start((msg) => {
+    await adapter.start(async (msg) => {
+      await materializeInboundAttachments(msg.attachments, {
+        mediaDir: resolveInboundMediaDir(tmp),
+        channel: adapter.name,
+        msgId: msg.id,
+      });
       received.push(msg);
     });
 
@@ -271,7 +283,12 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
     stops.push(() => adapter.stop());
 
     const received: InboundMessage[] = [];
-    await adapter.start((msg) => {
+    await adapter.start(async (msg) => {
+      await materializeInboundAttachments(msg.attachments, {
+        mediaDir: resolveInboundMediaDir(tmp),
+        channel: adapter.name,
+        msgId: msg.id,
+      });
       received.push(msg);
     });
 
@@ -337,15 +354,15 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
     expect(received[0]!.attachments.map((a) => a.name)).toEqual(["first.png", "second.png"]);
   });
 
-  it("stops cleanly while read() is in flight and emits no messages after stop()", async () => {
+  it("stops cleanly while extraction is in flight and emits no messages after stop()", async () => {
     const adapter = new PhotonChannelAdapter(makeConfig(), { startupTimeoutMs: 1000 });
     const received: InboundMessage[] = [];
     await adapter.start((msg) => {
       received.push(msg);
     });
 
-    const gate = deferred<Buffer>();
-    let readStarted = false;
+    const gate = deferred<{ caption: string }>();
+    let layoutStarted = false;
 
     holder.currentQueue!.push([
       { id: "any;-;+15550001111" },
@@ -356,24 +373,20 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
         sender: { id: "any;-;+15550001111" },
         timestamp: new Date(1_700_000_000_000),
         content: {
-          type: "attachment",
-          id: "att-1",
-          name: "slow.jpg",
-          mimeType: "image/jpeg",
-          size: 8,
-          read: async () => {
-            readStarted = true;
+          type: "app",
+          layout: async () => {
+            layoutStarted = true;
             return await gate.promise;
           },
         },
       },
     ]);
 
-    await waitFor(() => readStarted);
+    await waitFor(() => layoutStarted);
 
-    // Resolve the in-flight read shortly after stop() begins so stop() drains cleanly.
+    // Resolve the in-flight extraction shortly after stop() begins so stop() drains cleanly.
     const stopPromise = adapter.stop();
-    setTimeout(() => gate.resolve(Buffer.from("late-bytes")), 20);
+    setTimeout(() => gate.resolve({ caption: "late-card" }), 20);
     await stopPromise;
 
     await flushMicrotasks(10);
@@ -385,7 +398,12 @@ describe("PhotonChannelAdapter per-chat inbound dispatcher", () => {
     stops.push(() => adapter.stop());
 
     const received: InboundMessage[] = [];
-    await adapter.start((msg) => {
+    await adapter.start(async (msg) => {
+      await materializeInboundAttachments(msg.attachments, {
+        mediaDir: resolveInboundMediaDir(tmp),
+        channel: adapter.name,
+        msgId: msg.id,
+      });
       received.push(msg);
     });
 

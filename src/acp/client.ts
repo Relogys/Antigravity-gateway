@@ -14,7 +14,7 @@ import type {
 } from "../types.js";
 import { normalizeAcpCwd } from "./paths.js";
 
-const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
+export const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const INIT_TIMEOUT_MS = 30_000;
 const STOP_GRACE_MS = 1500;
 const MAX_SESSION_USAGE_ENTRIES = 200;
