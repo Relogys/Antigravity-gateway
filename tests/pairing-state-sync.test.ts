@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runPairCommand } from "../src/cli.js";
-import { GatewayStore } from "../src/gateway/store.js";
+import { GatewayStore, type PersistedState } from "../src/gateway/store.js";
 import type { SessionInfo } from "../src/types.js";
 
 const tempDirs: string[] = [];
@@ -626,6 +626,155 @@ describe("cross-process pairing state propagation", () => {
         );
       } finally {
         statSpy.mockRestore();
+      }
+    });
+  });
+
+  describe("shallow state snapshot on save", () => {
+    it("does not call parseStateQuietly during save", async () => {
+      const dataDir = await createTempDir();
+      const store = new GatewayStore(dataDir);
+      await store.load();
+
+      const parseSpy = vi.spyOn(
+        store as unknown as { parseStateQuietly: (content: string) => PersistedState | undefined },
+        "parseStateQuietly",
+      );
+      try {
+        await store.upsertSession(session("telegram:snap-1"));
+        await store.addApprovedSender("telegram:alice");
+        await store.createOrGetPairing("telegram:bob");
+        expect(parseSpy).not.toHaveBeenCalled();
+      } finally {
+        parseSpy.mockRestore();
+      }
+    });
+
+    it("isolates syncedState from mutations landing while writeFile is in flight", async () => {
+      const dataDir = await createTempDir();
+      const store = new GatewayStore(dataDir);
+      await store.load();
+      await store.upsertSession(session("telegram:initial"));
+      await store.addApprovedSender("telegram:alice");
+      const issued = await store.createOrGetPairing("telegram:pending-1");
+      await store.upsertLoop({
+        id: "loop-1",
+        chatId: "telegram:initial",
+        prompt: "initial prompt",
+        intervalMs: 60_000,
+        enabled: true,
+        createdAt: 1,
+      });
+
+      const internal = store as unknown as {
+        state: PersistedState;
+        syncedState: PersistedState;
+      };
+      const originalNotifiedAt = internal.state.pendingPairings[0]!.lastNotifiedAt;
+
+      // Prepare a new session so save() has a write to perform.
+      internal.state.sessions["telegram:to-persist"] = session("telegram:to-persist");
+
+      const originalWriteFile = fs.writeFile.bind(fs);
+      let mutatedInFlight = false;
+      const writeSpy = vi
+        .spyOn(fs, "writeFile")
+        .mockImplementation(async (...args) => {
+          const target = String(args[0]);
+          if (!mutatedInFlight && target.endsWith(".tmp")) {
+            mutatedInFlight = true;
+            // Mutate sessions, approvedSenders, pendingPairings (both array and in-place field), and loops.
+            internal.state.sessions["telegram:in-flight"] = session("telegram:in-flight");
+            internal.state.sessions["telegram:initial"] = {
+              ...internal.state.sessions["telegram:initial"]!,
+              updatedAt: 9999,
+            };
+            internal.state.approvedSenders.push("telegram:in-flight-sender");
+            internal.state.pendingPairings[0]!.lastNotifiedAt = originalNotifiedAt + 123_456;
+            internal.state.pendingPairings.push({
+              code: "INFLIGHT",
+              senderId: "telegram:pending-2",
+              createdAt: 10,
+              expiresAt: Date.now() + 60_000,
+              lastNotifiedAt: 10,
+            });
+            internal.state.loops[0] = {
+              ...internal.state.loops[0]!,
+              enabled: false,
+            };
+            internal.state.loops.push({
+              id: "loop-in-flight",
+              chatId: "telegram:in-flight",
+              prompt: "in-flight prompt",
+              intervalMs: 30_000,
+              enabled: true,
+              createdAt: 2,
+            });
+          }
+          return originalWriteFile(...args);
+        });
+
+      try {
+        await store.save();
+      } finally {
+        writeSpy.mockRestore();
+      }
+
+      expect(mutatedInFlight).toBe(true);
+      expect(internal.syncedState.sessions["telegram:to-persist"]).toBeDefined();
+      expect(internal.syncedState.sessions["telegram:in-flight"]).toBeUndefined();
+      expect(internal.syncedState.sessions["telegram:initial"]?.updatedAt).toBe(2);
+      expect(internal.syncedState.approvedSenders).toEqual(["telegram:alice"]);
+      expect(internal.syncedState.pendingPairings).toHaveLength(1);
+      expect(internal.syncedState.pendingPairings[0]?.code).toBe(issued.code);
+      expect(internal.syncedState.pendingPairings[0]?.lastNotifiedAt).toBe(originalNotifiedAt);
+      expect(internal.syncedState.loops).toHaveLength(1);
+      expect(internal.syncedState.loops[0]?.enabled).toBe(true);
+    });
+
+    it("leaves syncedState unchanged when renameWithRetry or writeFile rejects", async () => {
+      const dataDir = await createTempDir();
+      const store = new GatewayStore(dataDir);
+      await store.load();
+      await store.upsertSession(session("telegram:baseline"));
+
+      const internal = store as unknown as {
+        state: PersistedState;
+        syncedState: PersistedState;
+        renameWithRetry: (src: string, dest: string) => Promise<void>;
+      };
+      const syncedBefore = structuredClone(internal.syncedState);
+
+      // 1. Reject renameWithRetry
+      const renameSpy = vi
+        .spyOn(internal, "renameWithRetry")
+        .mockRejectedValueOnce(new Error("simulated rename failure"));
+      try {
+        await expect(
+          store.upsertSession(session("telegram:failed-rename")),
+        ).rejects.toThrow("simulated rename failure");
+        expect(internal.syncedState).toEqual(syncedBefore);
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      // 2. Reject fs.writeFile on temp file
+      const originalWriteFile = fs.writeFile.bind(fs);
+      const writeSpy = vi
+        .spyOn(fs, "writeFile")
+        .mockImplementation(async (...args) => {
+          if (String(args[0]).endsWith(".tmp")) {
+            throw new Error("simulated write failure");
+          }
+          return originalWriteFile(...args);
+        });
+      try {
+        await expect(
+          store.upsertSession(session("telegram:failed-write")),
+        ).rejects.toThrow("simulated write failure");
+        expect(internal.syncedState).toEqual(syncedBefore);
+      } finally {
+        writeSpy.mockRestore();
       }
     });
   });

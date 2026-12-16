@@ -949,9 +949,7 @@ export class GatewayRouter {
 
     let title = existing?.title;
     if (!title) {
-      const siblings = this.store
-        .listSessionsByChannel(channelGroup)
-        .filter((session) => session.chatId !== chatId).length;
+      const siblings = this.store.countSessionsByChannel(channelGroup, chatId);
       title = `[${channelGroup}] Session #${siblings + 1}`;
     }
 

@@ -30,6 +30,30 @@ import {
 const MATRIX_TEXT_LIMIT = 4000;
 const MAX_TRACKED_REACTIONS = 500;
 
+const MATRIX_INITIAL_SYNC_FILTER = JSON.stringify({
+  presence: { not_types: ["*"] },
+  account_data: { types: ["m.direct"] },
+  room: {
+    include_leave: false,
+    state: { types: [], lazy_load_members: true },
+    ephemeral: { types: [] },
+    account_data: { types: [] },
+    timeline: { types: [], limit: 0 },
+  },
+});
+
+const MATRIX_INCREMENTAL_SYNC_FILTER = JSON.stringify({
+  presence: { not_types: ["*"] },
+  account_data: { types: ["m.direct"] },
+  room: {
+    include_leave: false,
+    state: { types: [], lazy_load_members: true },
+    ephemeral: { types: [] },
+    account_data: { types: [] },
+    timeline: { types: ["m.room.message"] },
+  },
+});
+
 export interface MatrixAdapterOptions {
   fetchImpl?: typeof fetch;
 }
@@ -279,7 +303,10 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     while (!this.stopped) {
       try {
         await this.ensureIdentity();
-        const params = new URLSearchParams({ timeout: "30000" });
+        const params = new URLSearchParams({
+          timeout: "30000",
+          filter: this.since ? MATRIX_INCREMENTAL_SYNC_FILTER : MATRIX_INITIAL_SYNC_FILTER,
+        });
         if (this.since) {
           params.set("since", this.since);
         }
