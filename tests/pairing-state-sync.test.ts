@@ -597,22 +597,28 @@ describe("cross-process pairing state propagation", () => {
       const statePath = seed.stateFilePath;
       const realOpen = fs.open.bind(fs);
       let injectedDuringLoad = false;
+      let injectionError: unknown;
 
       const openSpy = vi.spyOn(fs, "open").mockImplementation(async (p, flags, mode) => {
         const handle = await realOpen(p, flags, mode);
         if (!injectedDuringLoad && String(p) === statePath && flags === "r") {
           injectedDuringLoad = true;
-          const origReadFile = handle.readFile.bind(handle);
-          handle.readFile = (async (...args: Parameters<typeof handle.readFile>) => {
-            const content = await origReadFile(...args);
-            // Replace state.json externally after the old content has been read
-            // but before load() finishes recording the signature.
-            const external = new GatewayStore(dataDir);
-            await external.load();
-            await external.approvePairing(created.code!);
-            await external.revokeApprovedSender("telegram:revoked-user");
-            return content;
-          }) as typeof handle.readFile;
+          const origClose = handle.close.bind(handle);
+          handle.close = (async () => {
+            await origClose();
+            // Replace state.json externally right after the read handle closes
+            // (so Windows permits renaming over state.json) but before load()
+            // finishes recording the disk observation.
+            try {
+              const external = new GatewayStore(dataDir);
+              await external.load();
+              await external.approvePairing(created.code!);
+              await external.revokeApprovedSender("telegram:revoked-user");
+            } catch (err) {
+              injectionError = err;
+              throw err;
+            }
+          }) as typeof handle.close;
         }
         return handle;
       });
@@ -621,6 +627,7 @@ describe("cross-process pairing state propagation", () => {
         const daemon = new GatewayStore(dataDir);
         await daemon.load();
         expect(injectedDuringLoad).toBe(true);
+        expect(injectionError).toBeUndefined();
 
         // The replacement happened after open(), so daemon's cached signature
         // belongs to the old inode and the next read must detect the new file.
