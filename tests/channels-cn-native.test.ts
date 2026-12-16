@@ -94,7 +94,7 @@ function withQuery(base: string, params: Record<string, string>): string {
   return url.toString();
 }
 
-async function makeWeComAdapter(options: { withCredentials?: boolean } = {}) {
+async function makeWeComAdapter(options: { withCredentials?: boolean; fetchImpl?: typeof fetch } = {}) {
   const dir = await makeTempDir();
   const withCredentials = options.withCredentials ?? true;
   const cfg = makeConfig(dir, {
@@ -109,7 +109,7 @@ async function makeWeComAdapter(options: { withCredentials?: boolean } = {}) {
       allowedUsers: new Set(),
     },
   });
-  return new WeComChannelAdapter(cfg, { mediaDir: path.join(dir, "media") });
+  return new WeComChannelAdapter(cfg, { fetchImpl: options.fetchImpl, mediaDir: path.join(dir, "media") });
 }
 
 describe("WeCom WXBizMsgCrypt", () => {
@@ -238,7 +238,9 @@ describe("WeComChannelAdapter HTTP callbacks", () => {
       const first = await fetch(postUrl, { method: "POST", headers: { "content-type": "text/xml" }, body });
       expect(first.status).toBe(200);
       expect(await first.text()).toBe("success");
-      expect(received).toHaveLength(1);
+      await vi.waitFor(() => {
+        expect(received).toHaveLength(1);
+      });
       expect(received[0]).toMatchObject({
         id: "1000000000000001",
         channel: "wecom",
@@ -274,7 +276,9 @@ describe("WeComChannelAdapter HTTP callbacks", () => {
         body: secondEnvelope.body,
       });
       expect(second.status).toBe(200);
-      expect(received).toHaveLength(2);
+      await vi.waitFor(() => {
+        expect(received).toHaveLength(2);
+      });
       expect(received[1]).toMatchObject({ id: "1000000000000002", senderId: "lisi", text: "second message" });
 
       // Invalid signature -> 401 and no delivery.
@@ -332,6 +336,170 @@ describe("WeComChannelAdapter HTTP callbacks", () => {
     } finally {
       await adapter.stop();
     }
+  });
+
+  it("acknowledges inbound media callbacks before download resolves and delivers once complete", async () => {
+    const received: InboundMessage[] = [];
+    let notifyMediaStarted!: () => void;
+    const mediaStarted = new Promise<void>((resolve) => {
+      notifyMediaStarted = resolve;
+    });
+    let releaseMedia!: () => void;
+    const mediaGate = new Promise<void>((resolve) => {
+      releaseMedia = resolve;
+    });
+
+    const imageBytes = Buffer.from("fake-wecom-jpeg-bytes");
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/gettoken") {
+        return jsonResponse({ errcode: 0, errmsg: "ok", access_token: "wecom-media-tok", expires_in: 7200 });
+      }
+      if (url.pathname === "/cgi-bin/media/get") {
+        notifyMediaStarted();
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => reject(init?.signal?.reason ?? new DOMException("aborted", "AbortError"));
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+          void mediaGate.then(() => {
+            init?.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          });
+        });
+        return new Response(imageBytes, { status: 200, headers: { "content-type": "image/jpeg" } });
+      }
+      return jsonResponse({ errcode: 404, errmsg: "unexpected" }, 404);
+    }) as unknown as typeof fetch;
+
+    const adapter = await makeWeComAdapter({ fetchImpl });
+    await adapter.start((msg) => {
+      received.push(msg);
+    });
+
+    try {
+      const base = `http://127.0.0.1:${adapter.getPort()}/`;
+      const timestamp = "1700001000";
+      const nonce = "nonce-media-1";
+      const inner = [
+        "<xml>",
+        `<ToUserName><![CDATA[${WECOM_CORP_ID}]]></ToUserName>`,
+        "<FromUserName><![CDATA[zhangsan]]></FromUserName>",
+        "<CreateTime>1700001000</CreateTime>",
+        "<MsgType><![CDATA[image]]></MsgType>",
+        "<MediaId><![CDATA[media-img-1]]></MediaId>",
+        "<MsgId>2000000000000001</MsgId>",
+        `<AgentID>${WECOM_AGENT_ID}</AgentID>`,
+        "</xml>",
+      ].join("");
+      const { encrypt, body } = encryptedEnvelope(inner);
+      const postUrl = withQuery(base, {
+        msg_signature: wecomSignature(WECOM_TOKEN, timestamp, nonce, encrypt),
+        timestamp,
+        nonce,
+      });
+
+      const res = await fetch(postUrl, { method: "POST", headers: { "content-type": "text/xml" }, body });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("success");
+
+      // HTTP 200 returned before the media download gate opened.
+      await mediaStarted;
+      expect(received).toHaveLength(0);
+
+      // Opening the gate completes background download and delivers the attachment.
+      releaseMedia();
+      await vi.waitFor(() => {
+        expect(received).toHaveLength(1);
+      });
+      expect(received[0]).toMatchObject({
+        id: "2000000000000001",
+        channel: "wecom",
+        senderId: "zhangsan",
+      });
+      expect(received[0].attachments).toHaveLength(1);
+      expect(received[0].attachments[0]).toMatchObject({
+        type: "image",
+        guid: "media-img-1",
+        mimeType: "image/jpeg",
+        sizeBytes: imageBytes.byteLength,
+      });
+      expect(received[0].attachments[0].localPath).toBeTruthy();
+      expect(received[0].attachments[0].data).toEqual(imageBytes);
+    } finally {
+      releaseMedia();
+      await adapter.stop();
+    }
+  });
+
+  it("aborts and drains pending media downloads cleanly on stop()", async () => {
+    const received: InboundMessage[] = [];
+    let notifyMediaStarted!: () => void;
+    const mediaStarted = new Promise<void>((resolve) => {
+      notifyMediaStarted = resolve;
+    });
+    let mediaAborted = false;
+
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/cgi-bin/gettoken") {
+        return jsonResponse({ errcode: 0, errmsg: "ok", access_token: "wecom-abort-tok", expires_in: 7200 });
+      }
+      if (url.pathname === "/cgi-bin/media/get") {
+        notifyMediaStarted();
+        return await new Promise<Response>((_, reject) => {
+          const onAbort = () => {
+            mediaAborted = true;
+            reject(init?.signal?.reason ?? new DOMException("aborted", "AbortError"));
+          };
+          if (init?.signal?.aborted) {
+            onAbort();
+            return;
+          }
+          init?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      return jsonResponse({ errcode: 404, errmsg: "unexpected" }, 404);
+    }) as unknown as typeof fetch;
+
+    const adapter = await makeWeComAdapter({ fetchImpl });
+    await adapter.start((msg) => {
+      received.push(msg);
+    });
+
+    const base = `http://127.0.0.1:${adapter.getPort()}/`;
+    const timestamp = "1700001001";
+    const nonce = "nonce-media-abort";
+    const inner = [
+      "<xml>",
+      `<ToUserName><![CDATA[${WECOM_CORP_ID}]]></ToUserName>`,
+      "<FromUserName><![CDATA[zhangsan]]></FromUserName>",
+      "<CreateTime>1700001001</CreateTime>",
+      "<MsgType><![CDATA[image]]></MsgType>",
+      "<MediaId><![CDATA[media-img-abort]]></MediaId>",
+      "<MsgId>2000000000000002</MsgId>",
+      `<AgentID>${WECOM_AGENT_ID}</AgentID>`,
+      "</xml>",
+    ].join("");
+    const { encrypt, body } = encryptedEnvelope(inner);
+    const postUrl = withQuery(base, {
+      msg_signature: wecomSignature(WECOM_TOKEN, timestamp, nonce, encrypt),
+      timestamp,
+      nonce,
+    });
+
+    const res = await fetch(postUrl, { method: "POST", headers: { "content-type": "text/xml" }, body });
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe("success");
+
+    await mediaStarted;
+    await adapter.stop();
+
+    expect(mediaAborted).toBe(true);
+    expect(received).toHaveLength(0);
+    expect(adapter.isConnected()).toBe(false);
   });
 });
 
