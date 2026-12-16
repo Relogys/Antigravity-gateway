@@ -10,6 +10,7 @@ import type {
   OutboundMessage,
 } from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
+import { PerChatInboundDispatcher } from "./inbound-dispatcher.js";
 import {
   MAX_INBOUND_MEDIA_BYTES,
   downloadInboundMedia,
@@ -32,6 +33,10 @@ const MAX_TRACKED_REACTIONS = 500;
 
 export interface MatrixAdapterOptions {
   fetchImpl?: typeof fetch;
+  /** Maximum concurrent inbound media download tasks across rooms. */
+  maxInboundConcurrency?: number;
+  /** Maximum pending inbound tasks before applying backpressure to runSyncLoop. */
+  maxPendingInboundTasks?: number;
 }
 
 interface MatrixMessageContent {
@@ -74,6 +79,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
   private readonly mediaDir: string;
   private readonly groupMentionPatterns: string[];
   private readonly dedupe = new BoundedDedupeCache();
+  private readonly dispatcher: PerChatInboundDispatcher;
   private readonly directRooms = new Set<string>();
   private readonly reactionsByMessageId = new Map<
     string,
@@ -98,6 +104,11 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.groupMentionPatterns = [...config.groupMentionPatterns];
     this.selfUserId = config.matrix.userId ?? "";
+    this.dispatcher = new PerChatInboundDispatcher({
+      maxConcurrency: options.maxInboundConcurrency,
+      maxPendingTasks: options.maxPendingInboundTasks,
+      onError: (err) => this.noteError(err),
+    });
   }
 
   async start(onMessage: InboundHandler): Promise<void> {
@@ -106,6 +117,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     }
     this.handler = onMessage;
     this.stopped = false;
+    this.dispatcher.reset();
     this.lifecycle = new AbortController();
     try {
       await this.ensureIdentity();
@@ -121,11 +133,13 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
   async stop(): Promise<void> {
     this.stopped = true;
     this.lifecycle.abort();
+    this.dispatcher.cancel();
     const loop = this.syncLoop;
     this.syncLoop = undefined;
     if (loop) {
       await loop.catch(() => undefined);
     }
+    await this.dispatcher.drain(2000);
     this.handler = undefined;
     this.reactionsByMessageId.clear();
     this.setConnected(false);
@@ -307,7 +321,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
           break;
         }
         if (!isInitialSync) {
-          await this.handleSync(body);
+          await this.handleSync(body, signal);
         }
       } catch (err) {
         if (this.stopped) {
@@ -321,13 +335,13 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     }
   }
 
-  private async handleSync(body: MatrixSyncResponse): Promise<void> {
+  private async handleSync(body: MatrixSyncResponse, signal: AbortSignal): Promise<void> {
     for (const [roomId, room] of Object.entries(body.rooms?.join ?? {})) {
       for (const event of room.timeline?.events ?? []) {
-        if (this.stopped) {
+        if (this.stopped || signal.aborted) {
           return;
         }
-        await this.handleRoomEvent(roomId, room, event);
+        await this.handleRoomEvent(roomId, room, event, signal);
       }
     }
   }
@@ -336,6 +350,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     roomId: string,
     room: MatrixJoinedRoom,
     event: MatrixEvent,
+    signal: AbortSignal,
   ): Promise<void> {
     if (event.type !== "m.room.message" || !event.event_id || !event.sender) {
       return;
@@ -354,31 +369,45 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
       return;
     }
 
-    const text = content.body ?? content.filename ?? "";
-    const attachments: InboundAttachment[] = [];
-    if (isMedia) {
-      attachments.push(await this.buildAttachment(msgtype, content));
-    }
+    const eventId = event.event_id;
+    const sender = event.sender;
+    const isGroup = !this.isDirectRoom(roomId, room);
 
-    const msg: InboundMessage = {
-      id: event.event_id,
-      channel: this.name,
-      chatId: roomId,
-      senderId: event.sender,
-      rawSenderId: event.sender,
-      isGroup: !this.isDirectRoom(roomId, room),
-      text,
-      attachments,
-      timestamp: event.origin_server_ts ?? Date.now(),
-      mentionsBot: this.mentionsSelf(text),
-      raw: event,
-    };
-    await this.emit(msg);
+    await this.dispatcher.enqueue(
+      roomId,
+      async () => {
+        const text = content.body ?? content.filename ?? "";
+        const attachments: InboundAttachment[] = [];
+        if (isMedia) {
+          attachments.push(await this.buildAttachment(msgtype, content, signal));
+        }
+        if (this.stopped || signal.aborted) {
+          return;
+        }
+
+        const msg: InboundMessage = {
+          id: eventId,
+          channel: this.name,
+          chatId: roomId,
+          senderId: sender,
+          rawSenderId: sender,
+          isGroup,
+          text,
+          attachments,
+          timestamp: event.origin_server_ts ?? Date.now(),
+          mentionsBot: this.mentionsSelf(text),
+          raw: event,
+        };
+        await this.emit(msg);
+      },
+      signal,
+    );
   }
 
   private async buildAttachment(
     msgtype: string,
     content: MatrixMessageContent,
+    signal: AbortSignal,
   ): Promise<InboundAttachment> {
     const attachment: InboundAttachment & { kind?: string } = {
       type: msgtype === "m.image" ? "image" : msgtype === "m.audio" ? "audio" : "file",
@@ -393,6 +422,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
           content.url,
           content.filename ?? content.body,
           content.info?.mimetype,
+          signal,
         );
         attachment.localPath = media.localPath;
         attachment.mimeType = attachment.mimeType ?? media.mimeType;
@@ -400,7 +430,9 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
         attachment.name = attachment.name ?? media.name;
         attachment.kind = attachment.type;
       } catch (err) {
-        this.noteError(err);
+        if (!this.stopped && !signal.aborted) {
+          this.noteError(err);
+        }
       }
     }
     return attachment;
@@ -410,6 +442,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
     mxcUrl: string,
     filenameHint?: string,
     mimeTypeHint?: string,
+    signal?: AbortSignal,
   ): Promise<DownloadInboundMediaResult> {
     const rest = mxcUrl.slice("mxc://".length);
     const slash = rest.indexOf("/");
@@ -426,7 +459,7 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
       mimeTypeHint,
       maxBytes: MAX_INBOUND_MEDIA_BYTES,
       fetchImpl: this.fetchImpl,
-      signal: this.lifecycle.signal,
+      signal: signal ?? this.lifecycle.signal,
     };
     try {
       return await downloadInboundMedia({

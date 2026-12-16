@@ -2,6 +2,7 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { mkdir } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import { PerChatInboundDispatcher } from "../channels/inbound-dispatcher.js";
 import { MAX_INBOUND_MEDIA_BYTES } from "../channels/media.js";
 import {
   isPrivateOrLoopbackHost,
@@ -364,6 +365,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
   private resolveReady?: () => void;
   private readonly mediaDir: string;
   private readonly backgroundFetchDeps?: BackgroundImageFetchDeps;
+  private readonly dispatcher: PerChatInboundDispatcher;
 
   private app?: Awaited<ReturnType<typeof Spectrum>>;
   private onMessageHandler?: (msg: InboundMessage) => Promise<void> | void;
@@ -397,6 +399,8 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       heartbeatTimeoutMs?: number;
       initialProbeSpaceId?: string;
       backgroundFetchDeps?: BackgroundImageFetchDeps;
+      maxInboundConcurrency?: number;
+      maxPendingInboundTasks?: number;
     } = {},
   ) {
     if (!config.photon) {
@@ -418,6 +422,13 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     this.lastHeartbeatAt = Date.now();
     this.mediaDir = resolveInboundMediaDir(config.dataDir);
     this.backgroundFetchDeps = options.backgroundFetchDeps;
+    this.dispatcher = new PerChatInboundDispatcher({
+      maxConcurrency: options.maxInboundConcurrency,
+      maxPendingTasks: options.maxPendingInboundTasks,
+      onError: (err) => {
+        this.lastError = err instanceof Error ? err.message : String(err);
+      },
+    });
   }
 
   isConnected(): boolean {
@@ -458,6 +469,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     }
 
     this.stopping = false;
+    this.dispatcher.reset();
     this.onMessageHandler = onMessage;
     this.loopAbort = new AbortController();
 
@@ -521,6 +533,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     this.watchdog = undefined;
 
     this.loopAbort?.abort();
+    this.dispatcher.cancel();
 
     const currentApp = this.app;
     this.app = undefined;
@@ -528,18 +541,24 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       await currentApp.stop().catch(() => undefined);
     }
 
+    const shutdownDeadline = Date.now() + 2000;
     if (this.loopPromise) {
       // Bound shutdown: a hung initial Spectrum() handshake must not block stop().
+      const remaining = Math.max(0, shutdownDeadline - Date.now());
       await Promise.race([
         this.loopPromise.catch(() => undefined),
         new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 2000);
+          const timer = setTimeout(resolve, remaining);
           timer.unref?.();
         }),
       ]);
       this.loopPromise = undefined;
     }
 
+    const remainingDrain = Math.max(0, shutdownDeadline - Date.now());
+    await this.dispatcher.drain(remainingDrain);
+
+    this.onMessageHandler = undefined;
     this.clearConnectionCaches();
     this.lastServiceByChatId.clear();
     this.lastUrlAtByChatId.clear();
@@ -654,7 +673,7 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
           if (this.stopping || signal.aborted) {
             break;
           }
-          await this.handleRawMessage(space, message);
+          await this.dispatchRawMessage(space, message, signal);
         }
       } catch (error) {
         if (this.stopping || signal.aborted) {
@@ -765,15 +784,19 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     }
 
     if (rawContent.type === "group") {
+      const subs = await Promise.all(
+        rawContent.items.map((item) =>
+          this.extractInboundContent(
+            chatId,
+            item.content as Content,
+            now,
+            item as Message,
+          ),
+        ),
+      );
       const textParts: string[] = [];
       const attachments: InboundAttachment[] = [];
-      for (const item of rawContent.items) {
-        const sub = await this.extractInboundContent(
-          chatId,
-          item.content as Content,
-          now,
-          item as Message,
-        );
+      for (const sub of subs) {
         if (!sub.ignored) {
           textParts.push(...sub.textParts);
           attachments.push(...sub.attachments);
@@ -1142,9 +1165,20 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     );
   }
 
-  private async handleRawMessage(space: Space, message: Message): Promise<void> {
+  private prepareInboundMessage(
+    space: Space,
+    message: Message,
+  ):
+    | {
+        chatId: string;
+        now: number;
+        isGroup: boolean;
+        service: "iMessage" | "SMS" | "RCS" | "unknown" | undefined;
+        message: Message;
+      }
+    | undefined {
     if (message.direction !== "inbound") {
-      return;
+      return undefined;
     }
 
     const now = Date.now();
@@ -1153,12 +1187,12 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
     this.watchdog?.setProbeSpaceId(space.id);
 
     if (this.isDuplicate(message.id, now)) {
-      return;
+      return undefined;
     }
 
     const chatId = normalizeSpaceId(space.id);
     if (!chatId) {
-      return;
+      return undefined;
     }
 
     this.rememberChatEntry(this.spacesByChatId, chatId, space);
@@ -1184,13 +1218,30 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       }
     }
 
+    return { chatId, now, isGroup, service, message };
+  }
+
+  private async processPreparedInbound(
+    prepared: {
+      chatId: string;
+      now: number;
+      isGroup: boolean;
+      service: "iMessage" | "SMS" | "RCS" | "unknown" | undefined;
+      message: Message;
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.stopping || signal?.aborted) {
+      return;
+    }
+    const { chatId, now, isGroup, service, message } = prepared;
     const extracted = await this.extractInboundContent(
       chatId,
       message.content,
       now,
       message,
     );
-    if (extracted.ignored) {
+    if (this.stopping || signal?.aborted || extracted.ignored) {
       return;
     }
 
@@ -1227,9 +1278,33 @@ export class PhotonChannelAdapter implements ChannelAdapter, PhotonNativeCapabil
       raw: message,
     };
 
-    if (this.onMessageHandler) {
+    if (!this.stopping && !signal?.aborted && this.onMessageHandler) {
       await this.onMessageHandler(inboundMsg);
     }
+  }
+
+  private async dispatchRawMessage(
+    space: Space,
+    message: Message,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const prepared = this.prepareInboundMessage(space, message);
+    if (!prepared) {
+      return;
+    }
+    await this.dispatcher.enqueue(
+      prepared.chatId,
+      () => this.processPreparedInbound(prepared, signal),
+      signal,
+    );
+  }
+
+  private async handleRawMessage(space: Space, message: Message): Promise<void> {
+    const prepared = this.prepareInboundMessage(space, message);
+    if (!prepared) {
+      return;
+    }
+    await this.processPreparedInbound(prepared);
   }
 
   private async resolveSpace(chatId: string): Promise<Space> {
