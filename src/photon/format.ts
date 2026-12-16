@@ -572,6 +572,13 @@ export function isAllowedOutboundMediaExtension(
     : { allowed: false, reason: "category_not_allowed" };
 }
 
+export interface OutboundMediaExtractionResult {
+  cleanText: string;
+  mediaPaths: string[];
+  blockedCount: number;
+  blockedReasons: string[];
+}
+
 /**
  * Extract `MEDIA:<path>` directives from outbound agent text while blocking
  * sensitive secret paths (`.env`, `.ssh`, private keys, transcripts) and paths
@@ -590,12 +597,7 @@ export function extractOutboundMedia(
   allowedRoot?: string,
   extraAllowedRoots?: readonly string[],
   policy?: OutboundMediaPolicy,
-): {
-  cleanText: string;
-  mediaPaths: string[];
-  blockedCount: number;
-  blockedReasons: string[];
-} {
+): OutboundMediaExtractionResult {
   if (!text) {
     return { cleanText: "", mediaPaths: [], blockedCount: 0, blockedReasons: [] };
   }
@@ -673,6 +675,185 @@ export function extractOutboundMedia(
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+
+  return {
+    cleanText,
+    mediaPaths,
+    blockedCount,
+    blockedReasons: [...blockedReasons],
+  };
+}
+
+async function resolveTargetRealpath(
+  resolved: string,
+): Promise<{ exists: boolean; realPath: string }> {
+  try {
+    const realPath = await fs.promises.realpath(resolved);
+    return { exists: true, realPath };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { exists: false, realPath: resolved };
+    }
+    return { exists: true, realPath: resolved };
+  }
+}
+
+/**
+ * Asynchronous variant of `extractOutboundMedia` that resolves target and
+ * allowed-root realpaths off the event loop via `fs.promises.realpath`.
+ * Each root in `allowedRoots` is resolved at most once per call and only when
+ * at least one lexically valid target exists on disk.
+ */
+export async function extractOutboundMediaAsync(
+  text: string,
+  allowedRoot?: string,
+  extraAllowedRoots?: readonly string[],
+  policy?: OutboundMediaPolicy,
+): Promise<OutboundMediaExtractionResult> {
+  if (!text) {
+    return { cleanText: "", mediaPaths: [], blockedCount: 0, blockedReasons: [] };
+  }
+
+  const rawTargets: string[] = [];
+  const stripped = text.replace(
+    MEDIA_DIRECTIVE_RE,
+    (_full, doubleQuoted?: string, singleQuoted?: string, bare?: string) => {
+      const rawTarget = (doubleQuoted ?? singleQuoted ?? bare ?? "").trim();
+      if (rawTarget) {
+        rawTargets.push(rawTarget);
+      }
+      return "";
+    },
+  );
+
+  const cleanText = stripped
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (rawTargets.length === 0) {
+    return { cleanText, mediaPaths: [], blockedCount: 0, blockedReasons: [] };
+  }
+
+  const baseDir = allowedRoot ? path.resolve(allowedRoot) : process.cwd();
+  const allowedRoots = collectAllowedRoots(allowedRoot, extraAllowedRoots);
+
+  type DirectiveEntry =
+    | { readonly kind: "blocked"; readonly reason: string }
+    | { readonly kind: "candidate"; readonly resolved: string };
+
+  const entries: DirectiveEntry[] = [];
+  const candidateRealpathPromises = new Map<
+    string,
+    Promise<{ exists: boolean; realPath: string }>
+  >();
+
+  for (const rawTarget of rawTargets) {
+    const expanded = expandHomeDir(rawTarget);
+    const resolved = path.isAbsolute(expanded)
+      ? path.resolve(expanded)
+      : path.resolve(baseDir, expanded);
+
+    if (isSensitiveMediaPath(resolved)) {
+      entries.push({ kind: "blocked", reason: "sensitive_path" });
+      continue;
+    }
+
+    if (
+      allowedRoots.length > 0 &&
+      !allowedRoots.some((root) => isWithinRoot(resolved, root))
+    ) {
+      entries.push({ kind: "blocked", reason: "outside_allowed_roots" });
+      continue;
+    }
+
+    entries.push({ kind: "candidate", resolved });
+    if (!candidateRealpathPromises.has(resolved)) {
+      candidateRealpathPromises.set(resolved, resolveTargetRealpath(resolved));
+    }
+  }
+
+  const resolvedTargets = new Map<string, { exists: boolean; realPath: string }>();
+  if (candidateRealpathPromises.size > 0) {
+    const resolvedList = await Promise.all(
+      [...candidateRealpathPromises.entries()].map(async ([target, promise]) => [
+        target,
+        await promise,
+      ] as const),
+    );
+    for (const [target, info] of resolvedList) {
+      resolvedTargets.set(target, info);
+    }
+  }
+
+  let hasExistingTarget = false;
+  for (const info of resolvedTargets.values()) {
+    if (info.exists) {
+      hasExistingTarget = true;
+      break;
+    }
+  }
+
+  const realAllowedRoots =
+    allowedRoots.length > 0 && hasExistingTarget
+      ? await Promise.all(
+          allowedRoots.map(async (root) => {
+            try {
+              return await fs.promises.realpath(root);
+            } catch {
+              return root;
+            }
+          }),
+        )
+      : [];
+
+  const mediaPaths: string[] = [];
+  const seen = new Set<string>();
+  const blockedReasons = new Set<string>();
+  let blockedCount = 0;
+  const block = (reason: string): void => {
+    blockedCount += 1;
+    blockedReasons.add(reason);
+  };
+
+  for (const entry of entries) {
+    if (entry.kind === "blocked") {
+      block(entry.reason);
+      continue;
+    }
+
+    const { resolved } = entry;
+    const info = resolvedTargets.get(resolved);
+    if (info?.exists) {
+      if (isSensitiveMediaPath(info.realPath)) {
+        block("sensitive_path");
+        continue;
+      }
+      if (
+        allowedRoots.length > 0 &&
+        !realAllowedRoots.some((realRoot) => isWithinRoot(info.realPath, realRoot))
+      ) {
+        block("outside_allowed_roots");
+        continue;
+      }
+    }
+
+    if (policy) {
+      const verdict = isAllowedOutboundMediaExtension(resolved, policy);
+      if (!verdict.allowed) {
+        block(verdict.reason ?? "extension_not_allowed");
+        continue;
+      }
+    }
+
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      mediaPaths.push(resolved);
+    }
+  }
 
   return {
     cleanText,

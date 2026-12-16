@@ -5,7 +5,7 @@ import { senderKeyFor, type GatewayConfig } from "../config.js";
 import {
   buildDefaultMediaAllowDirs,
   buildOutboundMediaPolicy,
-  extractOutboundMedia,
+  extractOutboundMediaAsync,
 } from "../photon/format.js";
 import type {
   ApprovalMode,
@@ -420,7 +420,12 @@ export class TurnExecutor {
             turnEffect = dir.effect;
           }
           const { cleanText, mediaPaths, blockedCount, blockedReasons } =
-            extractOutboundMedia(dir.cleanText, cwd, extraMediaRoots, mediaPolicy);
+            await extractOutboundMediaAsync(
+              dir.cleanText,
+              cwd,
+              extraMediaRoots,
+              mediaPolicy,
+            );
           if (blockedCount > 0) {
             console.warn(
               `[turn-executor] Blocked ${blockedCount} outbound media attachment(s): ${blockedReasons.join(", ")}`,
@@ -599,7 +604,12 @@ export class TurnExecutor {
         mediaPaths,
         blockedCount: finalBlockedCount,
         blockedReasons: finalBlockedReasons,
-      } = extractOutboundMedia(dir.cleanText, cwd, extraMediaRoots, mediaPolicy);
+      } = await extractOutboundMediaAsync(
+        dir.cleanText,
+        cwd,
+        extraMediaRoots,
+        mediaPolicy,
+      );
       if (finalBlockedCount > 0) {
         console.warn(
           `[turn-executor] Blocked ${finalBlockedCount} outbound media attachment(s): ${finalBlockedReasons.join(", ")}`,

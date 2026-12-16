@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
   parseOutboundDirectives,
   resolveReactionToken,
@@ -10,6 +10,8 @@ import {
 import {
   buildDefaultMediaAllowDirs,
   extractOutboundMedia,
+  extractOutboundMediaAsync,
+  type OutboundMediaPolicy,
 } from "../src/photon/format.js";
 
 describe("resolveReactionToken", () => {
@@ -341,6 +343,161 @@ describe("extractOutboundMedia allowlist expansion", () => {
     const target = path.join(linkPath, "secret.png");
     const result = extractOutboundMedia(`MEDIA:${target}`, jail);
     expect(result.mediaPaths).toEqual([]);
+  });
+});
+
+describe("extractOutboundMediaAsync parity and regression", () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "wave17-media-async-"));
+
+  afterAll(() => {
+    try {
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    } catch {
+      // Temp cleanup is best-effort; some filesystems refuse recursive deletes.
+    }
+  });
+
+  it("matches extractOutboundMedia for symlink escapes, sensitive paths, policy blocks, non-existent targets, duplicates, and cleanText", async () => {
+    const primary = path.join(tmpBase, "primary");
+    const extra = path.join(tmpBase, "extra");
+    const vault = path.join(tmpBase, "vault");
+    const logDir = path.join(primary, ".system_generated", "logs");
+    fs.mkdirSync(primary, { recursive: true });
+    fs.mkdirSync(extra, { recursive: true });
+    fs.mkdirSync(vault, { recursive: true });
+    fs.mkdirSync(logDir, { recursive: true });
+
+    const existingPng = path.join(primary, "chart.png");
+    const extraPng = path.join(extra, "photo.png");
+    const blockedExt = path.join(primary, "notes.pdf");
+    const envFile = path.join(primary, ".env");
+    const transcript = path.join(logDir, "transcript.jsonl");
+    const vaultSecret = path.join(vault, "leak.png");
+    const missingPng = path.join(primary, "missing.png");
+    const enotdirPng = path.join(existingPng, "nested.png");
+
+    fs.writeFileSync(existingPng, "png");
+    fs.writeFileSync(extraPng, "png");
+    fs.writeFileSync(blockedExt, "pdf");
+    fs.writeFileSync(envFile, "SECRET=1");
+    fs.writeFileSync(transcript, "{}\n");
+    fs.writeFileSync(vaultSecret, "leak");
+
+    const escapeLink = path.join(primary, "escape");
+    const envLink = path.join(primary, "harmless.png");
+    let symlinksCreated = false;
+    try {
+      fs.symlinkSync(vault, escapeLink, process.platform === "win32" ? "junction" : "dir");
+      fs.symlinkSync(envFile, envLink, "file");
+      symlinksCreated = true;
+    } catch {
+      // Sandbox cannot create symlinks; non-symlink cases still verify full parity.
+    }
+
+    const lines = [
+      "Report ready:",
+      `MEDIA:${existingPng}`,
+      `MEDIA:${existingPng}`,
+      `MEDIA:${extraPng}`,
+      `MEDIA:${missingPng}`,
+      `MEDIA:${enotdirPng}`,
+      `MEDIA:${blockedExt}`,
+      "MEDIA:.env",
+      "MEDIA:.ssh/id_rsa",
+      `MEDIA:${transcript}`,
+      `MEDIA:${path.join(vault, "outside.png")}`,
+      ...(symlinksCreated
+        ? [
+            `MEDIA:${path.join(escapeLink, "leak.png")}`,
+            `MEDIA:${path.join(escapeLink, "leak.png")}`,
+            `MEDIA:${envLink}`,
+          ]
+        : []),
+      "",
+      "Done.",
+    ];
+    const message = lines.join("\n");
+    const policy: OutboundMediaPolicy = {
+      allowedCategories: ["image"],
+    };
+
+    const syncResult = extractOutboundMedia(message, primary, [extra], policy);
+    const asyncResult = await extractOutboundMediaAsync(message, primary, [extra], policy);
+
+    expect(asyncResult).toEqual(syncResult);
+    expect(asyncResult.cleanText).toBe("Report ready:\n\nDone.");
+    expect(asyncResult.mediaPaths).toEqual([existingPng, extraPng, missingPng, enotdirPng]);
+    expect(asyncResult.blockedCount).toBe(symlinksCreated ? 8 : 5);
+    expect(asyncResult.blockedReasons).toEqual([
+      "category_not_allowed",
+      "sensitive_path",
+      "outside_allowed_roots",
+    ]);
+  });
+
+  it("never calls synchronous fs.existsSync or fs.realpathSync", async () => {
+    const primary = path.join(tmpBase, "no-sync-primary");
+    const extra1 = path.join(tmpBase, "no-sync-extra1");
+    const extra2 = path.join(tmpBase, "no-sync-extra2");
+    fs.mkdirSync(primary, { recursive: true });
+    fs.mkdirSync(extra1, { recursive: true });
+    fs.mkdirSync(extra2, { recursive: true });
+
+    const f1 = path.join(primary, "a.png");
+    const f2 = path.join(extra1, "b.png");
+    const f3 = path.join(extra2, "c.png");
+    fs.writeFileSync(f1, "a");
+    fs.writeFileSync(f2, "b");
+    fs.writeFileSync(f3, "c");
+
+    const existsSpy = vi.spyOn(fs, "existsSync");
+    const realpathSyncSpy = vi.spyOn(fs, "realpathSync");
+    const realpathAsyncSpy = vi.spyOn(fs.promises, "realpath");
+
+    try {
+      const text = `Here are your files:\nMEDIA:${f1}\nMEDIA:${f2}\nMEDIA:${f3}`;
+      const result = await extractOutboundMediaAsync(text, primary, [extra1, extra2]);
+
+      expect(result.cleanText).toBe("Here are your files:");
+      expect(result.mediaPaths).toEqual([f1, f2, f3]);
+      expect(result.blockedCount).toBe(0);
+      expect(existsSpy).not.toHaveBeenCalled();
+      expect(realpathSyncSpy).not.toHaveBeenCalled();
+      // 3 distinct targets + 3 roots resolved once each = 6 calls (not 3 + 3*3 = 12).
+      expect(realpathAsyncSpy).toHaveBeenCalledTimes(6);
+    } finally {
+      existsSpy.mockRestore();
+      realpathSyncSpy.mockRestore();
+      realpathAsyncSpy.mockRestore();
+    }
+  });
+
+  it("performs zero filesystem calls when no MEDIA directives are present", async () => {
+    const existsSpy = vi.spyOn(fs, "existsSync");
+    const realpathSyncSpy = vi.spyOn(fs, "realpathSync");
+    const realpathAsyncSpy = vi.spyOn(fs.promises, "realpath");
+
+    try {
+      const result = await extractOutboundMediaAsync(
+        "Plain text reply with no attachments.",
+        tmpBase,
+        [path.join(tmpBase, "extra")],
+      );
+
+      expect(result).toEqual({
+        cleanText: "Plain text reply with no attachments.",
+        mediaPaths: [],
+        blockedCount: 0,
+        blockedReasons: [],
+      });
+      expect(existsSpy).not.toHaveBeenCalled();
+      expect(realpathSyncSpy).not.toHaveBeenCalled();
+      expect(realpathAsyncSpy).not.toHaveBeenCalled();
+    } finally {
+      existsSpy.mockRestore();
+      realpathSyncSpy.mockRestore();
+      realpathAsyncSpy.mockRestore();
+    }
   });
 });
 
