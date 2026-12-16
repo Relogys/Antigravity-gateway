@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig, MattermostConfig } from "../config.js";
 import type {
@@ -16,10 +15,12 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   chunkText,
   isMentioned,
+  readFileWithinLimit,
   readResponseWithinLimit,
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
+  toArrayBufferView,
   resolveInboundMediaDir,
 } from "./utils.js";
 
@@ -530,7 +531,7 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
     form.append("channel_id", channelId);
     form.append(
       "files",
-      new Blob([new Uint8Array(data)], { type: attachment.mimeType ?? "application/octet-stream" }),
+      new Blob([toArrayBufferView(data)], { type: attachment.mimeType ?? "application/octet-stream" }),
       name,
     );
     const res = await this.fetchImpl(`${this.baseUrl()}/api/v4/files`, {
@@ -552,10 +553,13 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
 
   private async readAttachment(attachment: OutboundAttachment): Promise<Buffer> {
     if (attachment.buffer) {
+      if (attachment.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`Mattermost outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       return attachment.buffer;
     }
     if (attachment.path) {
-      return readFile(attachment.path);
+      return readFileWithinLimit(attachment.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (attachment.url) {
       const res = await this.fetchImpl(attachment.url, { signal: AbortSignal.timeout(30_000) });

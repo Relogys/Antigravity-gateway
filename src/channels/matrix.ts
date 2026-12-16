@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig, MatrixConfig } from "../config.js";
 import type {
@@ -22,6 +21,7 @@ import {
   chunkText,
   errorMessage,
   isMentioned,
+  readFileWithinLimit,
   readResponseWithinLimit,
   reconnectDelayMs,
   sleepWithAbort,
@@ -634,10 +634,13 @@ export class MatrixChannelAdapter extends BaseChannelAdapter {
 
   private async readAttachment(attachment: OutboundAttachment): Promise<Buffer> {
     if (attachment.buffer) {
+      if (attachment.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`Matrix outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       return attachment.buffer;
     }
     if (attachment.path) {
-      return readFile(attachment.path);
+      return readFileWithinLimit(attachment.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (attachment.url) {
       const res = await this.fetchImpl(attachment.url, { signal: AbortSignal.timeout(30_000) });

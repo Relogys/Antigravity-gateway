@@ -5,7 +5,6 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
@@ -28,15 +27,17 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   parseRequestUrl,
   readBoundedHttpBody,
+  readFileWithinLimit,
   readResponseWithinLimit,
   saveInboundMedia,
+  toArrayBufferView,
   resolveInboundMediaDir,
 } from "./utils.js";
 
 const API_BASE = "https://qyapi.weixin.qq.com";
 const MAX_TEXT = 2000;
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024;
-const MAX_OUTBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
+const MAX_OUTBOUND_MEDIA_BYTES = MAX_INLINE_MEDIA_BYTES;
 const INVALID_TOKEN_ERRCODES = new Set([40001, 40014, 42001]);
 
 export interface WeComAdapterOptions {
@@ -570,11 +571,16 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
   }
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
-    const data = att.buffer ?? (att.path ? await readFile(att.path) : await this.downloadOutbound(att.url));
-    if (data.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
-      throw new Error(`WeCom outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
+    if (att.buffer) {
+      if (att.buffer.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
+        throw new Error(`WeCom outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
+      }
+      return att.buffer;
     }
-    return data;
+    if (att.path) {
+      return readFileWithinLimit(att.path, MAX_OUTBOUND_MEDIA_BYTES);
+    }
+    return this.downloadOutbound(att.url);
   }
 
   private async downloadOutbound(url: string | undefined): Promise<Buffer> {
@@ -609,7 +615,7 @@ export class WeComChannelAdapter extends BaseChannelAdapter {
         const form = new FormData();
         form.append(
           "media",
-          new Blob([new Uint8Array(data)], { type: mimeType }),
+          new Blob([toArrayBufferView(data)], { type: mimeType }),
           att.name ?? (att.path ? path.basename(att.path) : `attachment.${type === "image" ? "jpg" : "bin"}`),
         );
         return { method: "POST", body: form };

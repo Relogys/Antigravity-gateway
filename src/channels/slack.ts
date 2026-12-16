@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -17,6 +16,7 @@ import {
   chunkText,
   downloadToBuffer,
   isMentioned,
+  readFileWithinLimit,
   saveInboundMedia,
   type DownloadOptions,
   resolveInboundMediaDir,
@@ -480,8 +480,11 @@ export class SlackChannelAdapter extends BaseChannelAdapter {
     }
 
     let data: Buffer | undefined = att.buffer;
+    if (data && data.byteLength > MAX_INLINE_MEDIA_BYTES) {
+      throw new Error(`Slack outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+    }
     if (!data && att.path) {
-      data = await readFile(att.path);
+      data = await readFileWithinLimit(att.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (!data) {
       return undefined;

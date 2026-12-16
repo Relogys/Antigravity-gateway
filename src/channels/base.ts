@@ -6,6 +6,7 @@ import type {
   OutboundMessage,
   ResolvedChannelCapabilities,
 } from "../types.js";
+import { MAX_INLINE_MEDIA_BYTES } from "./utils.js";
 
 export type InboundHandler = (msg: InboundMessage) => Promise<void> | void;
 
@@ -52,6 +53,7 @@ export function resolveAdapterCapabilities(
     voiceExtensions: declared?.voiceExtensions
       ? [...declared.voiceExtensions]
       : undefined,
+    maxFileBytes: declared?.maxFileBytes ?? MAX_INLINE_MEDIA_BYTES,
     messageEffects: declared?.messageEffects ?? nativePhotonSurface,
     reactions: declared?.reactions ?? typeof adapter?.react === "function",
     editMessage: declared?.editMessage ?? typeof adapter?.editMessage === "function",
