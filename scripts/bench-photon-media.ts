@@ -20,6 +20,7 @@ import {
 } from "../src/gateway/router.js";
 import { LoopScheduler } from "../src/gateway/scheduler.js";
 import { GatewayStore } from "../src/gateway/store.js";
+import { redactSecrets } from "../src/logger.js";
 import { PhotonChannelAdapter } from "../src/photon/adapter.js";
 import type {
   AgentTurnInput,
@@ -334,6 +335,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error(err);
+  console.error(
+    "Benchmark failed:",
+    redactSecrets(err instanceof Error ? err.message : String(err)),
+  );
   process.exit(1);
 });
