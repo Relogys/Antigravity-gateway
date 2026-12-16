@@ -37,10 +37,12 @@ import {
   errorMessage,
   isPrivateOrLoopbackHost,
   mapWithConcurrency,
+  readFileWithinLimit,
   readResponseWithinLimit,
   sanitizeFilename,
   saveInboundMedia,
   sleepWithAbort,
+  toArrayBufferView,
   resolveInboundMediaDir,
 } from "./utils.js";
 
@@ -65,7 +67,7 @@ const BOT_AGENT = "AntigravityGateway/1.0";
 
 /** iLink chunks text at ~2048 chars; stay below that like the Hermes adapter. */
 export const WEIXIN_MAX_TEXT = 2000;
-const MAX_OUTBOUND_MEDIA_BYTES = 20 * 1024 * 1024;
+const MAX_OUTBOUND_MEDIA_BYTES = MAX_INLINE_MEDIA_BYTES;
 
 const LONG_POLL_TIMEOUT_MS = 35_000;
 const API_TIMEOUT_MS = 15_000;
@@ -1082,28 +1084,28 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
   }
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
-    let data: Buffer;
     if (att.buffer) {
-      data = att.buffer;
-    } else if (att.path) {
-      data = await readFile(att.path);
-    } else if (att.url) {
+      if (att.buffer.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
+        throw new Error(`Weixin outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
+      }
+      return att.buffer;
+    }
+    if (att.path) {
+      return readFileWithinLimit(att.path, MAX_OUTBOUND_MEDIA_BYTES);
+    }
+    if (att.url) {
       const res = await this.fetchImpl(att.url, { signal: AbortSignal.timeout(CDN_TIMEOUT_MS) });
       if (!res.ok) {
         throw new Error(`Weixin attachment download failed: HTTP ${res.status}`);
       }
-      data = await readResponseWithinLimit(res, MAX_OUTBOUND_MEDIA_BYTES);
-    } else {
-      throw new Error("Weixin outbound attachment has no buffer, path, or url");
+      return readResponseWithinLimit(res, MAX_OUTBOUND_MEDIA_BYTES);
     }
-    if (data.byteLength > MAX_OUTBOUND_MEDIA_BYTES) {
-      throw new Error(`Weixin outbound attachment exceeds ${MAX_OUTBOUND_MEDIA_BYTES} bytes`);
-    }
-    return data;
+    throw new Error("Weixin outbound attachment has no buffer, path, or url");
   }
 
   private async sendAttachment(chatId: string, att: OutboundAttachment): Promise<string> {
-    const data = await this.loadAttachment(att);
+    let data: Buffer | undefined = await this.loadAttachment(att);
+    const rawSize = data.byteLength;
     const reference = att.name ?? att.path ?? att.url ?? "";
     const mime = att.mimeType ?? "";
     const mediaType = mime.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp)(?:$|\?)/i.test(reference)
@@ -1111,7 +1113,9 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       : mime.startsWith("video/") || /\.(mp4|mov|m4v)(?:$|\?)/i.test(reference)
         ? WeixinUploadMediaType.VIDEO
         : WeixinUploadMediaType.FILE;
-    const uploaded = await this.uploadMedia(chatId, data, mediaType);
+    const uploadPromise = this.uploadMedia(chatId, data, mediaType);
+    data = undefined;
+    const uploaded = await uploadPromise;
     const media = {
       encrypt_query_param: uploaded.downloadParam,
       // openclaw-weixin senders base64-encode the *hex string* of the key.
@@ -1136,7 +1140,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     );
     return this.sendItem(chatId, {
       type: WeixinItemType.FILE,
-      file_item: { media, file_name: fileName, len: String(data.byteLength) },
+      file_item: { media, file_name: fileName, len: String(rawSize) },
     });
   }
 
@@ -1176,6 +1180,8 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
       throw new Error("Weixin getuploadurl returned a CDN upload URL outside the allowlist");
     }
     const ciphertext = encryptAesEcb(plaintext, aesKey);
+    plaintext = Buffer.alloc(0);
+    const ciphertextView = toArrayBufferView(ciphertext);
     let lastError: unknown;
     for (let attempt = 1; attempt <= CDN_UPLOAD_ATTEMPTS; attempt += 1) {
       let res: Response;
@@ -1184,7 +1190,7 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
           method: "POST",
           redirect: "manual",
           headers: { "Content-Type": "application/octet-stream" },
-          body: new Uint8Array(ciphertext),
+          body: ciphertextView,
           signal: AbortSignal.timeout(CDN_TIMEOUT_MS),
         });
       } catch (err) {

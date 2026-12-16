@@ -1,5 +1,4 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
@@ -14,6 +13,7 @@ import type {
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import {
   BoundedDedupeCache,
+  FileSizeLimitError,
   closeHttpServer,
   configureHttpServerTimeouts,
   errorMessage,
@@ -22,6 +22,7 @@ import {
   listenHttpServer,
   parseRequestUrl,
   readBoundedHttpBody,
+  readFileWithinLimit,
   saveInboundMedia,
   resolveInboundMediaDir,
 } from "./utils.js";
@@ -148,6 +149,7 @@ export class WebhookChannelAdapter extends BaseChannelAdapter {
   readonly name = "webhook";
   readonly capabilities: ChannelCapabilities = {
     outboundMedia: ["image", "audio", "voice", "video", "file"],
+    maxFileBytes: MAX_OUTBOUND_ATTACHMENT_BYTES,
   };
 
   private server?: http.Server;
@@ -605,14 +607,14 @@ export class WebhookChannelAdapter extends BaseChannelAdapter {
       mimeType: att.mimeType,
     };
     try {
-      let data: Buffer | undefined = att.buffer;
-      if (!data && att.path) {
-        data = await readFile(att.path);
-      }
-      if (data) {
-        if (data.byteLength > MAX_OUTBOUND_ATTACHMENT_BYTES) {
+      if (att.buffer) {
+        if (att.buffer.byteLength > MAX_OUTBOUND_ATTACHMENT_BYTES) {
           return { ...base, error: "attachment too large to inline" };
         }
+        return { ...base, dataBase64: att.buffer.toString("base64") };
+      }
+      if (att.path) {
+        const data = await readFileWithinLimit(att.path, MAX_OUTBOUND_ATTACHMENT_BYTES);
         return { ...base, dataBase64: data.toString("base64") };
       }
       if (att.url) {
@@ -620,6 +622,9 @@ export class WebhookChannelAdapter extends BaseChannelAdapter {
       }
       return { ...base, error: "attachment has no data" };
     } catch (err) {
+      if (err instanceof FileSizeLimitError) {
+        return { ...base, error: "attachment too large to inline" };
+      }
       return { ...base, error: errorMessage(err) };
     }
   }

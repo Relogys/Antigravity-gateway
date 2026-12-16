@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { GatewayConfig } from "../config.js";
 import type {
@@ -14,11 +13,13 @@ import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import { stripMarkdownToReadableText } from "./format.js";
 import {
   BoundedDedupeCache,
+  MAX_INLINE_MEDIA_BYTES,
   chunkText,
   downloadToBuffer,
   errorMessage,
   isMentioned,
   mapWithConcurrency,
+  readFileWithinLimit,
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
@@ -562,10 +563,13 @@ export class OneBotChannelAdapter extends BaseChannelAdapter {
 
   private async loadAttachment(att: OutboundAttachment): Promise<Buffer> {
     if (att.buffer) {
+      if (att.buffer.byteLength > MAX_INLINE_MEDIA_BYTES) {
+        throw new Error(`OneBot outbound attachment exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+      }
       return att.buffer;
     }
     if (att.path) {
-      return readFile(att.path);
+      return readFileWithinLimit(att.path, MAX_INLINE_MEDIA_BYTES);
     }
     if (att.url) {
       return (this.options.download ?? downloadToBuffer)(att.url);
