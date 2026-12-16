@@ -37,9 +37,11 @@ interface RawUsageEnvelope {
 }
 
 const quotaCache = new Map<string, QuotaSummary>();
+const inFlightQuotaFetches = new Map<string, Promise<QuotaSummary>>();
 
 export function clearQuotaCache(): void {
   quotaCache.clear();
+  inFlightQuotaFetches.clear();
 }
 
 function normalizeBuckets(rawBuckets: RawUsageBucket[] | undefined): QuotaBucket[] {
@@ -145,48 +147,67 @@ export async function fetchAgyQuota(
   const env = options.env ?? process.env;
   const cacheKey = `${agyBin}::${env.GEMINI_API_KEY ? "apikey" : "oauth"}`;
 
-  if (!options.forceRefresh && cacheTtlMs > 0) {
-    const cached = quotaCache.get(cacheKey);
-    if (cached && Date.now() - cached.fetchedAt < cacheTtlMs) {
-      return cached;
+  if (!options.forceRefresh) {
+    if (cacheTtlMs > 0) {
+      const cached = quotaCache.get(cacheKey);
+      if (cached && Date.now() - cached.fetchedAt < cacheTtlMs) {
+        return cached;
+      }
+    }
+    const inFlight = inFlightQuotaFetches.get(cacheKey);
+    if (inFlight) {
+      return inFlight;
     }
   }
 
-  try {
-    const { stdout } = await execFileAsync(
-      agyBin,
-      ["-p", "/usage", "--output-format", "json"],
-      {
-        env,
-        timeout: 15_000,
-        windowsHide: true,
-        maxBuffer: 1024 * 1024,
-      },
-    );
-    const summary = parseUsageJson(stdout);
-    quotaCache.set(cacheKey, summary);
-    return summary;
-  } catch (err) {
-    const execErr = err as Error & { code?: number | string; stdout?: string; stderr?: string };
-    // agy -p /usage exits with code 2 when authenticated via GEMINI_API_KEY
-    if (execErr.stdout && execErr.stdout.trim().startsWith("{")) {
-      const parsed = parseUsageJson(execErr.stdout);
-      quotaCache.set(cacheKey, parsed);
-      return parsed;
+  let fetchPromise: Promise<QuotaSummary> | undefined;
+  fetchPromise = (async () => {
+    try {
+      const { stdout } = await execFileAsync(
+        agyBin,
+        ["-p", "/usage", "--output-format", "json"],
+        {
+          env,
+          timeout: 15_000,
+          windowsHide: true,
+          maxBuffer: 1024 * 1024,
+        },
+      );
+      const summary = parseUsageJson(stdout);
+      quotaCache.set(cacheKey, summary);
+      return summary;
+    } catch (err) {
+      const execErr = err as Error & { code?: number | string; stdout?: string; stderr?: string };
+      // agy -p /usage exits with code 2 when authenticated via GEMINI_API_KEY
+      if (execErr.stdout && execErr.stdout.trim().startsWith("{")) {
+        const parsed = parseUsageJson(execErr.stdout);
+        quotaCache.set(cacheKey, parsed);
+        return parsed;
+      }
+      const reason =
+        execErr.code === 2
+          ? "Quota tracking unavailable (GEMINI_API_KEY mode)"
+          : execErr.stderr?.trim() || execErr.message || "Failed to query agy /usage";
+      const summary: QuotaSummary = {
+        available: false,
+        fetchedAt: Date.now(),
+        groups: [],
+        error: reason,
+      };
+      quotaCache.set(cacheKey, summary);
+      return summary;
+    } finally {
+      if (inFlightQuotaFetches.get(cacheKey) === fetchPromise) {
+        inFlightQuotaFetches.delete(cacheKey);
+      }
     }
-    const reason =
-      execErr.code === 2
-        ? "Quota tracking unavailable (GEMINI_API_KEY mode)"
-        : execErr.stderr?.trim() || execErr.message || "Failed to query agy /usage";
-    const summary: QuotaSummary = {
-      available: false,
-      fetchedAt: Date.now(),
-      groups: [],
-      error: reason,
-    };
-    quotaCache.set(cacheKey, summary);
-    return summary;
+  })();
+
+  if (!options.forceRefresh) {
+    inFlightQuotaFetches.set(cacheKey, fetchPromise);
   }
+
+  return fetchPromise;
 }
 
 function formatResetHint(resetTime: string): string {

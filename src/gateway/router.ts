@@ -270,6 +270,7 @@ export class GatewayRouter {
   private readonly unsupportedPhotonCommands = new Set<string>();
   private readonly turnExecutor: TurnExecutor;
   private cachedQuota?: QuotaSummary;
+  private quotaRefreshPromise?: Promise<QuotaSummary>;
 
   constructor(deps: GatewayRouterDeps) {
     this.config = deps.config;
@@ -1188,11 +1189,7 @@ export class GatewayRouter {
       getCachedSessionList: () => this.sessionListCache.get(chatId),
       cacheSessionList: (list) => this.cacheSessionList(chatId, list),
       reloadConfig: this.reloadConfig,
-      fetchQuota: async () => {
-        const summary = await this.quotaFetcher();
-        this.cachedQuota = summary;
-        return summary;
-      },
+      fetchQuota: () => this.refreshQuotaSingleFlight(),
     };
   }
   private async handleUserPrompt(
@@ -1252,26 +1249,55 @@ export class GatewayRouter {
     attachments: InboundAttachment[],
     options: { overrideCwd?: string; isLoop?: boolean; loopJobId?: string } = {},
   ): Promise<void> {
+    this.triggerBackgroundQuotaRefresh();
     await this.turnExecutor.executeTurn(msg, text, attachments, options);
+  }
+
+  private isQuotaCacheStale(now = Date.now()): boolean {
+    return (
+      !this.cachedQuota ||
+      now - this.cachedQuota.fetchedAt > QUOTA_CHECK_INTERVAL_MS
+    );
+  }
+
+  private refreshQuotaSingleFlight(): Promise<QuotaSummary> {
+    if (!this.quotaRefreshPromise) {
+      let pending: Promise<QuotaSummary> | undefined;
+      pending = (async () => {
+        try {
+          const summary = await this.quotaFetcher();
+          this.cachedQuota = summary;
+          return summary;
+        } finally {
+          if (this.quotaRefreshPromise === pending) {
+            this.quotaRefreshPromise = undefined;
+          }
+        }
+      })();
+      this.quotaRefreshPromise = pending;
+    }
+    return this.quotaRefreshPromise;
+  }
+
+  private triggerBackgroundQuotaRefresh(): void {
+    if (this.config.quotaWarnThreshold <= 0 || !this.isQuotaCacheStale()) {
+      return;
+    }
+    void this.refreshQuotaSingleFlight().catch(() => {
+      // Background quota refresh is best-effort; never reject unhandled or block turns.
+    });
   }
 
   private async maybeGetLowQuotaNotice(): Promise<string> {
     if (this.config.quotaWarnThreshold <= 0) {
       return "";
     }
-    const now = Date.now();
-    if (
-      !this.cachedQuota ||
-      now - this.cachedQuota.fetchedAt > QUOTA_CHECK_INTERVAL_MS
-    ) {
-      try {
-        this.cachedQuota = await this.quotaFetcher();
-      } catch {
-        return "";
-      }
+    if (this.isQuotaCacheStale()) {
+      this.triggerBackgroundQuotaRefresh();
     }
     const q = this.cachedQuota;
     if (
+      q &&
       q.available &&
       typeof q.fiveHourRemainingPercent === "number" &&
       q.fiveHourRemainingPercent <= this.config.quotaWarnThreshold
