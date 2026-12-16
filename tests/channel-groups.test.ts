@@ -253,6 +253,72 @@ describe("Strict per-IM-channel session grouping", () => {
 
     router.stop();
   });
+
+  it("/groups preserves formatting and counts without calling listSessionsByChannel or listSessions", async () => {
+    const telegramCwd = path.join(os.tmpdir(), "groups-cwd-telegram");
+    const { store, channel, router } = await setupRouter({
+      config: { channelDefaultCwds: { telegram: telegramCwd } },
+    });
+    await seedThreeChannels(router);
+    await store.ensureChannelBinding("slack");
+    // Also add a second telegram session to verify counts > 1
+    await router.handleInbound(
+      makeInbound({
+        channel: "telegram",
+        chatId: "telegram::43",
+        senderId: "42",
+        text: "second telegram chat",
+      }),
+    );
+
+    const listByChannelSpy = vi.spyOn(store, "listSessionsByChannel");
+    const listAllSpy = vi.spyOn(store, "listSessions");
+
+    await router.handleInbound(makeInbound({ text: "/groups" }));
+    const reply = channel.last();
+
+    expect(listByChannelSpy).not.toHaveBeenCalled();
+    expect(listAllSpy).not.toHaveBeenCalled();
+    expect(reply).toBe(
+      [
+        "Session groups:",
+        "📂 discord — 1 session(s)",
+        "📂 photon (this channel) — 1 session(s)",
+        "📂 slack — 0 session(s)",
+        `📂 telegram — 2 session(s) | cwd: ${telegramCwd}`,
+      ].join("\n"),
+    );
+
+    router.stop();
+  });
+
+  it("ensureSessionRecord numbers sibling sessions without calling listSessionsByChannel", async () => {
+    const { store, router } = await setupRouter();
+    const listByChannelSpy = vi.spyOn(store, "listSessionsByChannel");
+
+    await router.handleInbound(
+      makeInbound({
+        channel: "telegram",
+        chatId: "telegram::101",
+        senderId: "42",
+        text: "first telegram message",
+      }),
+    );
+    await router.handleInbound(
+      makeInbound({
+        channel: "telegram",
+        chatId: "telegram::102",
+        senderId: "42",
+        text: "second telegram message",
+      }),
+    );
+
+    expect(listByChannelSpy).not.toHaveBeenCalled();
+    expect(store.getSession("telegram::101")?.title).toBe("[telegram] Session #1");
+    expect(store.getSession("telegram::102")?.title).toBe("[telegram] Session #2");
+
+    router.stop();
+  });
 });
 
 describe("/new with a grouped title", () => {

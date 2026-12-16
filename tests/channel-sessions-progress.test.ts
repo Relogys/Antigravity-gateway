@@ -348,6 +348,88 @@ describe("GatewayStore channel bindings", () => {
     ]);
     expect(store.listSessionsByChannel()).toHaveLength(4);
   });
+
+  it("listSessionsByChannel defensively clones, preserves tie order, and normalizes whitespace", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+
+    const base = {
+      cwd: dataDir,
+      approvalMode: "interactive" as ApprovalMode,
+      busyMode: "queue" as BusyMode,
+      createdAt: 1,
+    };
+    await store.upsertSession({ ...base, chatId: "photon::first", sessionId: "s1", title: "Original", updatedAt: 500 });
+    await store.upsertSession({ ...base, chatId: "telegram::a", sessionId: "s2", updatedAt: 600 });
+    await store.upsertSession({ ...base, chatId: "photon::second", sessionId: "s3", updatedAt: 500 });
+    await store.upsertSession({ ...base, chatId: "photon::newest", sessionId: "s4", updatedAt: 700 });
+
+    const filtered = store.listSessionsByChannel("  PHOTON  ");
+    const expectedFromAll = store
+      .listSessions()
+      .filter((s) => s.chatId.startsWith("photon::"));
+    expect(filtered.map((s) => s.chatId)).toEqual(expectedFromAll.map((s) => s.chatId));
+    expect(filtered.map((s) => s.chatId)).toEqual([
+      "photon::newest",
+      "photon::first",
+      "photon::second",
+    ]);
+
+    // Defensive shallow clone: mutating returned objects must not affect store state
+    filtered[1]!.title = "Mutated";
+    expect(store.getSession("photon::first")?.title).toBe("Original");
+
+    // Whitespace-only trims to "" and returns []; empty/undefined delegates to listSessions()
+    expect(store.listSessionsByChannel("   ")).toEqual([]);
+    expect(store.listSessionsByChannel("")).toHaveLength(4);
+    expect(store.listSessionsByChannel(undefined)).toHaveLength(4);
+  });
+
+  it("countSessionsByChannel and countSessionsByChannelGroup match listSessionsByChannel", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+
+    const base = {
+      cwd: dataDir,
+      approvalMode: "interactive" as ApprovalMode,
+      busyMode: "queue" as BusyMode,
+      createdAt: 1,
+    };
+    await store.upsertSession({ ...base, chatId: "photon::+1555", sessionId: "s1", updatedAt: 100 });
+    await store.upsertSession({ ...base, chatId: "+15550009999", sessionId: "s2", updatedAt: 200 });
+    await store.upsertSession({ ...base, chatId: "telegram::42", sessionId: "s3", updatedAt: 300 });
+    await store.upsertSession({
+      ...base,
+      chatId: "photon::override",
+      sessionId: "s4",
+      channelGroup: "Discord",
+      updatedAt: 400,
+    });
+
+    expect(store.countSessionsByChannel("photon")).toBe(
+      store.listSessionsByChannel("photon").length,
+    );
+    expect(store.countSessionsByChannel("  PHOTON  ")).toBe(2);
+    expect(store.countSessionsByChannel("photon", "photon::+1555")).toBe(
+      store.listSessionsByChannel("photon").filter((s) => s.chatId !== "photon::+1555").length,
+    );
+    expect(store.countSessionsByChannel("discord")).toBe(1);
+    expect(store.countSessionsByChannel("discord", "photon::override")).toBe(0);
+    expect(store.countSessionsByChannel("   ")).toBe(0);
+    expect(store.countSessionsByChannel("slack")).toBe(0);
+
+    const groupCounts = store.countSessionsByChannelGroup();
+    expect(Object.fromEntries(groupCounts)).toEqual({
+      photon: 2,
+      telegram: 1,
+      discord: 1,
+    });
+    for (const [group, count] of groupCounts) {
+      expect(count).toBe(store.listSessionsByChannel(group).length);
+    }
+  });
 });
 
 describe("Idiot-proof /model", () => {
