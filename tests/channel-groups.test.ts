@@ -343,6 +343,46 @@ describe("/new with a grouped title", () => {
 
     router.stop();
   });
+
+  it("triggers a single store write cycle for ensureSessionRecord on a new channel and for /new <title>", async () => {
+    const { store, router } = await setupRouter();
+    const persistSpy = vi.spyOn(
+      store as unknown as { persistLocked: (...args: unknown[]) => Promise<void> },
+      "persistLocked",
+    );
+
+    try {
+      // 1. ensureSessionRecord() on a brand-new channel binds the channel and upserts the session in 1 write.
+      const ensureSessionRecord = (
+        router as unknown as {
+          ensureSessionRecord: (chatId: string, patch?: Record<string, unknown>) => Promise<unknown>;
+        }
+      ).ensureSessionRecord.bind(router);
+      persistSpy.mockClear();
+      await ensureSessionRecord(DISCORD_CHAT, { sessionId: "acp-discord-1" });
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(store.getSession(DISCORD_CHAT)?.sessionId).toBe("acp-discord-1");
+      expect(store.getBoundChannels().some((b) => b.channel === "discord")).toBe(true);
+
+      // 2. /new <title> deletes the old session and creates the newly titled record in 1 write.
+      await store.setHomeChatId(DISCORD_CHAT);
+      persistSpy.mockClear();
+      await router.handleInbound(
+        makeInbound({
+          channel: "discord",
+          chatId: DISCORD_CHAT,
+          senderId: "99",
+          text: "/new Release Prep",
+        }),
+      );
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(store.getSession(DISCORD_CHAT)?.title).toBe("[discord] Release Prep");
+      expect(store.getSession(DISCORD_CHAT)?.sessionId).toBe("");
+    } finally {
+      persistSpy.mockRestore();
+      router.stop();
+    }
+  });
 });
 
 describe("Per-channel default workspace", () => {

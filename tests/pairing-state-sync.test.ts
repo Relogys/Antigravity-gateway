@@ -298,7 +298,7 @@ describe("cross-process pairing state propagation", () => {
     const before = await fs.stat(statePath);
     const state = await readState(dataDir);
     state.approvedSenders = ["telegram:bbbb"];
-    const sameLengthJson = JSON.stringify(state, null, 2);
+    const sameLengthJson = JSON.stringify(state);
     expect(sameLengthJson.length).toBe(
       (await fs.readFile(statePath, "utf8")).length,
     );

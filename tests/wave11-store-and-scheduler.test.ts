@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as realDelay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { importGatewayBundle } from "../src/backup.js";
 import { LoopScheduler } from "../src/gateway/scheduler.js";
 import {
   CURRENT_STATE_VERSION,
@@ -677,6 +678,146 @@ describe("GatewayStore persistence hardening", () => {
     await reloaded.load();
     expect(reloaded.getSession("recover-1")?.sessionId).toBe("sess-ok");
     expect(await fileExists(path.join(dataDir, "state.json.lock"))).toBe(false);
+  });
+
+  it("defers intermediate saves inside mutateAtomic so bulk import performs 1 write and 0 read-backs", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "seed", sessionId: "sess-seed" }));
+
+    const bundle = {
+      formatVersion: 1,
+      exportedAt: "2026-01-01T00:00:00Z",
+      homeChatId: "chat-0",
+      sessions: Array.from({ length: 100 }, (_, i) =>
+        makeSession({
+          chatId: `chat-${i}`,
+          sessionId: `sess-${i}`,
+          updatedAt: 1000 + i,
+        }),
+      ),
+      loops: Array.from({ length: 10 }, (_, i) => ({
+        id: `loop-${i}`,
+        chatId: `chat-${i}`,
+        prompt: `prompt-${i}`,
+        intervalMs: 60_000,
+        enabled: true,
+        createdAt: 1000 + i,
+      })),
+      workspaces: { main: "/tmp/main", docs: "/tmp/docs" },
+      boundChannels: [{ channel: "telegram", groupName: "telegram", firstBoundAt: 1000 }],
+    };
+
+    const importer = new GatewayStore(dataDir);
+    const writeFileSpy = vi.spyOn(fs, "writeFile");
+    const renameSpy = vi.spyOn(fs, "rename");
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    try {
+      const summary = await importer.mutateAtomic(() =>
+        importGatewayBundle(importer, bundle),
+      );
+      expect(summary.sessionsAdded).toBe(100);
+      expect(summary.loopsAdded).toBe(10);
+      expect(summary.workspacesImported).toBe(2);
+
+      const tmpWrites = writeFileSpy.mock.calls.filter(([target]) =>
+        String(target).endsWith(".tmp"),
+      );
+      const stateRenames = renameSpy.mock.calls.filter(
+        ([, dest]) => String(dest) === path.join(dataDir, "state.json"),
+      );
+      const stateReadBacks = readFileSpy.mock.calls.filter(
+        ([target]) => String(target) === path.join(dataDir, "state.json"),
+      );
+      expect(tmpWrites).toHaveLength(1);
+      expect(stateRenames).toHaveLength(1);
+      expect(stateReadBacks).toHaveLength(0);
+    } finally {
+      writeFileSpy.mockRestore();
+      renameSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    // Compact JSON (single line) with schema version 1 and backup of prior state.
+    const raw = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
+    expect(raw.includes("\n")).toBe(false);
+    expect(JSON.parse(raw).version).toBe(CURRENT_STATE_VERSION);
+    expect(await fileExists(path.join(dataDir, "state.json.bak"))).toBe(true);
+
+    const reloaded = new GatewayStore(dataDir);
+    await reloaded.load();
+    expect(reloaded.listSessions()).toHaveLength(101);
+    expect(reloaded.getLoops()).toHaveLength(10);
+    expect(reloaded.getHomeChatId()).toBe("chat-0");
+  });
+
+  it("rolls back in-memory state and leaves state.json untouched when mutateAtomic throws", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "orig", sessionId: "sess-orig" }));
+    const beforeRaw = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
+
+    const renameSpy = vi.spyOn(fs, "rename");
+    try {
+      await expect(
+        store.mutateAtomic(async () => {
+          await store.upsertSession(makeSession({ chatId: "partial", sessionId: "sess-partial" }));
+          await store.ensureChannelBinding("telegram");
+          await store.setHomeChatId("partial");
+          throw new Error("boom inside mutateAtomic");
+        }),
+      ).rejects.toThrow("boom inside mutateAtomic");
+
+      expect(renameSpy).not.toHaveBeenCalled();
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Both disk and in-memory state are unchanged.
+    expect(await fs.readFile(path.join(dataDir, "state.json"), "utf8")).toBe(beforeRaw);
+    expect(store.getSession("orig")?.sessionId).toBe("sess-orig");
+    expect(store.getSession("partial")).toBeUndefined();
+    expect(store.getBoundChannels()).toEqual([]);
+    expect(store.getHomeChatId()).toBeUndefined();
+  });
+
+  it("batches multi-step mutations in store.batch() into one write and rolls back on throw", async () => {
+    const dataDir = await createTempDir();
+    const store = new GatewayStore(dataDir);
+    await store.load();
+    await store.upsertSession(makeSession({ chatId: "seed", sessionId: "sess-seed" }));
+
+    const renameSpy = vi.spyOn(fs, "rename");
+    const readFileSpy = vi.spyOn(fs, "readFile");
+    try {
+      await store.batch(async () => {
+        await store.upsertSession(makeSession({ chatId: "batched-1", sessionId: "sess-b1" }));
+        await store.ensureChannelBinding("discord");
+        await store.setWorkspace("proj", "/tmp/proj");
+      });
+
+      const stateRenames = renameSpy.mock.calls.filter(
+        ([, dest]) => String(dest) === path.join(dataDir, "state.json"),
+      );
+      expect(stateRenames).toHaveLength(1);
+      expect(readFileSpy).not.toHaveBeenCalled();
+    } finally {
+      renameSpy.mockRestore();
+      readFileSpy.mockRestore();
+    }
+
+    const beforeRaw = await fs.readFile(path.join(dataDir, "state.json"), "utf8");
+    await expect(
+      store.batch(async () => {
+        await store.upsertSession(makeSession({ chatId: "rolled-back", sessionId: "sess-rb" }));
+        throw new Error("boom inside batch");
+      }),
+    ).rejects.toThrow("boom inside batch");
+
+    expect(store.getSession("rolled-back")).toBeUndefined();
+    expect(await fs.readFile(path.join(dataDir, "state.json"), "utf8")).toBe(beforeRaw);
   });
 });
 
