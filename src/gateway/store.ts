@@ -144,6 +144,31 @@ function emptyState(): PersistedState {
   };
 }
 
+/**
+ * Capture a shallow structural snapshot of `PersistedState` before disk I/O.
+ *
+ * Top-level collections are copied so subsequent map/array mutations do not
+ * bleed into `syncedState`. Entry objects in `sessions`, `boundChannels`, and
+ * `loops` are shared by reference and must stay copy-on-write (mutators replace
+ * whole entries rather than mutating fields in place). `pendingPairings` items
+ * are shallow-cloned because `createOrGetPairingLocked` updates `lastNotifiedAt`
+ * in place.
+ */
+function snapshotPersistedState(state: PersistedState): PersistedState {
+  return {
+    version: state.version,
+    sessions: { ...state.sessions },
+    approvedSenders: [...state.approvedSenders],
+    pendingPairings: state.pendingPairings.map((entry) => ({ ...entry })),
+    pairingFailedAttempts: state.pairingFailedAttempts,
+    pairingLockedUntil: state.pairingLockedUntil,
+    loops: [...state.loops],
+    homeChatId: state.homeChatId,
+    boundChannels: { ...state.boundChannels },
+    workspaces: state.workspaces ? { ...state.workspaces } : {},
+  };
+}
+
 function delay(ms: number): Promise<void> {
   // Lock waiting must not depend on the (possibly fake) global timer clock.
   return sleep(ms);
@@ -377,7 +402,10 @@ export class GatewayStore {
     await this.withFileLock(async () => {
       this.refreshStateFromDisk();
       const content = JSON.stringify(this.state, null, 2);
-      if (content !== this.lastLoadedContent) await this.persistLocked(content);
+      if (content !== this.lastLoadedContent) {
+        const snapshot = snapshotPersistedState(this.state);
+        await this.persistLocked(content, snapshot);
+      }
     });
   }
 
@@ -618,7 +646,7 @@ export class GatewayStore {
     this.syncedState = structuredClone(this.state);
     this.observeDisk(raw);
     try {
-      await this.writeAtomic(raw);
+      await this.writeAtomic(raw, snapshotPersistedState(this.state));
     } catch {
       // Recovery still succeeds in memory even if the primary file cannot be rewritten.
     }
@@ -636,13 +664,13 @@ export class GatewayStore {
     }
   }
 
-  private async writeAtomic(content: string): Promise<void> {
+  private async writeAtomic(content: string, snapshot?: PersistedState): Promise<void> {
     await fs.mkdir(this.dataDir, { recursive: true });
-    await this.withFileLock(() => this.persistLocked(content));
+    await this.withFileLock(() => this.persistLocked(content, snapshot));
   }
 
   /** Must run while the state lock is held (reentrant or freshly acquired). */
-  private async persistLocked(content: string): Promise<void> {
+  private async persistLocked(content: string, snapshot?: PersistedState): Promise<void> {
     // Keep a known-good snapshot of state written by someone else (e.g. a daemon
     // restart or another process) before overwriting it. Re-writing this
     // instance's own last snapshot does not need another rollback copy.
@@ -660,7 +688,7 @@ export class GatewayStore {
       // Base the next merge on exactly what reached disk. Mutations that land
       // while the write is in flight stay local changes for the next save.
       this.syncedState =
-        this.parseStateQuietly(content) ?? structuredClone(this.state);
+        snapshot ?? this.parseStateQuietly(content) ?? snapshotPersistedState(this.state);
       this.observeDisk(content);
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
