@@ -943,43 +943,46 @@ export class GatewayRouter {
     chatId: string,
     patch: Partial<SessionInfo> = {},
   ): Promise<SessionInfo> {
-    const existing = this.store.getSession(chatId);
-    const now = Date.now();
-    const channelGroup =
-      existing?.channelGroup ?? this.resolveChannelGroup(chatId);
+    const merged = await this.store.batch(async () => {
+      const existing = this.store.getSession(chatId);
+      const now = Date.now();
+      const channelGroup =
+        existing?.channelGroup ?? this.resolveChannelGroup(chatId);
 
-    let title = existing?.title;
-    if (!title) {
-      const siblings = this.store.countSessionsByChannel(channelGroup, chatId);
-      title = `[${channelGroup}] Session #${siblings + 1}`;
-    }
+      let title = existing?.title;
+      if (!title) {
+        const siblings = this.store.countSessionsByChannel(channelGroup, chatId);
+        title = `[${channelGroup}] Session #${siblings + 1}`;
+      }
 
-    const merged: SessionInfo = {
-      chatId,
-      sessionId: existing?.sessionId ?? "",
-      cwd:
-        existing?.cwd ??
-        this.config.channelDefaultCwds?.[channelGroup as ChannelName] ??
-        this.config.defaultCwd,
-      // Only an explicit chat choice is persisted. Deployment defaults stay in
-      // config and are resolved by the backend when a new ACP session is
-      // created, so a hot-reload to blank/`agy` is not overridden by a stale
-      // value copied into the session record.
-      model: existing?.model,
-      effort: existing?.effort,
-      mode: existing?.mode,
-      approvalMode: existing?.approvalMode ?? this.getChatApprovalMode(chatId),
-      busyMode: existing?.busyMode ?? this.getChatBusyMode(chatId),
-      title,
-      channelGroup,
-      onboarded: existing?.onboarded,
-      promptInjected: existing?.promptInjected,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
-      ...patch,
-    };
-    await this.store.upsertSession(merged);
-    await this.store.ensureChannelBinding(channelGroup);
+      const next: SessionInfo = {
+        chatId,
+        sessionId: existing?.sessionId ?? "",
+        cwd:
+          existing?.cwd ??
+          this.config.channelDefaultCwds?.[channelGroup as ChannelName] ??
+          this.config.defaultCwd,
+        // Only an explicit chat choice is persisted. Deployment defaults stay in
+        // config and are resolved by the backend when a new ACP session is
+        // created, so a hot-reload to blank/`agy` is not overridden by a stale
+        // value copied into the session record.
+        model: existing?.model,
+        effort: existing?.effort,
+        mode: existing?.mode,
+        approvalMode: existing?.approvalMode ?? this.getChatApprovalMode(chatId),
+        busyMode: existing?.busyMode ?? this.getChatBusyMode(chatId),
+        title,
+        channelGroup,
+        onboarded: existing?.onboarded,
+        promptInjected: existing?.promptInjected,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        ...patch,
+      };
+      await this.store.upsertSession(next);
+      await this.store.ensureChannelBinding(channelGroup);
+      return next;
+    });
 
     if (merged.sessionId) {
       this.conversationSync

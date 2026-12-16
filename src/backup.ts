@@ -186,95 +186,103 @@ export async function importGatewayBundle(
     pathsRemapped: 0,
   };
 
-  for (const session of bundle.sessions) {
-    const existing = store.getSession(session.chatId);
-    const remapped = remapDirectoryPath(session.cwd, rules);
-    if (remapped.remapped) {
-      summary.pathsRemapped += 1;
-    }
-    const nextSession: SessionInfo = {
-      ...session,
-      cwd: remapped.value ?? session.cwd,
-    };
-
-    if (!existing) {
-      summary.sessionsAdded += 1;
-      if (!dryRun) {
-        await store.upsertSession(nextSession);
+  const applyImport = async (): Promise<void> => {
+    for (const session of bundle.sessions) {
+      const existing = store.getSession(session.chatId);
+      const remapped = remapDirectoryPath(session.cwd, rules);
+      if (remapped.remapped) {
+        summary.pathsRemapped += 1;
       }
-    } else if (overwrite) {
-      summary.sessionsUpdated += 1;
-      if (!dryRun) {
-        await store.upsertSession(nextSession);
-      }
-    } else {
-      summary.sessionsSkipped += 1;
-    }
-  }
+      const nextSession: SessionInfo = {
+        ...session,
+        cwd: remapped.value ?? session.cwd,
+      };
 
-  const existingLoops = new Map(store.getLoops().map((l) => [l.id, l]));
-  for (const loop of bundle.loops) {
-    const existing = existingLoops.get(loop.id);
-    const remapped = remapDirectoryPath(loop.cwd, rules);
-    if (remapped.remapped) {
-      summary.pathsRemapped += 1;
-    }
-    const nextLoop: LoopJob = {
-      ...loop,
-      ...(remapped.value !== undefined ? { cwd: remapped.value } : {}),
-    };
-
-    if (!existing) {
-      summary.loopsAdded += 1;
-      if (!dryRun) {
-        await store.upsertLoop(nextLoop);
-      }
-    } else if (overwrite) {
-      summary.loopsUpdated += 1;
-      if (!dryRun) {
-        await store.upsertLoop(nextLoop);
-      }
-    } else {
-      summary.loopsSkipped += 1;
-    }
-  }
-
-  for (const [alias, dir] of Object.entries(bundle.workspaces)) {
-    const existing = store.getWorkspace(alias);
-    if (existing && !overwrite) {
-      continue;
-    }
-    const remapped = remapDirectoryPath(dir, rules);
-    if (remapped.remapped) {
-      summary.pathsRemapped += 1;
-    }
-    summary.workspacesImported += 1;
-    if (!dryRun) {
-      await store.setWorkspace(alias, remapped.value ?? dir);
-    }
-  }
-
-  for (const binding of bundle.boundChannels) {
-    if (!dryRun) {
-      await store.ensureChannelBinding(binding.channel);
-    }
-  }
-
-  if (bundle.homeChatId && (!store.getHomeChatId() || overwrite)) {
-    if (!dryRun) {
-      await store.setHomeChatId(bundle.homeChatId);
-    }
-  }
-
-  if (options.includeAuth && bundle.approvedSenders) {
-    for (const sender of bundle.approvedSenders) {
-      if (!(await store.isApprovedSender(sender))) {
-        summary.approvedSendersAdded += 1;
+      if (!existing) {
+        summary.sessionsAdded += 1;
         if (!dryRun) {
-          await store.addApprovedSender(sender);
+          await store.upsertSession(nextSession);
+        }
+      } else if (overwrite) {
+        summary.sessionsUpdated += 1;
+        if (!dryRun) {
+          await store.upsertSession(nextSession);
+        }
+      } else {
+        summary.sessionsSkipped += 1;
+      }
+    }
+
+    const existingLoops = new Map(store.getLoops().map((l) => [l.id, l]));
+    for (const loop of bundle.loops) {
+      const existing = existingLoops.get(loop.id);
+      const remapped = remapDirectoryPath(loop.cwd, rules);
+      if (remapped.remapped) {
+        summary.pathsRemapped += 1;
+      }
+      const nextLoop: LoopJob = {
+        ...loop,
+        ...(remapped.value !== undefined ? { cwd: remapped.value } : {}),
+      };
+
+      if (!existing) {
+        summary.loopsAdded += 1;
+        if (!dryRun) {
+          await store.upsertLoop(nextLoop);
+        }
+      } else if (overwrite) {
+        summary.loopsUpdated += 1;
+        if (!dryRun) {
+          await store.upsertLoop(nextLoop);
+        }
+      } else {
+        summary.loopsSkipped += 1;
+      }
+    }
+
+    for (const [alias, dir] of Object.entries(bundle.workspaces)) {
+      const existing = store.getWorkspace(alias);
+      if (existing && !overwrite) {
+        continue;
+      }
+      const remapped = remapDirectoryPath(dir, rules);
+      if (remapped.remapped) {
+        summary.pathsRemapped += 1;
+      }
+      summary.workspacesImported += 1;
+      if (!dryRun) {
+        await store.setWorkspace(alias, remapped.value ?? dir);
+      }
+    }
+
+    for (const binding of bundle.boundChannels) {
+      if (!dryRun) {
+        await store.ensureChannelBinding(binding.channel);
+      }
+    }
+
+    if (bundle.homeChatId && (!store.getHomeChatId() || overwrite)) {
+      if (!dryRun) {
+        await store.setHomeChatId(bundle.homeChatId);
+      }
+    }
+
+    if (options.includeAuth && bundle.approvedSenders) {
+      for (const sender of bundle.approvedSenders) {
+        if (!(await store.isApprovedSender(sender))) {
+          summary.approvedSendersAdded += 1;
+          if (!dryRun) {
+            await store.addApprovedSender(sender);
+          }
         }
       }
     }
+  };
+
+  if (dryRun) {
+    await applyImport();
+  } else {
+    await store.batch(applyImport);
   }
 
   return summary;
