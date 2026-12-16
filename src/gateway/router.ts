@@ -382,16 +382,21 @@ export class GatewayRouter {
     this.lastInboundAt = Date.now();
 
     const channel = msg.channel || this.channel.name;
-    const rawSender = msg.senderId || msg.rawSenderId || "";
-    const senderId = senderKeyFor(channel, rawSender);
-    const authSource = await this.resolveAuthSource(channel, rawSender, senderId);
-    const authorized = senderId.length > 0 && authSource !== undefined;
     const groupsAllowed =
       this.config.allowGroups ||
       (channel === "discord" && Boolean(this.config.discord?.allowGuilds));
 
+    if (msg.isGroup && (!groupsAllowed || !msg.mentionsBot)) {
+      return;
+    }
+
+    const rawSender = msg.senderId || msg.rawSenderId || "";
+    const senderId = senderKeyFor(channel, rawSender);
+    const authSource = await this.resolveAuthSource(channel, rawSender, senderId);
+    const authorized = senderId.length > 0 && authSource !== undefined;
+
     if (msg.isGroup) {
-      if (!authorized || !groupsAllowed || !msg.mentionsBot) {
+      if (!authorized) {
         return;
       }
       const verdict = this.loopGuard.checkAndRecord(msg.chatId);
