@@ -20,6 +20,19 @@ const STOP_GRACE_MS = 1500;
 const MAX_SESSION_USAGE_ENTRIES = 200;
 const EFFORT_TOKENS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
+function isMethodNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const record = err as Record<string, unknown>;
+  const nested =
+    record.error && typeof record.error === "object"
+      ? (record.error as Record<string, unknown>)
+      : undefined;
+  const code = record.code !== undefined ? record.code : nested?.code;
+  return code === -32601 || code === "-32601";
+}
+
 function toError(err: unknown): Error {
   if (err instanceof Error) {
     return err;
@@ -247,6 +260,7 @@ export class AgyAcpClient {
   private connection: acp.ClientConnection | null = null;
   private startPromise: Promise<acp.ClientConnection> | null = null;
   private initResult: acp.InitializeResponse | null = null;
+  private sessionResumeUnsupported = false;
   private readonly activeTurns = new Map<string, ActiveTurnState>();
   private readonly replayingSessions = new Set<string>();
   private readonly sessionPermissionHandlers = new Map<string, AcpPermissionHandler>();
@@ -458,8 +472,10 @@ export class AgyAcpClient {
       if (isCurrentConn) {
         this.connection = null;
         this.initResult = null;
+        this.sessionResumeUnsupported = false;
       }
       if (isCurrentProc || isCurrentConn) {
+        this.sessionResumeUnsupported = false;
         this.replayingSessions.clear();
         this.sessionPermissionHandlers.clear();
         this.sessionUsageById.clear();
@@ -498,6 +514,7 @@ export class AgyAcpClient {
         }),
       ]);
       this.initResult = initResult;
+      this.sessionResumeUnsupported = false;
       return connection;
     } catch (err) {
       handleDisconnect(err instanceof Error ? err.message : String(err));
@@ -757,7 +774,7 @@ export class AgyAcpClient {
     }
   }
 
-  async resumeSession(sessionId: string, cwd: string): Promise<void> {
+  async resumeSession(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void> {
     const conn = await this.ensureStarted();
     const normalizedCwd = normalizeAcpCwd(cwd);
     const res = (await conn.agent.request(acp.methods.agent.session.resume, {
@@ -767,7 +784,34 @@ export class AgyAcpClient {
     })) as unknown as Partial<NewSessionInfo> | void;
     if (res && typeof res === "object") {
       this.cacheSessionMetadata({ sessionId, ...res });
+      return res;
     }
+    return undefined;
+  }
+
+  /**
+   * Attaches an existing ACP session, preferring history-free `session/resume`
+   * when the agent advertises `sessionCapabilities.resume` and falling back to
+   * `session/load` when unsupported or rejected with JSON-RPC `-32601`.
+   */
+  async attachSession(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void> {
+    await this.ensureStarted();
+    if (
+      !this.sessionResumeUnsupported &&
+      this.initResult?.agentCapabilities?.sessionCapabilities?.resume
+    ) {
+      try {
+        return await this.resumeSession(sessionId, cwd);
+      } catch (err) {
+        if (!isMethodNotFoundError(err)) {
+          throw err;
+        }
+        this.sessionResumeUnsupported = true;
+      }
+    } else {
+      this.sessionResumeUnsupported = true;
+    }
+    return this.loadSession(sessionId, cwd);
   }
 
   async listSessions(cwd?: string): Promise<AcpSessionSummary[]> {
@@ -1106,6 +1150,7 @@ export class AgyAcpClient {
     this.connection = null;
     this.proc = null;
     this.initResult = null;
+    this.sessionResumeUnsupported = false;
     this.replayingSessions.clear();
     this.sessionPermissionHandlers.clear();
     this.sessionUsageById.clear();
