@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { GatewayConfig } from "../src/config.js";
+import { resolveInboundMediaDir } from "../src/channels/utils.js";
+import { materializeInboundAttachments } from "../src/gateway/attachments.js";
 import type { InboundMessage } from "../src/types.js";
 
 const holder = vi.hoisted(() => ({
@@ -265,15 +267,26 @@ describe("Inbound event parsing", () => {
     try {
       const adapter = new PhotonChannelAdapter({ ...makeConfig(), dataDir });
       const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+      const readSpy = vi.fn(async () => bytes);
       const result = await (adapter as any).extractInboundContent(CHAT_ID, {
         type: "attachment",
         id: "attachment-1",
         name: `${"image".repeat(28)}.png`,
         mimeType: "image/png",
         size: bytes.length,
-        read: async () => bytes,
+        read: readSpy,
       }, Date.now());
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(result.attachments[0].localPath).toBeUndefined();
+      expect(result.attachments[0].read).toBe(readSpy);
+
+      await materializeInboundAttachments(result.attachments, {
+        mediaDir: resolveInboundMediaDir(dataDir),
+        channel: adapter.name,
+        msgId: "msg-1",
+      });
       const cached = result.attachments[0].localPath;
+      expect(readSpy).toHaveBeenCalledTimes(1);
       expect(cached).toMatch(/\.png$/);
       expect(await readFile(cached)).toEqual(bytes);
     } finally {
