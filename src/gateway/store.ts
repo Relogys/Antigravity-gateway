@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
-import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -185,7 +184,7 @@ interface DiskSignature {
   ino: number;
 }
 
-function signatureOf(stat: fsSync.Stats): DiskSignature {
+function signatureOf(stat: DiskSignature): DiskSignature {
   return {
     mtimeMs: stat.mtimeMs,
     size: stat.size,
@@ -309,6 +308,7 @@ export class GatewayStore {
   /** Content last observed on disk, whether loaded, merged, or written. */
   private lastLoadedContent?: string;
   private lastSeenSignature?: DiskSignature;
+  private inFlightRefresh?: Promise<void>;
   /** State as last observed on disk; used to derive local (unsaved) changes. */
   private syncedState: PersistedState = emptyState();
   private dirEnsured = false;
@@ -345,8 +345,8 @@ export class GatewayStore {
   async load(): Promise<void> {
     await this.ensureDataDir(true);
 
-    const raw = await this.readFileIfPresent(this.filePath);
-    if (raw === undefined) {
+    const loaded = await this.readFileWithSignature(this.filePath);
+    if (loaded === undefined) {
       this.resetDiskObservation();
       if (await this.tryRestoreBackup()) {
         return;
@@ -357,7 +357,7 @@ export class GatewayStore {
     }
 
     try {
-      this.state = this.hydrateState(migratePersistedState(JSON.parse(raw)));
+      this.state = this.hydrateState(migratePersistedState(JSON.parse(loaded.content)));
     } catch (err) {
       if (err instanceof UnsupportedStateVersionError) {
         throw err;
@@ -369,8 +369,7 @@ export class GatewayStore {
       throw err;
     }
     this.syncedState = structuredClone(this.state);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = undefined;
+    this.recordDiskObservation(loaded.content, loaded.signature);
   }
 
   /**
@@ -381,19 +380,19 @@ export class GatewayStore {
    * the operator was shown.
    */
   async loadPrimaryOnly(): Promise<PrimaryLoadStatus> {
-    let raw: string | undefined;
+    let loaded: { content: string; signature?: DiskSignature } | undefined;
     try {
-      raw = await this.readFileIfPresent(this.filePath);
+      loaded = await this.readFileWithSignature(this.filePath);
     } catch {
       return "unreadable";
     }
-    if (raw === undefined) {
+    if (loaded === undefined) {
       return "missing";
     }
 
     let parsed: PersistedState;
     try {
-      parsed = this.hydrateState(migratePersistedState(JSON.parse(raw)));
+      parsed = this.hydrateState(migratePersistedState(JSON.parse(loaded.content)));
     } catch (err) {
       if (err instanceof UnsupportedStateVersionError) throw err;
       return "unreadable";
@@ -401,8 +400,7 @@ export class GatewayStore {
 
     this.state = parsed;
     this.syncedState = structuredClone(parsed);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = undefined;
+    this.recordDiskObservation(loaded.content, loaded.signature);
     this.recoveredFromBackup = false;
     return "loaded";
   }
@@ -435,7 +433,7 @@ export class GatewayStore {
   }
 
   private async flushOnceLocked(): Promise<void> {
-    this.refreshStateFromDisk();
+    await this.refreshStateFromDisk();
     const content = JSON.stringify(this.state, null, 2);
     if (content !== this.lastLoadedContent) {
       const snapshot = snapshotPersistedState(this.state);
@@ -525,7 +523,7 @@ export class GatewayStore {
   private async mutatePairings<T>(fn: () => T | Promise<T>): Promise<T> {
     await this.ensureDataDir();
     return this.withFileLock(async () => {
-      this.refreshStateFromDisk();
+      await this.refreshStateFromDisk();
       return fn();
     });
   }
@@ -535,11 +533,33 @@ export class GatewayStore {
     this.lastSeenSignature = undefined;
   }
 
-  /** Record the content/signature of the file just loaded or written. */
-  private observeDisk(content: string): void {
+  /** Record a content/signature pair obtained from the same stable file version. */
+  private recordDiskObservation(content: string, signature?: DiskSignature): void {
     this.lastLoadedContent = content;
+    this.lastSeenSignature = signature;
+  }
+
+  /**
+   * Record the post-rename signature for a file we just wrote, verifying that
+   * `this.filePath` still matches the full signature (inode, size, mtime, and
+   * ctime) we renamed into place so a concurrent external replacement or
+   * same-tick in-place modification can never be paired with our older written
+   * content.
+   */
+  private async observeWrittenDisk(
+    content: string,
+    expected?: DiskSignature,
+  ): Promise<void> {
+    this.lastLoadedContent = content;
+    if (!expected) {
+      this.lastSeenSignature = undefined;
+      return;
+    }
     try {
-      this.lastSeenSignature = signatureOf(fsSync.statSync(this.filePath));
+      const actual = signatureOf(await fs.stat(this.filePath));
+      this.lastSeenSignature = signaturesEqual(expected, actual)
+        ? actual
+        : undefined;
     } catch {
       this.lastSeenSignature = undefined;
     }
@@ -549,39 +569,76 @@ export class GatewayStore {
    * Refresh in-memory state when another writer (pair CLI or import) has
    * replaced `state.json`. Unsaved local changes survive the merge, and a
    * locally unchanged field follows the on-disk value.
+   *
+   * Concurrent unlocked callers coalesce onto a single in-flight disk check.
+   * Callers holding the cross-process file lock wait for any in-flight refresh
+   * to settle and then run a fresh post-lock check so they never rely on a
+   * pre-lock observation.
    */
-  private refreshStateFromDisk(): void {
-    let stat: fsSync.Stats;
+  private async refreshStateFromDisk(): Promise<void> {
+    if (this.lockContext.getStore()) {
+      while (this.inFlightRefresh) {
+        await this.inFlightRefresh.catch(() => {});
+      }
+      const run = this.performRefreshFromDisk().finally(() => {
+        if (this.inFlightRefresh === run) {
+          this.inFlightRefresh = undefined;
+        }
+      });
+      this.inFlightRefresh = run;
+      return run;
+    }
+
+    if (!this.inFlightRefresh) {
+      const run = this.performRefreshFromDisk().finally(() => {
+        if (this.inFlightRefresh === run) {
+          this.inFlightRefresh = undefined;
+        }
+      });
+      this.inFlightRefresh = run;
+    }
+    return this.inFlightRefresh;
+  }
+
+  private async performRefreshFromDisk(): Promise<void> {
+    let stat: DiskSignature;
     try {
-      stat = fsSync.statSync(this.filePath);
+      stat = await fs.stat(this.filePath);
     } catch {
       return;
     }
-    const signature = signatureOf(stat);
-    if (signaturesEqual(this.lastSeenSignature, signature)) {
+    if (signaturesEqual(this.lastSeenSignature, signatureOf(stat))) {
       return;
     }
 
-    let raw: string;
+    let snapshot: { content: string; signature?: DiskSignature } | undefined;
     try {
-      raw = fsSync.readFileSync(this.filePath, "utf8");
+      snapshot = await this.readFileWithSignature(this.filePath);
     } catch {
       return;
     }
-    if (raw === this.lastLoadedContent) {
-      this.lastSeenSignature = signature;
+    if (!snapshot) {
+      return;
+    }
+    if (snapshot.content === this.lastLoadedContent) {
+      this.lastSeenSignature = snapshot.signature;
+      if (
+        this.lastWrittenContent !== undefined &&
+        this.lastLoadedContent === this.lastWrittenContent
+      ) {
+        this.lastWrittenSignature = snapshot.signature;
+      }
       return;
     }
 
-    const external = this.parseStateQuietly(raw);
+    const external = this.parseStateQuietly(snapshot.content);
     if (!external) {
       // Corrupt/partial content (e.g. a crashed non-atomic writer) must not
       // replace the in-memory state.
       return;
     }
     this.applyExternalState(external);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = signature;
+    this.recordDiskObservation(snapshot.content, snapshot.signature);
   }
 
   /** Three-way merge externally observed state into the local snapshot. */
@@ -722,6 +779,41 @@ export class GatewayStore {
     }
   }
 
+  /**
+   * Read a file together with the `DiskSignature` of the exact same open file
+   * descriptor. Calling `handle.stat()` before and after `handle.readFile()`
+   * guarantees that:
+   * - an atomic rename replacement cannot pair old content with the new file's
+   *   signature (the fd stays pinned to the original inode), and
+   * - an in-place write during the read drops the signature (`undefined`) so
+   *   the next refresh re-reads rather than trusting a mismatched marker.
+   */
+  private async readFileWithSignature(
+    file: string,
+  ): Promise<{ content: string; signature?: DiskSignature } | undefined> {
+    let handle: FileHandle;
+    try {
+      handle = await fs.open(file, "r");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      throw err;
+    }
+
+    try {
+      const before = signatureOf(await handle.stat());
+      const content = await handle.readFile("utf8");
+      const after = signatureOf(await handle.stat());
+      return {
+        content,
+        signature: signaturesEqual(before, after) ? after : undefined,
+      };
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
   /** Rebuild in-memory state from `state.json.bak`, restoring it as the primary file. */
   private async tryRestoreBackup(): Promise<boolean> {
     const raw = await this.readFileIfPresent(this.backupFilePath).catch(() => undefined);
@@ -738,7 +830,7 @@ export class GatewayStore {
 
     this.state = this.hydrateState(migrated);
     this.syncedState = structuredClone(this.state);
-    this.observeDisk(raw);
+    this.recordDiskObservation(raw, undefined);
     try {
       await this.writeAtomic(raw, snapshotPersistedState(this.state));
     } catch {
@@ -767,9 +859,9 @@ export class GatewayStore {
     // Keep a known-good snapshot of state written by someone else (e.g. a daemon
     // restart or another process) before overwriting it. Re-writing this
     // instance's own last snapshot does not need another rollback copy.
-    let stat: fsSync.Stats;
+    let stat: DiskSignature;
     try {
-      stat = fsSync.statSync(this.filePath);
+      stat = await fs.stat(this.filePath);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
         return;
@@ -814,13 +906,17 @@ export class GatewayStore {
           throw err;
         }
       }
+      const writtenStat = await fs.stat(tmpPath).catch(() => undefined);
       await this.renameWithRetry(tmpPath, this.filePath);
       this.lastWrittenContent = content;
       // Base the next merge on exactly what reached disk. Mutations that land
       // while the write is in flight stay local changes for the next save.
       this.syncedState =
         snapshot ?? this.parseStateQuietly(content) ?? snapshotPersistedState(this.state);
-      this.observeDisk(content);
+      await this.observeWrittenDisk(
+        content,
+        writtenStat ? signatureOf(writtenStat) : undefined,
+      );
       this.lastWrittenSignature = this.lastSeenSignature;
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
@@ -1117,8 +1213,8 @@ export class GatewayStore {
     return true;
   }
 
-  isApprovedSender(senderId: string): boolean {
-    this.refreshStateFromDisk();
+  async isApprovedSender(senderId: string): Promise<boolean> {
+    await this.refreshStateFromDisk();
     const norm = normalizeStoreSenderKey(senderId);
     if (!norm) {
       return false;
@@ -1163,8 +1259,13 @@ export class GatewayStore {
     return true;
   }
 
-  listApprovedSenders(): string[] {
-    this.refreshStateFromDisk();
+  async listApprovedSenders(): Promise<string[]> {
+    await this.refreshStateFromDisk();
+    return [...this.state.approvedSenders];
+  }
+
+  /** Return a copy of the currently loaded approved senders without hitting disk. */
+  getApprovedSendersSnapshot(): string[] {
     return [...this.state.approvedSenders];
   }
 
@@ -1357,8 +1458,8 @@ export class GatewayStore {
     };
   }
 
-  listPendingPairings(): PendingPairing[] {
-    this.refreshStateFromDisk();
+  async listPendingPairings(): Promise<PendingPairing[]> {
+    await this.refreshStateFromDisk();
     const now = Date.now();
     return this.state.pendingPairings
       .filter((entry) => entry.expiresAt > now)

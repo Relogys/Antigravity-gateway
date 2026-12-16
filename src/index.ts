@@ -263,7 +263,7 @@ async function main(): Promise<void> {
           ? "sandbox"
           : "interactive";
     const allowlistCount = Math.max(0, Math.floor(Number(config.allowedSenders.size)));
-    const pairedCount = store.listApprovedSenders().length;
+    const pairedCount = (await store.listApprovedSenders()).length;
     console.log(
       `[gateway] Antigravity gateway started (channels=${channel.listChannelNames().join(",")}, approval=${approvalLabel}, allowlist=${allowlistCount}, paired=${pairedCount})`,
     );

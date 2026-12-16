@@ -237,7 +237,7 @@ describe("GatewayStore persistence hardening", () => {
     const legacy = new GatewayStore(dataDir);
     await legacy.load();
     expect(legacy.getHomeChatId()).toBe("+15550001111");
-    expect(legacy.isApprovedSender("+15552223333")).toBe(true);
+    expect(await legacy.isApprovedSender("+15552223333")).toBe(true);
 
     // The next write persists the upgraded marker.
     await legacy.ensureChannelBinding("photon");
@@ -270,7 +270,7 @@ describe("GatewayStore persistence hardening", () => {
     await store.mutateAtomic(async () => {
       await store.addApprovedSender("+15550001001");
     });
-    expect(store.isApprovedSender("+15550001001")).toBe(true);
+    expect(await store.isApprovedSender("+15550001001")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
 
     // Two independent instances (as would happen with a CLI + live daemon)
@@ -287,9 +287,9 @@ describe("GatewayStore persistence hardening", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("+15550001001")).toBe(true);
-    expect(reloaded.isApprovedSender("+15550001002")).toBe(true);
-    expect(reloaded.isApprovedSender("+15550001003")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15550001001")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15550001002")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15550001003")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
   });
 
@@ -314,7 +314,7 @@ describe("GatewayStore persistence hardening", () => {
     await store.mutateAtomic(async () => {
       await store.addApprovedSender("+15550001010");
     });
-    expect(store.isApprovedSender("+15550001010")).toBe(true);
+    expect(await store.isApprovedSender("+15550001010")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
   });
 
@@ -448,8 +448,8 @@ describe("GatewayStore persistence hardening", () => {
 
     const reloaded = new GatewayStore(dataDir);
     await reloaded.load();
-    expect(reloaded.isApprovedSender("+15550002001")).toBe(true);
-    expect(reloaded.isApprovedSender("+15550002002")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15550002001")).toBe(true);
+    expect(await reloaded.isApprovedSender("+15550002002")).toBe(true);
     expect(await fileExists(lockPath)).toBe(false);
   });
 

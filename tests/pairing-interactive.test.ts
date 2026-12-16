@@ -24,12 +24,12 @@ async function fixture(...senders: string[]) {
 
 it("lists requests from both channels without codes and approves only the confirmed sender", async () => {
   const { dir, daemon, output } = await fixture("telegram:alice", "discord:bob");
-  const pending = daemon.listPendingPairings();
+  const pending = await daemon.listPendingPairings();
   const prompts: string[] = [];
   const answers = [String(pending.findIndex((p) => p.senderId === "discord:bob") + 1), "y"];
   const exit = await runPairCommand([], dir, async (question) => {
     prompts.push(question);
-    expect(daemon.isApprovedSender("discord:bob")).toBe(false);
+    expect(await daemon.isApprovedSender("discord:bob")).toBe(false);
     return answers.shift()!;
   });
   expect(exit).toBe(0);
@@ -39,8 +39,8 @@ it("lists requests from both channels without codes and approves only the confir
   expect(printed).toContain("discord:bob");
   expect(printed).toMatch(/expires in \d+m/);
   for (const { code } of pending) expect(printed).not.toContain(code);
-  expect(daemon.listApprovedSenders()).toEqual(["discord:bob"]);
-  expect(daemon.listPendingPairings().map((p) => p.senderId)).toEqual(["telegram:alice"]);
+  expect(await daemon.listApprovedSenders()).toEqual(["discord:bob"]);
+  expect((await daemon.listPendingPairings()).map((p) => p.senderId)).toEqual(["telegram:alice"]);
 });
 
 it.each([[""], ["1", ""], ["1", undefined], ["1", "no"]])(
@@ -50,7 +50,7 @@ it.each([[""], ["1", ""], ["1", undefined], ["1", "no"]])(
     const before = await fs.readFile(state, "utf8");
     expect(await runPairCommand([], dir, async () => args.shift())).toBe(0);
     expect(await fs.readFile(state, "utf8")).toBe(before);
-    expect(daemon.isApprovedSender("discord:owner")).toBe(false);
+    expect(await daemon.isApprovedSender("discord:owner")).toBe(false);
   },
 );
 
@@ -67,7 +67,7 @@ it("rejects an invalid selection without entering confirmation", async () => {
   const ask = vi.fn(async () => "1e0");
   expect(await runPairCommand([], dir, ask)).toBe(1);
   expect(ask).toHaveBeenCalledTimes(1);
-  expect(daemon.listApprovedSenders()).toEqual([]);
+  expect(await daemon.listApprovedSenders()).toEqual([]);
 });
 
 it.each(["replaced", "expired", "duplicate"])(
@@ -91,7 +91,7 @@ it.each(["replaced", "expired", "duplicate"])(
     expect(prompts).toBe(2);
     expect(errors.mock.calls.flat().join("\n")).toContain("no longer available");
     expect(await fs.readFile(state, "utf8")).toBe(modified);
-    expect(daemon.listApprovedSenders()).toEqual([]);
+    expect(await daemon.listApprovedSenders()).toEqual([]);
   },
 );
 
@@ -103,7 +103,7 @@ it("honors the existing lockout for interactive approvals", async () => {
   const answers = ["1", "y"];
   expect(await runPairCommand([], dir, async () => answers.shift())).toBe(1);
   expect(errors.mock.calls.flat().join("\n")).toContain("locked");
-  expect(daemon.listApprovedSenders()).toEqual([]);
+  expect(await daemon.listApprovedSenders()).toEqual([]);
 });
 
 it("never falls back to state.json.bak when the primary state is corrupt", async () => {

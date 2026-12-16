@@ -106,7 +106,7 @@ export function exportGatewayBundle(
     loops: store.getLoops(),
     workspaces: store.getWorkspaces(),
     boundChannels: store.getBoundChannels(),
-    ...(options.includeAuth ? { approvedSenders: store.listApprovedSenders() } : {}),
+    ...(options.includeAuth ? { approvedSenders: store.getApprovedSendersSnapshot() } : {}),
   };
 }
 
@@ -268,7 +268,7 @@ export async function importGatewayBundle(
 
   if (options.includeAuth && bundle.approvedSenders) {
     for (const sender of bundle.approvedSenders) {
-      if (!store.isApprovedSender(sender)) {
+      if (!(await store.isApprovedSender(sender))) {
         summary.approvedSendersAdded += 1;
         if (!dryRun) {
           await store.addApprovedSender(sender);

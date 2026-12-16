@@ -154,7 +154,7 @@ describe("interactive pairing across channels", () => {
 
     // Neither unauthorized DM reached the agent; both requests are pending.
     expect(backend.turns).toEqual([]);
-    expect(store.listPendingPairings().map((entry) => entry.senderId)).toEqual([
+    expect((await store.listPendingPairings()).map((entry) => entry.senderId)).toEqual([
       "discord:9001",
       "telegram:9002",
     ]);
@@ -173,7 +173,7 @@ describe("interactive pairing across channels", () => {
     }
 
     // The menu shows both channel identities without exposing the pairing codes.
-    const pending = store.listPendingPairings();
+    const pending = await store.listPendingPairings();
     const printed: string[] = [];
     vi.spyOn(console, "log").mockImplementation((...args) => {
       printed.push(args.join(" "));
@@ -195,8 +195,8 @@ describe("interactive pairing across channels", () => {
     for (const entry of pending) expect(menuText).not.toContain(entry.code);
 
     // Only the confirmed Telegram sender is approved, and the next DM reaches the agent.
-    expect(store.isApprovedSender("telegram:9002")).toBe(true);
-    expect(store.isApprovedSender("discord:9001")).toBe(false);
+    expect(await store.isApprovedSender("telegram:9002")).toBe(true);
+    expect(await store.isApprovedSender("discord:9001")).toBe(false);
     await router.handleInbound(
       inbound("telegram", {
         chatId: "telegram::dm-9002",
@@ -216,7 +216,7 @@ describe("interactive pairing across channels", () => {
       }),
     );
     expect(backend.turns).toEqual(["hello again"]);
-    expect(store.isApprovedSender("discord:9002")).toBe(false);
+    expect(await store.isApprovedSender("discord:9002")).toBe(false);
   });
 
   it("keeps the old permission boundary: unapproved group senders stay silent", async () => {
