@@ -978,8 +978,7 @@ export class GatewayRouter {
       updatedAt: now,
       ...patch,
     };
-    await this.store.upsertSession(merged);
-    await this.store.ensureChannelBinding(channelGroup);
+    await this.store.upsertSession(merged, { ensureChannelBinding: channelGroup });
 
     if (merged.sessionId) {
       this.conversationSync

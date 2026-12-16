@@ -1164,13 +1164,9 @@ export class GatewayStore {
     return counts;
   }
 
-  /**
-   * Register a channel as a bound session group (idempotent). Returns whether the
-   * binding was newly created so callers can log first-time bindings.
-   */
-  async ensureChannelBinding(
+  private applyChannelBinding(
     channel: string,
-  ): Promise<{ isNew: boolean; record: BoundChannelRecord }> {
+  ): { isNew: boolean; record: BoundChannelRecord } {
     const name = channel.trim().toLowerCase();
     if (!name) {
       return {
@@ -1188,19 +1184,38 @@ export class GatewayStore {
       firstBoundAt: Date.now(),
     };
     this.state.boundChannels[name] = record;
-    await this.save();
     return { isNew: true, record: { ...record } };
+  }
+
+  /**
+   * Register a channel as a bound session group (idempotent). Returns whether the
+   * binding was newly created so callers can log first-time bindings.
+   */
+  async ensureChannelBinding(
+    channel: string,
+  ): Promise<{ isNew: boolean; record: BoundChannelRecord }> {
+    const result = this.applyChannelBinding(channel);
+    if (result.isNew) {
+      await this.save();
+    }
+    return result;
   }
 
   getBoundChannels(): BoundChannelRecord[] {
     return Object.values(this.state.boundChannels).map((record) => ({ ...record }));
   }
 
-  async upsertSession(info: SessionInfo): Promise<void> {
+  async upsertSession(
+    info: SessionInfo,
+    options?: { ensureChannelBinding?: string },
+  ): Promise<void> {
     this.state.sessions[info.chatId] = {
       ...info,
       cwd: info.cwd ? normalizeAcpCwd(info.cwd) : info.cwd,
     };
+    if (options?.ensureChannelBinding) {
+      this.applyChannelBinding(options.ensureChannelBinding);
+    }
     await this.save();
   }
 

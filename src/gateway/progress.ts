@@ -182,6 +182,7 @@ export class LiveProgressTracker {
   private lastFlushAt = 0;
   private sendQueued = false;
   private editQueued = false;
+  private initialSendPromise?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
 
   /** Serializes every channel call so bursts can never race or duplicate the card. */
@@ -340,6 +341,18 @@ export class LiveProgressTracker {
     return !this.finished;
   }
 
+  /**
+   * Resolves once any in-flight initial progress card send has settled (or
+   * immediately when the card already exists or was never queued). Callers can
+   * await this before sending the final reply so a late initial card never
+   * appears below the answer while finish cleanup runs concurrently.
+   */
+  async waitForInitialSend(): Promise<void> {
+    if (this.initialSendPromise) {
+      await this.initialSendPromise;
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.finished || this.degraded || this.verbosity === "off") {
       return;
@@ -384,8 +397,11 @@ export class LiveProgressTracker {
       message.replyToMessageId = this.replyToMessageId;
     }
 
-    void this.enqueueIo(async () => {
+    const sendTask = this.enqueueIo(async () => {
       try {
+        if (this.finished) {
+          return;
+        }
         const result = await this.channel.sendMessage(message);
         const id = result && typeof result === "object" ? result.messageId : undefined;
         if (id) {
@@ -399,11 +415,13 @@ export class LiveProgressTracker {
         this.degraded = true;
       } finally {
         this.sendQueued = false;
+        this.initialSendPromise = undefined;
         if (this.messageId && !this.finished) {
           this.scheduleFlush();
         }
       }
     });
+    this.initialSendPromise = sendTask;
   }
 
   private queueEdit(): void {
@@ -426,6 +444,9 @@ export class LiveProgressTracker {
 
     void this.enqueueIo(async () => {
       try {
+        if (this.finished) {
+          return;
+        }
         await this.channel.editMessage?.(this.chatId, messageId, text, { markdown: true });
         this.lastRenderedText = text;
         this.lastFlushAt = this.nowFn();
