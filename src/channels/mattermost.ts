@@ -16,6 +16,7 @@ import {
   MAX_INLINE_MEDIA_BYTES,
   chunkText,
   isMentioned,
+  mapWithConcurrency,
   readResponseWithinLimit,
   reconnectDelayMs,
   saveInboundMedia,
@@ -416,25 +417,38 @@ export class MattermostChannelAdapter extends BaseChannelAdapter {
 
     const isGroup = frame.data.channel_type ? frame.data.channel_type !== "D" : true;
     const text = post.message ?? "";
-    const attachments: InboundAttachment[] = [];
-    for (const fileId of post.file_ids ?? []) {
-      if (typeof fileId !== "string" || !fileId) {
-        continue;
-      }
-      try {
-        const file = await this.downloadFile(fileId);
-        const localPath = await saveInboundMedia(this.mediaDir, this.name, post.id, file.name, file.data);
-        attachments.push({
-          type: attachmentKindFor(file.mimeType),
-          mimeType: file.mimeType,
-          name: file.name,
-          sizeBytes: file.data.byteLength,
-          localPath,
-        });
-      } catch (err) {
-        this.noteError(err);
-      }
-    }
+    const fileIds = (post.file_ids ?? []).filter(
+      (fileId): fileId is string => typeof fileId === "string" && fileId.length > 0,
+    );
+    const results = await mapWithConcurrency(
+      fileIds,
+      async (fileId): Promise<InboundAttachment | undefined> => {
+        if (this.stopped) {
+          return undefined;
+        }
+        try {
+          const file = await this.downloadFile(fileId);
+          const localPath = await saveInboundMedia(
+            this.mediaDir,
+            this.name,
+            post.id!,
+            file.name,
+            file.data,
+          );
+          return {
+            type: attachmentKindFor(file.mimeType),
+            mimeType: file.mimeType,
+            name: file.name,
+            sizeBytes: file.data.byteLength,
+            localPath,
+          };
+        } catch (err) {
+          this.noteError(err);
+          return undefined;
+        }
+      },
+    );
+    const attachments = results.filter((att): att is InboundAttachment => att !== undefined);
 
     if (this.stopped) {
       return;
