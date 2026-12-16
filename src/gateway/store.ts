@@ -541,9 +541,10 @@ export class GatewayStore {
 
   /**
    * Record the post-rename signature for a file we just wrote, verifying that
-   * `this.filePath` still refers to the same inode/size/mtime we renamed into
-   * place so a concurrent external replacement can never be paired with our
-   * older written content.
+   * `this.filePath` still matches the full signature (inode, size, mtime, and
+   * ctime) we renamed into place so a concurrent external replacement or
+   * same-tick in-place modification can never be paired with our older written
+   * content.
    */
   private async observeWrittenDisk(
     content: string,
@@ -556,12 +557,9 @@ export class GatewayStore {
     }
     try {
       const actual = signatureOf(await fs.stat(this.filePath));
-      this.lastSeenSignature =
-        actual.ino === expected.ino &&
-        actual.size === expected.size &&
-        actual.mtimeMs === expected.mtimeMs
-          ? actual
-          : undefined;
+      this.lastSeenSignature = signaturesEqual(expected, actual)
+        ? actual
+        : undefined;
     } catch {
       this.lastSeenSignature = undefined;
     }
@@ -624,6 +622,12 @@ export class GatewayStore {
     }
     if (snapshot.content === this.lastLoadedContent) {
       this.lastSeenSignature = snapshot.signature;
+      if (
+        this.lastWrittenContent !== undefined &&
+        this.lastLoadedContent === this.lastWrittenContent
+      ) {
+        this.lastWrittenSignature = snapshot.signature;
+      }
       return;
     }
 

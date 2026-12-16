@@ -679,9 +679,79 @@ describe("cross-process pairing state propagation", () => {
         await daemon.upsertSession(session("telegram:daemon-write"));
         expect(replacedBeforePostWriteStat).toBe(true);
 
-        // Because post-write stat saw a different inode/size/mtime than tmpPath,
+        // Because post-write stat saw a different inode/size/mtime/ctime than tmpPath,
         // lastSeenSignature was cleared and the next check must read the external state.
         expect(await daemon.isApprovedSender("telegram:external-after-rename")).toBe(true);
+      } finally {
+        statSpy.mockRestore();
+      }
+    });
+
+    it("does not cache a mismatched signature when state.json is modified in place with the same size and mtimeMs after writtenStat", async () => {
+      const dataDir = await createTempDir();
+      const daemon = new GatewayStore(dataDir);
+      await daemon.load();
+      await daemon.addApprovedSender("telegram:aaaa");
+
+      const statePath = daemon.stateFilePath;
+      const realStat = fs.stat.bind(fs);
+      const pinnedTime = new Date("2026-01-01T00:00:00Z");
+      let tmpStat: Awaited<ReturnType<typeof fs.stat>> | undefined;
+      let modifiedInPlace = false;
+      let observedAfterModify: Awaited<ReturnType<typeof fs.stat>> | undefined;
+
+      const statSpy = vi.spyOn(fs, "stat").mockImplementation(async (p, opts) => {
+        const target = String(p);
+        if (target.endsWith(".tmp")) {
+          // Pin tmpPath to a whole-second timestamp so utimes() reproduces the exact
+          // mtimeMs without sub-millisecond Date truncation on any platform.
+          await fs.utimes(target, pinnedTime, pinnedTime);
+          const stat = await realStat(p, opts as Parameters<typeof fs.stat>[1]);
+          tmpStat = stat;
+          return stat;
+        }
+        if (tmpStat && !modifiedInPlace && target === statePath) {
+          modifiedInPlace = true;
+          // Modify state.json in place with the exact same byte length and mtimeMs
+          // so only ctimeMs distinguishes the modified file from writtenStat.
+          const currentRaw = await fs.readFile(statePath, "utf8");
+          const sameSizeModified = currentRaw.replace("telegram:aaaa", "telegram:bbbb");
+          expect(sameSizeModified.length).toBe(currentRaw.length);
+          expect(sameSizeModified).not.toBe(currentRaw);
+
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          await fs.writeFile(statePath, sameSizeModified, "utf8");
+          await fs.utimes(statePath, pinnedTime, pinnedTime);
+
+          const after = await realStat(p, opts as Parameters<typeof fs.stat>[1]);
+          observedAfterModify = after;
+          return after;
+        }
+        return realStat(p, opts as Parameters<typeof fs.stat>[1]);
+      });
+
+      try {
+        await daemon.upsertSession(session("telegram:in-place-race"));
+        expect(modifiedInPlace).toBe(true);
+        expect(tmpStat).toBeDefined();
+        expect(observedAfterModify).toBeDefined();
+        expect(observedAfterModify!.ino).toBe(tmpStat!.ino);
+        expect(observedAfterModify!.size).toBe(tmpStat!.size);
+        expect(observedAfterModify!.mtimeMs).toBe(tmpStat!.mtimeMs);
+        expect(observedAfterModify!.ctimeMs).not.toBe(tmpStat!.ctimeMs);
+
+        // Because observeWrittenDisk validates ctimeMs via signaturesEqual, the
+        // mismatched post-rename signature is not cached and the in-place write
+        // remains visible instead of being skipped or overwritten.
+        expect(await daemon.isApprovedSender("telegram:bbbb")).toBe(true);
+        expect(await daemon.isApprovedSender("telegram:aaaa")).toBe(false);
+
+        // A subsequent daemon save must preserve the external in-place change.
+        await daemon.upsertSession(session("telegram:after-in-place-race"));
+        const reloaded = new GatewayStore(dataDir);
+        await reloaded.load();
+        expect(await reloaded.isApprovedSender("telegram:bbbb")).toBe(true);
+        expect(await reloaded.isApprovedSender("telegram:aaaa")).toBe(false);
       } finally {
         statSpy.mockRestore();
       }
