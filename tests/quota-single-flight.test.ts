@@ -293,6 +293,111 @@ describe("fetchAgyQuota single-flight deduplication", () => {
     expect(cachedAfterForce.fiveHourRemainingPercent).toBe(25);
     expect(calls).toBe(2);
   });
+
+  it("prevents an in-flight fetch invalidated by clearQuotaCache() from repopulating the cache or overwriting a newer result", async () => {
+    let releaseOld!: () => void;
+    const oldGate = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    let calls = 0;
+
+    execFileCustomMock.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await oldGate;
+        return { stdout: makeRawUsageStdout(0.1), stderr: "" };
+      }
+      return { stdout: makeRawUsageStdout(0.85), stderr: "" };
+    });
+
+    const env = { PATH: process.env.PATH ?? "" };
+    const stalePromise = fetchAgyQuota("agy-race-bin", { env });
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    // Invalidate while the first fetch is still in-flight
+    clearQuotaCache();
+
+    // Start and complete a newer fetch before the stale one resolves
+    const freshResult = await fetchAgyQuota("agy-race-bin", { env });
+    expect(calls).toBe(2);
+    expect(freshResult.fiveHourRemainingPercent).toBe(85);
+
+    // Now let the stale fetch finish; it should resolve for its own caller
+    // but must NOT overwrite the newer cached entry
+    releaseOld();
+    const staleResult = await stalePromise;
+    expect(staleResult.fiveHourRemainingPercent).toBe(10);
+
+    const cached = await fetchAgyQuota("agy-race-bin", { env });
+    expect(calls).toBe(2);
+    expect(cached.fiveHourRemainingPercent).toBe(85);
+  });
+
+  it("prevents invalidated in-flight fetches (success and error paths) from repopulating an empty cache", async () => {
+    const env = { PATH: process.env.PATH ?? "" };
+
+    // 1. Success path
+    let releaseSuccess!: () => void;
+    const successGate = new Promise<void>((resolve) => {
+      releaseSuccess = resolve;
+    });
+    let calls = 0;
+    execFileCustomMock.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await successGate;
+        return { stdout: makeRawUsageStdout(0.2), stderr: "" };
+      }
+      return { stdout: makeRawUsageStdout(0.9), stderr: "" };
+    });
+
+    const staleSuccess = fetchAgyQuota("agy-empty-bin", { env });
+    await Promise.resolve();
+    clearQuotaCache();
+    releaseSuccess();
+    expect((await staleSuccess).fiveHourRemainingPercent).toBe(20);
+
+    // Cache must still be empty, so next call spawns a fresh fetch
+    const afterSuccess = await fetchAgyQuota("agy-empty-bin", { env });
+    expect(calls).toBe(2);
+    expect(afterSuccess.fiveHourRemainingPercent).toBe(90);
+
+    // 2. Error with JSON stdout path & fallback error path
+    for (const errPayload of [
+      Object.assign(new Error("exit 2"), {
+        code: 2,
+        stdout: JSON.stringify({ status: "ERROR", error: "stale json error" }),
+      }),
+      Object.assign(new Error("boom"), { stderr: "stale stderr error" }),
+    ]) {
+      clearQuotaCache();
+      let releaseErr!: () => void;
+      const errGate = new Promise<void>((resolve) => {
+        releaseErr = resolve;
+      });
+      let errCalls = 0;
+      execFileCustomMock.mockImplementation(async () => {
+        errCalls += 1;
+        if (errCalls === 1) {
+          await errGate;
+          throw errPayload;
+        }
+        return { stdout: makeRawUsageStdout(0.77), stderr: "" };
+      });
+
+      const staleErr = fetchAgyQuota("agy-err-bin", { env });
+      await Promise.resolve();
+      clearQuotaCache();
+      releaseErr();
+      expect((await staleErr).available).toBe(false);
+
+      const freshAfterErr = await fetchAgyQuota("agy-err-bin", { env });
+      expect(errCalls).toBe(2);
+      expect(freshAfterErr.available).toBe(true);
+      expect(freshAfterErr.fiveHourRemainingPercent).toBe(77);
+    }
+  });
 });
 
 describe("GatewayRouter non-blocking stale-while-revalidate quota cache", () => {

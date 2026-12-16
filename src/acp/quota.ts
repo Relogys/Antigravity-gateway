@@ -38,8 +38,10 @@ interface RawUsageEnvelope {
 
 const quotaCache = new Map<string, QuotaSummary>();
 const inFlightQuotaFetches = new Map<string, Promise<QuotaSummary>>();
+let quotaCacheEpoch = 0;
 
 export function clearQuotaCache(): void {
+  quotaCacheEpoch += 1;
   quotaCache.clear();
   inFlightQuotaFetches.clear();
 }
@@ -160,6 +162,14 @@ export async function fetchAgyQuota(
     }
   }
 
+  const fetchEpoch = quotaCacheEpoch;
+  const cacheIfCurrent = (summary: QuotaSummary): QuotaSummary => {
+    if (fetchEpoch === quotaCacheEpoch) {
+      quotaCache.set(cacheKey, summary);
+    }
+    return summary;
+  };
+
   let fetchPromise: Promise<QuotaSummary> | undefined;
   fetchPromise = (async () => {
     try {
@@ -173,16 +183,12 @@ export async function fetchAgyQuota(
           maxBuffer: 1024 * 1024,
         },
       );
-      const summary = parseUsageJson(stdout);
-      quotaCache.set(cacheKey, summary);
-      return summary;
+      return cacheIfCurrent(parseUsageJson(stdout));
     } catch (err) {
       const execErr = err as Error & { code?: number | string; stdout?: string; stderr?: string };
       // agy -p /usage exits with code 2 when authenticated via GEMINI_API_KEY
       if (execErr.stdout && execErr.stdout.trim().startsWith("{")) {
-        const parsed = parseUsageJson(execErr.stdout);
-        quotaCache.set(cacheKey, parsed);
-        return parsed;
+        return cacheIfCurrent(parseUsageJson(execErr.stdout));
       }
       const reason =
         execErr.code === 2
@@ -194,8 +200,7 @@ export async function fetchAgyQuota(
         groups: [],
         error: reason,
       };
-      quotaCache.set(cacheKey, summary);
-      return summary;
+      return cacheIfCurrent(summary);
     } finally {
       if (inFlightQuotaFetches.get(cacheKey) === fetchPromise) {
         inFlightQuotaFetches.delete(cacheKey);
