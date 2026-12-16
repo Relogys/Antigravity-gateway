@@ -42,7 +42,8 @@ export interface AgyAcpClientLike {
   stop(): Promise<void>;
   newSession(cwd: string): Promise<NewSessionInfo>;
   loadSession(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void>;
-  resumeSession?(sessionId: string, cwd: string): Promise<void>;
+  resumeSession?(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void>;
+  attachSession?(sessionId: string, cwd: string): Promise<Partial<NewSessionInfo> | void>;
   listSessions(cwd?: string): Promise<AcpSessionSummary[]>;
   closeSession?(sessionId: string): Promise<void>;
   setConfigOption(
@@ -1206,6 +1207,15 @@ export class AgyAgentBackend implements AgentBackend {
     }
   }
 
+  private attachClientSession(
+    sessionId: string,
+    cwd: string,
+  ): Promise<Partial<NewSessionInfo> | void> {
+    return this.client.attachSession
+      ? this.client.attachSession(sessionId, cwd)
+      : this.client.loadSession(sessionId, cwd);
+  }
+
   private async executeTurn(
     state: ChatSessionState,
     input: AgentTurnInput,
@@ -1224,7 +1234,7 @@ export class AgyAgentBackend implements AgentBackend {
 
       if (input.sessionId && input.sessionId !== state.info.sessionId) {
         try {
-          const loaded = await this.client.loadSession(input.sessionId, cwd);
+          const loaded = await this.attachClientSession(input.sessionId, cwd);
           state.info.sessionId = input.sessionId;
           state.info.cwd = cwd;
           this.resetSelectionState(input.chatId);
@@ -1480,7 +1490,7 @@ export class AgyAgentBackend implements AgentBackend {
     await enqueue(state, async () => {
       this.permissions.cancelAllForChat(chatId);
       try {
-        const loaded = await this.client.loadSession(sessionId, normalizedCwd);
+        const loaded = await this.attachClientSession(sessionId, normalizedCwd);
         state.info.sessionId = sessionId;
         state.info.cwd = normalizedCwd;
         state.info.updatedAt = Date.now();
