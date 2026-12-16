@@ -533,6 +533,7 @@ describe("cross-process pairing state propagation", () => {
       const statSyncSpy = vi.spyOn(fsSync, "statSync");
       const readFileSyncSpy = vi.spyOn(fsSync, "readFileSync");
       const readFileSpy = vi.spyOn(fs, "readFile");
+      const openSpy = vi.spyOn(fs, "open");
       const statSpy = vi.spyOn(fs, "stat");
 
       try {
@@ -541,17 +542,21 @@ describe("cross-process pairing state propagation", () => {
 
         // Cold post-load check on unchanged state.json must not re-read the file.
         readFileSpy.mockClear();
+        openSpy.mockClear();
         expect(await daemon.isApprovedSender("telegram:async-user")).toBe(false);
         expect(await daemon.listApprovedSenders()).toEqual([]);
         expect(await daemon.listPendingPairings()).toHaveLength(1);
         expect(readFileSpy).not.toHaveBeenCalled();
+        expect(openSpy).not.toHaveBeenCalled();
 
-        // loadPrimaryOnly() must also record the signature so immediate reads skip readFile.
+        // loadPrimaryOnly() must also record the signature so immediate reads skip readFile/open.
         const reviewer = new GatewayStore(dataDir);
         expect(await reviewer.loadPrimaryOnly()).toBe("loaded");
         readFileSpy.mockClear();
+        openSpy.mockClear();
         expect(await reviewer.listPendingPairings()).toHaveLength(1);
         expect(readFileSpy).not.toHaveBeenCalled();
+        expect(openSpy).not.toHaveBeenCalled();
 
         // External CLI approval becomes immediately visible without synchronous fs calls.
         expect(await runPairCommand(["approve", created.code!], dataDir)).toBe(0);
@@ -576,6 +581,101 @@ describe("cross-process pairing state propagation", () => {
         statSyncSpy.mockRestore();
         readFileSyncSpy.mockRestore();
         readFileSpy.mockRestore();
+        openSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+    });
+
+    it("does not pair stale content with a replacement file's signature when state.json is replaced mid-load", async () => {
+      const dataDir = await createTempDir();
+      const seed = new GatewayStore(dataDir);
+      await seed.load();
+      await seed.addApprovedSender("telegram:revoked-user");
+      const created = await seed.createOrGetPairing("telegram:raced-user");
+      expect(created.code).toBeDefined();
+
+      const statePath = seed.stateFilePath;
+      const realOpen = fs.open.bind(fs);
+      let injectedDuringLoad = false;
+
+      const openSpy = vi.spyOn(fs, "open").mockImplementation(async (p, flags, mode) => {
+        const handle = await realOpen(p, flags, mode);
+        if (!injectedDuringLoad && String(p) === statePath && flags === "r") {
+          injectedDuringLoad = true;
+          const origReadFile = handle.readFile.bind(handle);
+          handle.readFile = (async (...args: Parameters<typeof handle.readFile>) => {
+            const content = await origReadFile(...args);
+            // Replace state.json externally after the old content has been read
+            // but before load() finishes recording the signature.
+            const external = new GatewayStore(dataDir);
+            await external.load();
+            await external.approvePairing(created.code!);
+            await external.revokeApprovedSender("telegram:revoked-user");
+            return content;
+          }) as typeof handle.readFile;
+        }
+        return handle;
+      });
+
+      try {
+        const daemon = new GatewayStore(dataDir);
+        await daemon.load();
+        expect(injectedDuringLoad).toBe(true);
+
+        // The replacement happened after open(), so daemon's cached signature
+        // belongs to the old inode and the next read must detect the new file.
+        expect(await daemon.isApprovedSender("telegram:raced-user")).toBe(true);
+        expect(await daemon.isApprovedSender("telegram:revoked-user")).toBe(false);
+
+        // A subsequent local save must preserve the external approval & revocation.
+        await daemon.upsertSession(session("telegram:local-after-race"));
+        const reloaded = new GatewayStore(dataDir);
+        await reloaded.load();
+        expect(await reloaded.isApprovedSender("telegram:raced-user")).toBe(true);
+        expect(await reloaded.isApprovedSender("telegram:revoked-user")).toBe(false);
+        expect(reloaded.getSession("telegram:local-after-race")?.sessionId).toBe(
+          "sess-telegram:local-after-race",
+        );
+      } finally {
+        openSpy.mockRestore();
+      }
+    });
+
+    it("does not cache a mismatched signature when state.json is replaced between rename and post-write stat", async () => {
+      const dataDir = await createTempDir();
+      const daemon = new GatewayStore(dataDir);
+      await daemon.load();
+      await daemon.upsertSession(session("telegram:baseline"));
+
+      const statePath = daemon.stateFilePath;
+      const realStat = fs.stat.bind(fs);
+      let sawTmpStat = false;
+      let replacedBeforePostWriteStat = false;
+
+      const statSpy = vi.spyOn(fs, "stat").mockImplementation(async (p, opts) => {
+        const target = String(p);
+        if (target.endsWith(".tmp")) {
+          sawTmpStat = true;
+        } else if (sawTmpStat && !replacedBeforePostWriteStat && target === statePath) {
+          replacedBeforePostWriteStat = true;
+          // Simulate an external atomic replacement landing between rename() and post-write stat().
+          const state = await readState(dataDir);
+          state.approvedSenders = ["telegram:external-after-rename"];
+          const extTmp = `${statePath}.ext.tmp`;
+          await fs.writeFile(extTmp, JSON.stringify(state, null, 2), "utf8");
+          await fs.rename(extTmp, statePath);
+        }
+        return realStat(p, opts as Parameters<typeof fs.stat>[1]);
+      });
+
+      try {
+        await daemon.upsertSession(session("telegram:daemon-write"));
+        expect(replacedBeforePostWriteStat).toBe(true);
+
+        // Because post-write stat saw a different inode/size/mtime than tmpPath,
+        // lastSeenSignature was cleared and the next check must read the external state.
+        expect(await daemon.isApprovedSender("telegram:external-after-rename")).toBe(true);
+      } finally {
         statSpy.mockRestore();
       }
     });

@@ -335,8 +335,8 @@ export class GatewayStore {
   async load(): Promise<void> {
     await fs.mkdir(this.dataDir, { recursive: true });
 
-    const raw = await this.readFileIfPresent(this.filePath);
-    if (raw === undefined) {
+    const loaded = await this.readFileWithSignature(this.filePath);
+    if (loaded === undefined) {
       this.resetDiskObservation();
       if (await this.tryRestoreBackup()) {
         return;
@@ -347,7 +347,7 @@ export class GatewayStore {
     }
 
     try {
-      this.state = this.hydrateState(migratePersistedState(JSON.parse(raw)));
+      this.state = this.hydrateState(migratePersistedState(JSON.parse(loaded.content)));
     } catch (err) {
       if (err instanceof UnsupportedStateVersionError) {
         throw err;
@@ -359,7 +359,7 @@ export class GatewayStore {
       throw err;
     }
     this.syncedState = structuredClone(this.state);
-    await this.observeDisk(raw);
+    this.recordDiskObservation(loaded.content, loaded.signature);
   }
 
   /**
@@ -370,19 +370,19 @@ export class GatewayStore {
    * the operator was shown.
    */
   async loadPrimaryOnly(): Promise<PrimaryLoadStatus> {
-    let raw: string | undefined;
+    let loaded: { content: string; signature?: DiskSignature } | undefined;
     try {
-      raw = await this.readFileIfPresent(this.filePath);
+      loaded = await this.readFileWithSignature(this.filePath);
     } catch {
       return "unreadable";
     }
-    if (raw === undefined) {
+    if (loaded === undefined) {
       return "missing";
     }
 
     let parsed: PersistedState;
     try {
-      parsed = this.hydrateState(migratePersistedState(JSON.parse(raw)));
+      parsed = this.hydrateState(migratePersistedState(JSON.parse(loaded.content)));
     } catch (err) {
       if (err instanceof UnsupportedStateVersionError) throw err;
       return "unreadable";
@@ -390,7 +390,7 @@ export class GatewayStore {
 
     this.state = parsed;
     this.syncedState = structuredClone(parsed);
-    await this.observeDisk(raw);
+    this.recordDiskObservation(loaded.content, loaded.signature);
     this.recoveredFromBackup = false;
     return "loaded";
   }
@@ -439,11 +439,35 @@ export class GatewayStore {
     this.lastSeenSignature = undefined;
   }
 
-  /** Record the content/signature of the file just loaded or written. */
-  private async observeDisk(content: string): Promise<void> {
+  /** Record a content/signature pair obtained from the same stable file version. */
+  private recordDiskObservation(content: string, signature?: DiskSignature): void {
     this.lastLoadedContent = content;
+    this.lastSeenSignature = signature;
+  }
+
+  /**
+   * Record the post-rename signature for a file we just wrote, verifying that
+   * `this.filePath` still refers to the same inode/size/mtime we renamed into
+   * place so a concurrent external replacement can never be paired with our
+   * older written content.
+   */
+  private async observeWrittenDisk(
+    content: string,
+    expected?: DiskSignature,
+  ): Promise<void> {
+    this.lastLoadedContent = content;
+    if (!expected) {
+      this.lastSeenSignature = undefined;
+      return;
+    }
     try {
-      this.lastSeenSignature = signatureOf(await fs.stat(this.filePath));
+      const actual = signatureOf(await fs.stat(this.filePath));
+      this.lastSeenSignature =
+        actual.ino === expected.ino &&
+        actual.size === expected.size &&
+        actual.mtimeMs === expected.mtimeMs
+          ? actual
+          : undefined;
     } catch {
       this.lastSeenSignature = undefined;
     }
@@ -491,31 +515,32 @@ export class GatewayStore {
     } catch {
       return;
     }
-    const signature = signatureOf(stat);
-    if (signaturesEqual(this.lastSeenSignature, signature)) {
+    if (signaturesEqual(this.lastSeenSignature, signatureOf(stat))) {
       return;
     }
 
-    let raw: string;
+    let snapshot: { content: string; signature?: DiskSignature } | undefined;
     try {
-      raw = await fs.readFile(this.filePath, "utf8");
+      snapshot = await this.readFileWithSignature(this.filePath);
     } catch {
       return;
     }
-    if (raw === this.lastLoadedContent) {
-      this.lastSeenSignature = signature;
+    if (!snapshot) {
+      return;
+    }
+    if (snapshot.content === this.lastLoadedContent) {
+      this.lastSeenSignature = snapshot.signature;
       return;
     }
 
-    const external = this.parseStateQuietly(raw);
+    const external = this.parseStateQuietly(snapshot.content);
     if (!external) {
       // Corrupt/partial content (e.g. a crashed non-atomic writer) must not
       // replace the in-memory state.
       return;
     }
     this.applyExternalState(external);
-    this.lastLoadedContent = raw;
-    this.lastSeenSignature = signature;
+    this.recordDiskObservation(snapshot.content, snapshot.signature);
   }
 
   /** Three-way merge externally observed state into the local snapshot. */
@@ -656,6 +681,41 @@ export class GatewayStore {
     }
   }
 
+  /**
+   * Read a file together with the `DiskSignature` of the exact same open file
+   * descriptor. Calling `handle.stat()` before and after `handle.readFile()`
+   * guarantees that:
+   * - an atomic rename replacement cannot pair old content with the new file's
+   *   signature (the fd stays pinned to the original inode), and
+   * - an in-place write during the read drops the signature (`undefined`) so
+   *   the next refresh re-reads rather than trusting a mismatched marker.
+   */
+  private async readFileWithSignature(
+    file: string,
+  ): Promise<{ content: string; signature?: DiskSignature } | undefined> {
+    let handle: FileHandle;
+    try {
+      handle = await fs.open(file, "r");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      throw err;
+    }
+
+    try {
+      const before = signatureOf(await handle.stat());
+      const content = await handle.readFile("utf8");
+      const after = signatureOf(await handle.stat());
+      return {
+        content,
+        signature: signaturesEqual(before, after) ? after : undefined,
+      };
+    } finally {
+      await handle.close().catch(() => {});
+    }
+  }
+
   /** Rebuild in-memory state from `state.json.bak`, restoring it as the primary file. */
   private async tryRestoreBackup(): Promise<boolean> {
     const raw = await this.readFileIfPresent(this.backupFilePath).catch(() => undefined);
@@ -672,7 +732,7 @@ export class GatewayStore {
 
     this.state = this.hydrateState(migrated);
     this.syncedState = structuredClone(this.state);
-    await this.observeDisk(raw);
+    this.recordDiskObservation(raw, undefined);
     try {
       await this.writeAtomic(raw, snapshotPersistedState(this.state));
     } catch {
@@ -711,13 +771,17 @@ export class GatewayStore {
     const tmpPath = path.join(this.dataDir, tmpName);
     try {
       await fs.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+      const writtenStat = await fs.stat(tmpPath).catch(() => undefined);
       await this.renameWithRetry(tmpPath, this.filePath);
       this.lastWrittenContent = content;
       // Base the next merge on exactly what reached disk. Mutations that land
       // while the write is in flight stay local changes for the next save.
       this.syncedState =
         snapshot ?? this.parseStateQuietly(content) ?? snapshotPersistedState(this.state);
-      await this.observeDisk(content);
+      await this.observeWrittenDisk(
+        content,
+        writtenStat ? signatureOf(writtenStat) : undefined,
+      );
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
       throw err;
