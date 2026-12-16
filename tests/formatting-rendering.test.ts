@@ -190,6 +190,24 @@ describe("stripMarkdownToReadableText", () => {
       "app.ts:2-4",
     );
   });
+
+  it("handles nested single delimiters, consecutive runs, and spaced delimiters", () => {
+    expect(stripMarkdownToReadableText("**a *b* c** and ~~x ~y~ z~~")).toBe(
+      "a b c and x ~y~ z",
+    );
+    expect(stripMarkdownToReadableText("x **** y")).toBe("x **** y");
+    expect(stripMarkdownToReadableText("x ***** y")).toBe("x * y");
+    expect(stripMarkdownToReadableText("***a**")).toBe("*a");
+    expect(stripMarkdownToReadableText("x ~~~~ y")).toBe("x ~~~~ y");
+    expect(stripMarkdownToReadableText("x ~~~~~ y")).toBe("x ~ y");
+    expect(stripMarkdownToReadableText("x ~~~a~~")).toBe("x ~a");
+    expect(stripMarkdownToReadableText("**a **b**")).toBe("a **b");
+    expect(stripMarkdownToReadableText("**a ***b")).toBe("a *b");
+    expect(stripMarkdownToReadableText("** a**b**")).toBe("** ab");
+    expect(stripMarkdownToReadableText("**\u00a0a**b**")).toBe("**\u00a0ab");
+    expect(stripMarkdownToReadableText("~~a ~~b~~")).toBe("a ~~b");
+    expect(stripMarkdownToReadableText("~~a ~~~b")).toBe("a ~b");
+  });
 });
 
 describe("markdownToTelegramHtml", () => {
@@ -269,6 +287,41 @@ describe("markdownToTelegramHtml", () => {
     expect(output).toContain("• <code>app.ts:4-6</code>");
     expect(output).toContain("• second");
     expect(output).not.toContain("file:///");
+  });
+
+  it("handles nested single delimiters, consecutive runs, and spaced delimiters", () => {
+    expect(markdownToTelegramHtml("**a *b* c** and ~~x ~y~ z~~")).toBe(
+      "<b>a <i>b</i> c</b> and <s>x ~y~ z</s>",
+    );
+    expect(markdownToTelegramHtml("x **** y")).toBe("x **** y");
+    expect(markdownToTelegramHtml("x ***** y")).toBe("x <b>*</b> y");
+    expect(markdownToTelegramHtml("***a**")).toBe("<b>*a</b>");
+    expect(markdownToTelegramHtml("x ~~~~ y")).toBe("x ~~~~ y");
+    expect(markdownToTelegramHtml("x ~~~~~ y")).toBe("x <s>~</s> y");
+    expect(markdownToTelegramHtml("x ~~~a~~")).toBe("x <s>~a</s>");
+    expect(markdownToTelegramHtml("**a **b**")).toBe("<b>a **b</b>");
+    expect(markdownToTelegramHtml("**a ***b")).toBe("<b>a *</b>b");
+    expect(markdownToTelegramHtml("** a**b**")).toBe("** a<b>b</b>");
+    expect(markdownToTelegramHtml("**\u00a0a**b**")).toBe("**\u00a0a<b>b</b>");
+    expect(markdownToTelegramHtml("~~a ~~b~~")).toBe("<s>a ~~b</s>");
+    expect(markdownToTelegramHtml("~~a ~~~b")).toBe("<s>a ~</s>b");
+  });
+
+  it("scales linearly on repeated unmatched emphasis delimiters", () => {
+    for (const token of ["**a ", "~~a "]) {
+      const large = token.repeat(8000);
+      const plainStart = performance.now();
+      expect(stripMarkdownToReadableText(large)).toBe(large.trim());
+      const plainMs = performance.now() - plainStart;
+
+      const htmlStart = performance.now();
+      expect(markdownToTelegramHtml(large)).toBe(large.trim());
+      const htmlMs = performance.now() - htmlStart;
+
+      // Quadratic regex backtracking takes ~260ms+ at 8000 tokens; linear scanning finishes in a few ms.
+      expect(plainMs).toBeLessThan(50);
+      expect(htmlMs).toBeLessThan(50);
+    }
   });
 });
 

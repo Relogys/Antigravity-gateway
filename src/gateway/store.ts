@@ -304,12 +304,22 @@ export class GatewayStore {
   private recoveredFromBackup = false;
   /** Snapshot content this instance last wrote successfully. */
   private lastWrittenContent?: string;
+  private lastWrittenSignature?: DiskSignature;
   /** Content last observed on disk, whether loaded, merged, or written. */
   private lastLoadedContent?: string;
   private lastSeenSignature?: DiskSignature;
   private inFlightRefresh?: Promise<void>;
   /** State as last observed on disk; used to derive local (unsaved) changes. */
   private syncedState: PersistedState = emptyState();
+  private dirEnsured = false;
+  private saveRequestedSeq = 0;
+  private flushedSeq = 0;
+  private saveWaiters: Array<{
+    targetSeq: number;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  }> = [];
+  private activeFlush?: Promise<void>;
 
   private readonly lockContext = new AsyncLocalStorage<true>();
 
@@ -333,7 +343,7 @@ export class GatewayStore {
   }
 
   async load(): Promise<void> {
-    await fs.mkdir(this.dataDir, { recursive: true });
+    await this.ensureDataDir(true);
 
     const loaded = await this.readFileWithSignature(this.filePath);
     if (loaded === undefined) {
@@ -396,15 +406,99 @@ export class GatewayStore {
   }
 
   async save(): Promise<void> {
-    await fs.mkdir(this.dataDir, { recursive: true });
-    await this.withFileLock(async () => {
-      await this.refreshStateFromDisk();
-      const content = JSON.stringify(this.state, null, 2);
-      if (content !== this.lastLoadedContent) {
-        const snapshot = snapshotPersistedState(this.state);
-        await this.persistLocked(content, snapshot);
-      }
+    if (this.lockContext.getStore()) {
+      await this.flushOnceLocked();
+      return;
+    }
+
+    this.saveRequestedSeq += 1;
+    const targetSeq = this.saveRequestedSeq;
+    const promise = new Promise<void>((resolve, reject) => {
+      this.saveWaiters.push({ targetSeq, resolve, reject });
     });
+
+    if (!this.activeFlush) {
+      this.activeFlush = this.runFlushLoop();
+    }
+
+    return promise;
+  }
+
+  private async ensureDataDir(force = false): Promise<void> {
+    if (this.dirEnsured && !force) {
+      return;
+    }
+    await fs.mkdir(this.dataDir, { recursive: true });
+    this.dirEnsured = true;
+  }
+
+  private async flushOnceLocked(): Promise<void> {
+    await this.refreshStateFromDisk();
+    const content = JSON.stringify(this.state, null, 2);
+    if (content !== this.lastLoadedContent) {
+      const snapshot = snapshotPersistedState(this.state);
+      await this.persistLocked(content, snapshot);
+    }
+  }
+
+  private takeWaitersUpTo(seq: number): Array<{
+    targetSeq: number;
+    resolve: () => void;
+    reject: (err: unknown) => void;
+  }> {
+    const settled: Array<{
+      targetSeq: number;
+      resolve: () => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    const remaining: Array<{
+      targetSeq: number;
+      resolve: () => void;
+      reject: (err: unknown) => void;
+    }> = [];
+    for (const waiter of this.saveWaiters) {
+      if (waiter.targetSeq <= seq) {
+        settled.push(waiter);
+      } else {
+        remaining.push(waiter);
+      }
+    }
+    this.saveWaiters = remaining;
+    return settled;
+  }
+
+  private runFlushLoop(): Promise<void> {
+    return this.executeFlushLoop();
+  }
+
+  private async executeFlushLoop(): Promise<void> {
+    try {
+      while (this.saveRequestedSeq > this.flushedSeq) {
+        let batchSeq: number | undefined;
+        try {
+          if (!this.dirEnsured) {
+            await this.ensureDataDir();
+          }
+          await this.withFileLock(async () => {
+            batchSeq = this.saveRequestedSeq;
+            await this.flushOnceLocked();
+          });
+          const completedSeq = batchSeq ?? this.saveRequestedSeq;
+          this.flushedSeq = Math.max(this.flushedSeq, completedSeq);
+          for (const waiter of this.takeWaitersUpTo(completedSeq)) {
+            waiter.resolve();
+          }
+        } catch (err) {
+          const failedSeq = batchSeq ?? this.saveRequestedSeq;
+          this.flushedSeq = Math.max(this.flushedSeq, failedSeq);
+          for (const waiter of this.takeWaitersUpTo(failedSeq)) {
+            waiter.reject(err);
+          }
+        }
+      }
+    } finally {
+      this.activeFlush = undefined;
+    }
   }
 
   /**
@@ -412,7 +506,7 @@ export class GatewayStore {
    * invocations never clobber a concurrently running daemon.
    */
   async mutateAtomic<T>(fn: () => T | Promise<T>): Promise<T> {
-    await fs.mkdir(this.dataDir, { recursive: true });
+    await this.ensureDataDir();
     return this.withFileLock(async () => {
       await this.load();
       const result = await fn();
@@ -427,7 +521,7 @@ export class GatewayStore {
    * made against the live state instead of a stale daemon snapshot.
    */
   private async mutatePairings<T>(fn: () => T | Promise<T>): Promise<T> {
-    await fs.mkdir(this.dataDir, { recursive: true });
+    await this.ensureDataDir();
     return this.withFileLock(async () => {
       await this.refreshStateFromDisk();
       return fn();
@@ -753,24 +847,61 @@ export class GatewayStore {
   }
 
   private async writeAtomic(content: string, snapshot?: PersistedState): Promise<void> {
-    await fs.mkdir(this.dataDir, { recursive: true });
+    await this.ensureDataDir();
     await this.withFileLock(() => this.persistLocked(content, snapshot));
   }
 
-  /** Must run while the state lock is held (reentrant or freshly acquired). */
-  private async persistLocked(content: string, snapshot?: PersistedState): Promise<void> {
+  private async maybeBackupBeforeOverwrite(): Promise<void> {
     // Keep a known-good snapshot of state written by someone else (e.g. a daemon
     // restart or another process) before overwriting it. Re-writing this
     // instance's own last snapshot does not need another rollback copy.
+    let stat: DiskSignature;
+    try {
+      stat = await fs.stat(this.filePath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return;
+      }
+      const existing = await this.readFileIfPresent(this.filePath).catch(() => undefined);
+      if (existing !== undefined && existing !== this.lastWrittenContent) {
+        await fs.copyFile(this.filePath, this.backupFilePath).catch(() => {});
+      }
+      return;
+    }
+
+    const currentSignature = signatureOf(stat);
+    if (
+      this.lastWrittenContent !== undefined &&
+      this.lastLoadedContent === this.lastWrittenContent &&
+      signaturesEqual(this.lastWrittenSignature, currentSignature)
+    ) {
+      return;
+    }
+
     const existing = await this.readFileIfPresent(this.filePath).catch(() => undefined);
     if (existing !== undefined && existing !== this.lastWrittenContent) {
       await fs.copyFile(this.filePath, this.backupFilePath).catch(() => {});
     }
+  }
+
+  /** Must run while the state lock is held (reentrant or freshly acquired). */
+  private async persistLocked(content: string, snapshot?: PersistedState): Promise<void> {
+    await this.maybeBackupBeforeOverwrite();
 
     const tmpName = `state.json.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
     const tmpPath = path.join(this.dataDir, tmpName);
     try {
-      await fs.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+      try {
+        await fs.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+          this.dirEnsured = false;
+          await this.ensureDataDir();
+          await fs.writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+        } else {
+          throw err;
+        }
+      }
       const writtenStat = await fs.stat(tmpPath).catch(() => undefined);
       await this.renameWithRetry(tmpPath, this.filePath);
       this.lastWrittenContent = content;
@@ -782,6 +913,7 @@ export class GatewayStore {
         content,
         writtenStat ? signatureOf(writtenStat) : undefined,
       );
+      this.lastWrittenSignature = this.lastSeenSignature;
     } catch (err) {
       await fs.rm(tmpPath, { force: true }).catch(() => {});
       throw err;
@@ -850,13 +982,21 @@ export class GatewayStore {
     const startedAt = Date.now();
     let waitMs = LOCK_MIN_BACKOFF_MS;
     let staleRecoveries = 0;
+    let dirRecreated = false;
 
     for (;;) {
       let handle: FileHandle;
       try {
         handle = await fs.open(this.lockFilePath, "wx", 0o600);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" && !dirRecreated) {
+          dirRecreated = true;
+          this.dirEnsured = false;
+          await this.ensureDataDir();
+          continue;
+        }
+        if (code !== "EEXIST") {
           throw err;
         }
         if (await this.isLockStale(staleMs)) {
@@ -1206,7 +1346,7 @@ export class GatewayStore {
 
   async approvePairing(request: string | PendingPairing): Promise<PairingApprovalResult> {
     if (typeof request !== "string") {
-      await fs.mkdir(this.dataDir, { recursive: true });
+      await this.ensureDataDir();
       return this.withFileLock(async () => {
         // Re-read the primary under the lock; a menu selection is only valid
         // for the request that was shown. Missing/corrupt primary, a replaced

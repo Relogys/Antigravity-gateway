@@ -13,6 +13,7 @@ import type {
 } from "../types.js";
 import { BaseChannelAdapter, type InboundHandler } from "./base.js";
 import { markdownToTelegramHtml, stripMarkdownToReadableText } from "./format.js";
+import { PerChatInboundDispatcher } from "./inbound-dispatcher.js";
 import { MAX_INBOUND_MEDIA_BYTES, downloadInboundMedia } from "./media.js";
 import {
   BoundedDedupeCache,
@@ -58,6 +59,10 @@ export interface TelegramAdapterOptions {
   apiBase?: string;
   /** Override the error backoff (attempt -> ms). */
   backoffMs?: (attempt: number) => number;
+  /** Maximum concurrent inbound media download tasks across chats. */
+  maxInboundConcurrency?: number;
+  /** Maximum pending inbound tasks before applying backpressure to pollLoop. */
+  maxPendingInboundTasks?: number;
 }
 
 interface TgUser {
@@ -161,6 +166,7 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
   private readonly apiBase: string;
   private readonly backoff: (attempt: number) => number;
   private readonly dedupe = new BoundedDedupeCache();
+  private readonly dispatcher: PerChatInboundDispatcher;
 
   private abort?: AbortController;
   private loop?: Promise<void>;
@@ -183,6 +189,11 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     this.useInboundMediaBridge = options.download === undefined;
     this.apiBase = options.apiBase ?? TELEGRAM_API;
     this.backoff = options.backoffMs ?? ((attempt) => reconnectDelayMs(attempt));
+    this.dispatcher = new PerChatInboundDispatcher({
+      maxConcurrency: options.maxInboundConcurrency,
+      maxPendingTasks: options.maxPendingInboundTasks,
+      onError: (err) => this.noteError(err),
+    });
   }
 
   async start(onMessage: InboundHandler): Promise<void> {
@@ -190,6 +201,7 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
       return;
     }
     this.handler = onMessage;
+    this.dispatcher.reset();
     const abort = new AbortController();
     this.abort = abort;
 
@@ -217,12 +229,14 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     const abort = this.abort;
     this.abort = undefined;
     abort?.abort();
+    this.dispatcher.cancel();
     this.setConnected(false);
     try {
       await this.loop;
     } catch {
       // loop errors are already recorded
     }
+    await this.dispatcher.drain(2000);
     this.loop = undefined;
     this.handler = undefined;
   }
@@ -446,7 +460,7 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
           }
           this.offset = Math.max(this.offset, update.update_id + 1);
           try {
-            await this.handleUpdate(update);
+            await this.handleUpdate(update, signal);
           } catch (err) {
             this.noteError(err);
           }
@@ -463,13 +477,25 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     }
   }
 
-  private async handleUpdate(update: TgUpdate): Promise<void> {
+  private async handleUpdate(update: TgUpdate, signal: AbortSignal): Promise<void> {
     if (this.dedupe.seen(`update:${update.update_id}`)) {
       return;
     }
 
     if (update.callback_query) {
-      await this.handleCallbackQuery(update.callback_query);
+      const cb = update.callback_query;
+      if (this.dedupe.seen(`cb:${cb.id}`)) {
+        return;
+      }
+      if (cb.from?.is_bot) {
+        return;
+      }
+      const cbKey = `cb:${cb.message?.chat?.id ?? cb.id}`;
+      await this.dispatcher.enqueue(
+        cbKey,
+        () => this.handleCallbackQuery(cb, signal),
+        signal,
+      );
       return;
     }
 
@@ -484,28 +510,33 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
       return;
     }
 
-    const inbound = await this.toInbound(message);
-    if (!inbound) {
-      return;
-    }
-    await this.emit(inbound);
+    const chatId = String(message.chat.id);
+    await this.dispatcher.enqueue(
+      chatId,
+      async () => {
+        const inbound = await this.toInbound(message, signal);
+        if (!inbound || signal.aborted) {
+          return;
+        }
+        await this.emit(inbound);
+      },
+      signal,
+    );
   }
 
-  private async handleCallbackQuery(cb: TgCallbackQuery): Promise<void> {
-    if (this.dedupe.seen(`cb:${cb.id}`)) {
-      return;
-    }
-    if (cb.from?.is_bot) {
-      return;
-    }
+  private async handleCallbackQuery(cb: TgCallbackQuery, signal: AbortSignal): Promise<void> {
     const command = actionCallbackToCommand(cb.data ?? "");
     // Always acknowledge the callback query quickly so Telegram clears its loading spinner.
-    await this.call("answerCallbackQuery", {
-      callback_query_id: cb.id,
-      text: command ? "Sent" : "Unsupported action",
-    }).catch(() => {});
+    await this.call(
+      "answerCallbackQuery",
+      {
+        callback_query_id: cb.id,
+        text: command ? "Sent" : "Unsupported action",
+      },
+      signal,
+    ).catch(() => {});
 
-    if (!command || !cb.message?.chat) {
+    if (signal.aborted || !command || !cb.message?.chat) {
       return;
     }
     const chatId = String(cb.message.chat.id);
@@ -526,11 +557,14 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     });
   }
 
-  private async toInbound(message: TgMessage): Promise<InboundMessage | undefined> {
+  private async toInbound(
+    message: TgMessage,
+    signal?: AbortSignal,
+  ): Promise<InboundMessage | undefined> {
     const chatId = String(message.chat.id);
     const isGroup = message.chat.type === "group" || message.chat.type === "supergroup";
     const rawText = message.text ?? message.caption ?? "";
-    const attachments = await this.collectAttachments(message);
+    const attachments = await this.collectAttachments(message, signal);
 
     if (!rawText.trim() && attachments.length === 0) {
       return undefined;
@@ -575,7 +609,10 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
     };
   }
 
-  private async collectAttachments(message: TgMessage): Promise<InboundAttachment[]> {
+  private async collectAttachments(
+    message: TgMessage,
+    signal?: AbortSignal,
+  ): Promise<InboundAttachment[]> {
     const jobs: Array<{ ref: TgFileRef; kind: AttachmentKind; name: string; mime?: string }> = [];
 
     if (message.photo?.length) {
@@ -618,73 +655,95 @@ export class TelegramChannelAdapter extends BaseChannelAdapter {
       });
     }
 
-    const out: InboundAttachment[] = [];
-    for (const job of jobs) {
-      if (this.useInboundMediaBridge && job.kind === "image") {
-        try {
-          if ((job.ref.file_size ?? 0) > MAX_INBOUND_MEDIA_BYTES) {
-            throw new Error(`Telegram file ${job.name} exceeds ${MAX_INBOUND_MEDIA_BYTES} bytes`);
+    if (jobs.length === 0) {
+      return [];
+    }
+
+    const results = await Promise.all(
+      jobs.map(async (job): Promise<InboundAttachment | undefined> => {
+        if (signal?.aborted) {
+          return undefined;
+        }
+        if (this.useInboundMediaBridge && job.kind === "image") {
+          try {
+            if ((job.ref.file_size ?? 0) > MAX_INBOUND_MEDIA_BYTES) {
+              throw new Error(`Telegram file ${job.name} exceeds ${MAX_INBOUND_MEDIA_BYTES} bytes`);
+            }
+            const file = await this.call<{ file_path?: string }>(
+              "getFile",
+              { file_id: job.ref.file_id },
+              signal,
+            );
+            if (!file.file_path) {
+              throw new Error("Telegram getFile returned no file_path");
+            }
+            const media = await downloadInboundMedia({
+              url: `${this.apiBase}/file/bot${this.token}/${file.file_path}`,
+              mediaDir: this.mediaDir,
+              filenameHint: job.name,
+              mimeTypeHint: job.mime,
+              fetchImpl: this.fetchImpl as unknown as typeof fetch,
+              signal,
+            });
+            return {
+              type: "image",
+              kind: "image",
+              mimeType: media.mimeType,
+              name: media.name,
+              sizeBytes: media.sizeBytes,
+              localPath: media.localPath,
+            } as InboundAttachment;
+          } catch (err) {
+            if (!signal?.aborted) {
+              this.noteError(err);
+            }
+            return undefined;
           }
-          const file = await this.call<{ file_path?: string }>("getFile", {
-            file_id: job.ref.file_id,
-          });
+        }
+
+        try {
+          if ((job.ref.file_size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
+            throw new Error(`Telegram file ${job.name} exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
+          }
+          const file = await this.call<{ file_path?: string; file_size?: number }>(
+            "getFile",
+            { file_id: job.ref.file_id },
+            signal,
+          );
           if (!file.file_path) {
             throw new Error("Telegram getFile returned no file_path");
           }
-          const media = await downloadInboundMedia({
-            url: `${this.apiBase}/file/bot${this.token}/${file.file_path}`,
-            mediaDir: this.mediaDir,
-            filenameHint: job.name,
-            mimeTypeHint: job.mime,
-            fetchImpl: this.fetchImpl as unknown as typeof fetch,
-          });
-          out.push({
-            type: "image",
-            kind: "image",
-            mimeType: media.mimeType,
-            name: media.name,
-            sizeBytes: media.sizeBytes,
-            localPath: media.localPath,
-          } as InboundAttachment);
+          const data = await this.download(
+            `${this.apiBase}/file/bot${this.token}/${file.file_path}`,
+          );
+          if (signal?.aborted) {
+            return undefined;
+          }
+          const localPath = await saveInboundMedia(
+            this.mediaDir,
+            this.name,
+            `${message.chat.id}-${message.message_id}`,
+            job.name,
+            data,
+          );
+          return {
+            type: job.kind,
+            mimeType: job.mime,
+            name: job.name,
+            sizeBytes: data.byteLength,
+            data,
+            localPath,
+          };
         } catch (err) {
-          this.noteError(err);
+          if (!signal?.aborted) {
+            this.noteError(err);
+          }
+          return undefined;
         }
-        continue;
-      }
+      }),
+    );
 
-      try {
-        if ((job.ref.file_size ?? 0) > MAX_INLINE_MEDIA_BYTES) {
-          throw new Error(`Telegram file ${job.name} exceeds ${MAX_INLINE_MEDIA_BYTES} bytes`);
-        }
-        const file = await this.call<{ file_path?: string; file_size?: number }>("getFile", {
-          file_id: job.ref.file_id,
-        });
-        if (!file.file_path) {
-          throw new Error("Telegram getFile returned no file_path");
-        }
-        const data = await this.download(
-          `${this.apiBase}/file/bot${this.token}/${file.file_path}`,
-        );
-        const localPath = await saveInboundMedia(
-          this.mediaDir,
-          this.name,
-          `${message.chat.id}-${message.message_id}`,
-          job.name,
-          data,
-        );
-        out.push({
-          type: job.kind,
-          mimeType: job.mime,
-          name: job.name,
-          sizeBytes: data.byteLength,
-          data,
-          localPath,
-        });
-      } catch (err) {
-        this.noteError(err);
-      }
-    }
-    return out;
+    return results.filter((att): att is InboundAttachment => att !== undefined);
   }
 
   // ----------------------------------------------------------------- helpers
