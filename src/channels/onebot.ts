@@ -18,6 +18,7 @@ import {
   downloadToBuffer,
   errorMessage,
   isMentioned,
+  mapWithConcurrency,
   reconnectDelayMs,
   saveInboundMedia,
   sleepWithAbort,
@@ -436,27 +437,29 @@ export class OneBotChannelAdapter extends BaseChannelAdapter {
     }
 
     const parsed = parseCqMessage(ev.message ?? ev.raw_message, self);
-    const attachments: InboundAttachment[] = [];
-    for (const [i, att] of parsed.attachments.entries()) {
-      const base: InboundAttachment = { type: att.type, name: att.name, url: att.url };
-      if (att.url && /^https?:\/\//i.test(att.url)) {
-        try {
-          const data = await (this.options.download ?? downloadToBuffer)(att.url);
-          const localPath = await saveInboundMedia(
-            this.mediaDir,
-            this.name,
-            messageId,
-            att.name ?? `${att.type}-${i}`,
-            data,
-          );
-          base.localPath = localPath;
-          base.sizeBytes = data.byteLength;
-        } catch (err) {
-          this.noteError(err);
+    const attachments = await mapWithConcurrency(
+      parsed.attachments,
+      async (att, i): Promise<InboundAttachment> => {
+        const base: InboundAttachment = { type: att.type, name: att.name, url: att.url };
+        if (att.url && /^https?:\/\//i.test(att.url)) {
+          try {
+            const data = await (this.options.download ?? downloadToBuffer)(att.url);
+            const localPath = await saveInboundMedia(
+              this.mediaDir,
+              this.name,
+              messageId,
+              att.name ?? `${att.type}-${i}`,
+              data,
+            );
+            base.localPath = localPath;
+            base.sizeBytes = data.byteLength;
+          } catch (err) {
+            this.noteError(err);
+          }
         }
-      }
-      attachments.push(base);
-    }
+        return base;
+      },
+    );
 
     if (!parsed.text && attachments.length === 0) {
       return;

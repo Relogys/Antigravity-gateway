@@ -36,6 +36,7 @@ import {
   chunkText,
   errorMessage,
   isPrivateOrLoopbackHost,
+  mapWithConcurrency,
   readResponseWithinLimit,
   sanitizeFilename,
   saveInboundMedia,
@@ -823,10 +824,16 @@ export class WeixinChannelAdapter extends BaseChannelAdapter {
     let text = extractWeixinText(items);
     const attachments: InboundAttachment[] = [];
     const notes: string[] = [];
+    const jobs: InboundMediaJob[] = [];
     for (const [index, item] of items.entries()) {
       const job = this.mediaJob(item, messageId, index);
-      if (!job) continue;
-      const result = await this.downloadInbound(job, messageId);
+      if (job) jobs.push(job);
+    }
+    const results = await mapWithConcurrency(jobs, async (job) => ({
+      job,
+      result: await this.downloadInbound(job, messageId),
+    }));
+    for (const { job, result } of results) {
       if ("attachment" in result) {
         attachments.push(result.attachment);
       } else {
