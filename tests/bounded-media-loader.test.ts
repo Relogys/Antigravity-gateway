@@ -422,8 +422,8 @@ describe("Per-adapter oversized file & buffer rejection", () => {
     let cdnAttempt = 0;
 
     const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("ilink/bot/getuploadurl")) {
+      const parsed = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
+      if (parsed.pathname.endsWith("/ilink/bot/getuploadurl")) {
         return new Response(
           JSON.stringify({
             ret: 0,
@@ -432,7 +432,7 @@ describe("Per-adapter oversized file & buffer rejection", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("novac2c.cdn.weixin.qq.com")) {
+      if (parsed.hostname === "novac2c.cdn.weixin.qq.com" && parsed.pathname === "/c2c/upload") {
         cdnAttempt += 1;
         seenBodies.push(init?.body);
         if (cdnAttempt === 1) {
@@ -443,7 +443,7 @@ describe("Per-adapter oversized file & buffer rejection", () => {
           headers: { "x-encrypted-param": "enc-param-ok" },
         });
       }
-      if (url.includes("ilink/bot/sendmessage")) {
+      if (parsed.pathname.endsWith("/ilink/bot/sendmessage")) {
         return new Response(JSON.stringify({ ret: 0 }), {
           status: 200,
           headers: { "content-type": "application/json" },
