@@ -272,6 +272,9 @@ export class TurnExecutor {
         })
       : undefined;
 
+    let sessionPersistPromise: Promise<void> | undefined;
+    let progressFinishPromise: Promise<void> | undefined;
+
     try {
       // Silence progress & stall watchdog (interactive turns only).
       if (
@@ -566,18 +569,33 @@ export class TurnExecutor {
       const isFirstCompleted = !isLoop && !stored?.onboarded && !wasUserCancelled;
 
       if (!isLoop) {
-        await this.host.ensureSessionRecord(chatId, {
-          sessionId: result.sessionId,
-          cwd,
-          approvalMode,
-          busyMode: this.host.getChatBusyMode(chatId),
-          ...(isFirstCompleted ? { onboarded: true } : {}),
-          ...(!wasUserCancelled && (isCompactTurn || sawCompactionCompleted)
-            ? { promptInjected: false }
-            : !wasUserCancelled && preambleInjected
-              ? { promptInjected: true }
-              : {}),
-        });
+        try {
+          sessionPersistPromise = Promise.resolve(
+            this.host.ensureSessionRecord(chatId, {
+              sessionId: result.sessionId,
+              cwd,
+              approvalMode,
+              busyMode: this.host.getChatBusyMode(chatId),
+              ...(isFirstCompleted ? { onboarded: true } : {}),
+              ...(!wasUserCancelled && (isCompactTurn || sawCompactionCompleted)
+                ? { promptInjected: false }
+                : !wasUserCancelled && preambleInjected
+                  ? { promptInjected: true }
+                  : {}),
+            }),
+          ).then(
+            () => {},
+            (persistErr) => {
+              const errMsg =
+                extractErrorDetails(persistErr).message || String(persistErr);
+              this.host.recordError(`Session persistence failed: ${errMsg}`);
+            },
+          );
+        } catch (persistErr) {
+          const errMsg =
+            extractErrorDetails(persistErr).message || String(persistErr);
+          this.host.recordError(`Session persistence failed: ${errMsg}`);
+        }
       }
 
       const reactionsOn =
@@ -589,7 +607,8 @@ export class TurnExecutor {
         sawTextDelta && flushedSegmentCount > 0 ? pendingSegment : result.text;
 
       if (wasUserCancelled && !finalRawText.trim() && flushedSegmentCount === 0) {
-        await liveProgress?.finish("cancelled");
+        progressFinishPromise = liveProgress?.finish("cancelled");
+        await Promise.all([sessionPersistPromise, progressFinishPromise]);
         if (reactionsOn) {
           this.host.channel.react!(chatId, msg.id, "🛑").catch(() => {});
         }
@@ -633,46 +652,55 @@ export class TurnExecutor {
 
       cleanupTurnTimers();
 
-      await liveProgress?.finish(wasUserCancelled ? "cancelled" : "completed");
-
-      if (!effectiveSilent && !emptyResult) {
-        await this.host.sendReply(
-          chatId,
-          combinedText,
-          isLoop || firstBubbleSent ? undefined : msg.id,
-          mediaPaths,
-          undefined,
-          { effect: effectiveEffect, split: true },
-        );
-      } else if (
-        !effectiveSilent &&
-        emptyResult &&
-        finalBlockedCount > 0 &&
-        flushedSegmentCount === 0
-      ) {
-        await this.host.sendReply(
-          chatId,
-          BLOCKED_MEDIA_NOTICE,
-          isLoop || firstBubbleSent ? undefined : msg.id,
-          [],
-          undefined,
-          { split: true },
-        );
+      progressFinishPromise = liveProgress?.finish(
+        wasUserCancelled ? "cancelled" : "completed",
+      );
+      if (liveProgress) {
+        await liveProgress.waitForInitialSend();
       }
 
-      if (!isLoop && this.host.channel.react) {
-        if (effectiveReaction) {
-          this.host.channel.react(chatId, msg.id, effectiveReaction).catch(() => {});
-        } else if (!effectiveSilent && reactionsOn) {
-          this.host.channel
-            .react!(
-              chatId,
-              msg.id,
-              wasUserCancelled || (emptyResult && flushedSegmentCount === 0) ? "🛑" : "👍",
-            )
-            .catch(() => {});
+      const replyPromise = (async () => {
+        if (!effectiveSilent && !emptyResult) {
+          await this.host.sendReply(
+            chatId,
+            combinedText,
+            isLoop || firstBubbleSent ? undefined : msg.id,
+            mediaPaths,
+            undefined,
+            { effect: effectiveEffect, split: true },
+          );
+        } else if (
+          !effectiveSilent &&
+          emptyResult &&
+          finalBlockedCount > 0 &&
+          flushedSegmentCount === 0
+        ) {
+          await this.host.sendReply(
+            chatId,
+            BLOCKED_MEDIA_NOTICE,
+            isLoop || firstBubbleSent ? undefined : msg.id,
+            [],
+            undefined,
+            { split: true },
+          );
         }
-      }
+
+        if (!isLoop && this.host.channel.react) {
+          if (effectiveReaction) {
+            this.host.channel.react(chatId, msg.id, effectiveReaction).catch(() => {});
+          } else if (!effectiveSilent && reactionsOn) {
+            this.host.channel
+              .react!(
+                chatId,
+                msg.id,
+                wasUserCancelled || (emptyResult && flushedSegmentCount === 0) ? "🛑" : "👍",
+              )
+              .catch(() => {});
+          }
+        }
+      })();
+
+      await Promise.all([replyPromise, progressFinishPromise, sessionPersistPromise]);
     } catch (err) {
       const wasResetDuringTurn =
         !isLoop && this.host.getSessionGeneration(chatId) !== turnGeneration;
@@ -711,6 +739,7 @@ export class TurnExecutor {
           .catch(() => {});
       }
     } finally {
+      await Promise.allSettled([sessionPersistPromise, progressFinishPromise]);
       if (!isLoop) {
         this.activeTurnFlushers.delete(chatId);
       }
