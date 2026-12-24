@@ -19,6 +19,7 @@ import {
   type GatewayConfig,
 } from "../config.js";
 import type { ConfigReloadResult } from "../config-reload.js";
+import type { GatewayRestartResult } from "../restart.js";
 import type {
   AcpSessionSummary,
   AgentBackend,
@@ -92,7 +93,9 @@ export interface ExtendedAgentBackend extends AgentBackend {
   /** Slash command names advertised by the ACP agent (lowercased, no leading `/`). */
   getAvailableCommands?(): string[];
   /** Live model catalog (id + human-friendly name + efforts). Falls back to getAvailableModels. */
-  getModelCatalog?(): Promise<ModelCatalogEntry[]>;
+  getModelCatalog?(options?: { forceRefresh?: boolean }): Promise<ModelCatalogEntry[]>;
+  /** Most recent ACP model catalog load error, if the last probe failed. */
+  getLastCatalogError?(): string | undefined;
   /** Live per-turn activity used by the silence/stall watchdog. */
   getTurnActivity?(chatId: string): TurnActivitySnapshot | undefined;
   setApprovalMode?(chatId: string, mode: ApprovalMode): void;
@@ -160,9 +163,17 @@ export interface GatewayRouterDeps {
   burstDebounceMs?: number;
   /** `/reload` handler; hot-reloads `.env` when provided. */
   reloadConfig?: () => Promise<ConfigReloadResult>;
+  /** `/restart` handler; gracefully restarts the gateway process when provided. */
+  requestRestart?: (options: {
+    chatId: string;
+    force: boolean;
+    sendAck?: (text: string) => Promise<void>;
+  }) => Promise<GatewayRestartResult>;
   /** Hard ceiling from the first buffered bubble before a coalesced flush (default 1000ms). */
   burstHardCapMs?: number;
 }
+
+export type { GatewayRestartResult };
 
 const ALWAYS_DISPATCHABLE_COMMANDS = new Set([
   "stop",
@@ -174,6 +185,7 @@ const ALWAYS_DISPATCHABLE_COMMANDS = new Set([
   "queue",
   "q",
   "reload",
+  "restart",
   "steer",
   "s",
   "inject",
@@ -248,6 +260,7 @@ export class GatewayRouter {
   private readonly staticBurstDebounceMs?: number;
   private readonly burstCoalescer: IngressBurstCoalescer;
   private readonly reloadConfig?: () => Promise<ConfigReloadResult>;
+  private readonly requestRestart?: GatewayRouterDeps["requestRestart"];
   private readonly conversationSync?: ConversationGroupSync;
   private readonly loopGuard: BotLoopGuard;
 
@@ -287,6 +300,7 @@ export class GatewayRouter {
       deps.progressPollIntervalMs ?? DEFAULT_PROGRESS_POLL_INTERVAL_MS;
     this.staticBurstDebounceMs = deps.burstDebounceMs;
     this.reloadConfig = deps.reloadConfig;
+    this.requestRestart = deps.requestRestart;
     this.conversationSync = deps.conversationSync;
     this.loopGuard = deps.loopGuard ?? new BotLoopGuard();
     this.burstCoalescer = new IngressBurstCoalescer({
@@ -1201,6 +1215,7 @@ export class GatewayRouter {
       getCachedSessionList: () => this.sessionListCache.get(chatId),
       cacheSessionList: (list) => this.cacheSessionList(chatId, list),
       reloadConfig: this.reloadConfig,
+      requestRestart: this.requestRestart,
       fetchQuota: () => this.refreshQuotaSingleFlight(),
     };
   }

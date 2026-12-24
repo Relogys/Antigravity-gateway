@@ -1140,11 +1140,14 @@ async function runStartCommand(
   }
 
   if (foreground) {
+    const foregroundEnv = { ...launchEnv };
+    delete foregroundEnv.AGYGW_LAUNCHED_BY;
+    delete foregroundEnv.AGYGW_SUPERVISED;
     console.log(`Starting gateway in foreground (${paths.distEntry}). Press Ctrl+C to stop.`);
     return await new Promise<number>((resolve) => {
       const child = spawn(process.execPath, [paths.distEntry], {
         cwd: process.cwd(),
-        env: launchEnv,
+        env: foregroundEnv,
         stdio: "inherit",
       });
       child.on("error", (err) => {
@@ -1167,12 +1170,17 @@ async function runStartCommand(
     "utf8",
   );
 
+  const daemonEnv = { ...launchEnv };
+  delete daemonEnv.AGYGW_SUPERVISED;
+  daemonEnv.AGYGW_LAUNCHED_BY = "cli";
+  daemonEnv.AGYGW_LOG_FILE = paths.logFile;
+
   const logFd = fs.openSync(paths.logFile, "a");
   let child: ChildProcess;
   try {
     child = spawn(process.execPath, [paths.distEntry], {
       cwd: process.cwd(),
-      env: launchEnv,
+      env: daemonEnv,
       detached: true,
       windowsHide: true,
       stdio: ["ignore", logFd, logFd],

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -19,6 +20,12 @@ import {
   parsePidContent,
   readPidFile,
 } from "./pid.js";
+import {
+  RESTART_EXIT_CODE,
+  consumeRestartRequest,
+  detectRestartStrategy,
+  writeRestartRequest,
+} from "./restart.js";
 import type { PendingPermission } from "./types.js";
 
 const CLEAN_SHUTDOWN_SENTINEL = ".clean_shutdown";
@@ -85,6 +92,7 @@ async function main(): Promise<void> {
   let backend: AgyAgentBackend | undefined;
   let reloader: ConfigReloader | undefined;
   let shuttingDown = false;
+  let restarting = false;
 
   const shutdown = async (signal: string) => {
     if (shuttingDown) {
@@ -94,8 +102,10 @@ async function main(): Promise<void> {
     clearInterval(mediaPruneTimer);
     console.log(`[gateway] Received ${signal}; shutting down...`);
 
-    if (signal === "SIGINT" || signal === "SIGTERM") {
+    if (signal === "SIGINT" || signal === "SIGTERM" || signal === "RESTART") {
       router?.stop();
+    }
+    if (signal === "SIGINT" || signal === "SIGTERM") {
       await fsp
         .writeFile(cleanShutdownPath, `${new Date().toISOString()}\n`, "utf8")
         .catch(() => {});
@@ -106,6 +116,74 @@ async function main(): Promise<void> {
     await backend?.stop().catch(() => {});
     await healthServer?.stop().catch(() => {});
     await releasePidLock(pidPath);
+  };
+
+  const requestRestart = async (options: {
+    chatId: string;
+    force: boolean;
+    sendAck?: (text: string) => Promise<void>;
+  }) => {
+    if (restarting || shuttingDown) {
+      return { ok: false, message: "A restart or shutdown is already in progress." };
+    }
+    const strategy = detectRestartStrategy(process.env, Boolean(process.stdout.isTTY));
+    if (strategy === "unsupported") {
+      return {
+        ok: false,
+        message:
+          "Gateway is running in interactive foreground mode without a supervisor. Restart it from your terminal (or start it via 'agygw start' / 'agygw service install').",
+      };
+    }
+
+    restarting = true;
+    await options.sendAck?.("🔄 Restarting Antigravity Gateway...").catch(() => {});
+
+    await writeRestartRequest(config.dataDir, {
+      chatId: options.chatId,
+      requestedAt: Date.now(),
+      pid: process.pid,
+    }).catch(() => {});
+    // Never leave a stale .clean_shutdown sentinel behind — supervisors check it.
+    await fsp.rm(cleanShutdownPath, { force: true }).catch(() => {});
+
+    await shutdown("RESTART");
+
+    if (strategy === "supervised") {
+      process.exit(RESTART_EXIT_CODE);
+    }
+
+    const logFile = process.env.AGYGW_LOG_FILE?.trim();
+    let logFd: number | null = null;
+    try {
+      if (logFile) {
+        fs.mkdirSync(path.dirname(logFile), { recursive: true });
+        logFd = fs.openSync(logFile, "a");
+      }
+      const stdio: ["ignore", number | "ignore", number | "ignore"] =
+        logFd !== null ? ["ignore", logFd, logFd] : ["ignore", "ignore", "ignore"];
+      const child = spawn(process.execPath, process.argv.slice(1), {
+        cwd: process.cwd(),
+        env: process.env,
+        detached: true,
+        windowsHide: true,
+        stdio,
+      });
+      child.unref();
+    } catch (err) {
+      console.error(
+        `[gateway] Failed to respawn detached gateway: ${redactSecrets(err instanceof Error ? err.message : String(err))}`,
+      );
+      process.exit(1);
+    } finally {
+      if (logFd !== null) {
+        try {
+          fs.closeSync(logFd);
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+    process.exit(0);
   };
 
   process.once("SIGINT", () => {
@@ -120,10 +198,14 @@ async function main(): Promise<void> {
     const store = new GatewayStore(config.dataDir);
     await store.load();
 
+    const restartRequest = await consumeRestartRequest(config.dataDir);
     const previousHomeChatId = store.getHomeChatId();
     // A known home chat without the sentinel means the last run never shut down cleanly.
+    // Suppress the crash notice if this startup fulfills an intentional /restart.
     const recoveredFromUncleanShutdown =
-      Boolean(previousHomeChatId) && !fs.existsSync(cleanShutdownPath);
+      !restartRequest &&
+      Boolean(previousHomeChatId) &&
+      !fs.existsSync(cleanShutdownPath);
 
     const { adapters, errors } = await createEnabledAdapters(config);
     for (const [name, reason] of Object.entries(errors)) {
@@ -222,6 +304,7 @@ async function main(): Promise<void> {
       store,
       scheduler,
       reloadConfig: () => reloader!.reload(),
+      requestRestart,
       conversationSync: createConversationSyncFromEnv(),
     });
 
@@ -241,9 +324,20 @@ async function main(): Promise<void> {
     }
     router.markReady();
 
-    // Startup succeeded: clear any stale sentinel and tell the home chat we recovered.
+    // Startup succeeded: clear any stale sentinel and notify restart/recovery.
     await fsp.rm(cleanShutdownPath, { force: true }).catch(() => {});
-    if (recoveredFromUncleanShutdown && previousHomeChatId) {
+    if (restartRequest) {
+      await channel
+        .sendMessage({
+          chatId: restartRequest.chatId,
+          text: `✅ Antigravity Gateway restarted successfully (channels: ${channel.listChannelNames().join(", ")}).`,
+          markdown: true,
+        })
+        .catch(() => {});
+      console.log(
+        `[gateway] Sent restart confirmation to ${restartRequest.chatId}`,
+      );
+    } else if (recoveredFromUncleanShutdown && previousHomeChatId) {
       await channel
         .sendMessage({
           chatId: previousHomeChatId,

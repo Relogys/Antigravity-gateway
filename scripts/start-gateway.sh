@@ -90,7 +90,7 @@ while true; do
 
   STARTED_AT="$(date +%s)"
   set +e
-  node "$DIST_ENTRY" >> "$GATEWAY_LOG" 2>&1 &
+  AGYGW_SUPERVISED=1 node "$DIST_ENTRY" >> "$GATEWAY_LOG" 2>&1 &
   CHILD_PID=$!
   wait "$CHILD_PID"
   EXIT_CODE=$?
@@ -103,6 +103,20 @@ while true; do
 
   NOW="$(date +%s)"
   RAN_SECONDS=$((NOW - STARTED_AT))
+
+  if [ "$EXIT_CODE" -eq 75 ]; then
+    log_supervisor "Gateway requested restart (exit=75) after ${RAN_SECONDS}s."
+    if [ "$ONE_SHOT" -eq 1 ]; then
+      log_supervisor "OneShot set; exiting without restart."
+      echo "Gateway requested restart (exit=75); --one-shot set, not restarting."
+      exit 0
+    fi
+    DELAY=2
+    log_supervisor "Gateway requested restart (exit=75); restarting immediately."
+    echo "Gateway requested restart (exit=75); restarting in 1s..."
+    sleep 1
+    continue
+  fi
 
   if [ "$EXIT_CODE" -eq 0 ]; then
     log_supervisor "Gateway exited cleanly after ${RAN_SECONDS}s."

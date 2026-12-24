@@ -194,6 +194,69 @@ function clearedStaleSessionPatch(
   return { sessionId: "" };
 }
 
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+function sortEfforts(a: string, b: string): number {
+  const ai = EFFORT_ORDER.indexOf(a.toLowerCase());
+  const bi = EFFORT_ORDER.indexOf(b.toLowerCase());
+  if (ai === -1 && bi === -1) {
+    return a.localeCompare(b);
+  }
+  if (ai === -1) {
+    return 1;
+  }
+  if (bi === -1) {
+    return -1;
+  }
+  return ai - bi;
+}
+
+function buildModelHints(catalog: ModelCatalogEntry[]): string[] {
+  if (catalog.length === 0) {
+    return [
+      "Refresh live catalog: /model refresh",
+      "Switch by full ID: /model gemini-helium-high",
+      "Change effort only: /effort [low|medium|high|xhigh]",
+    ];
+  }
+
+  const numExample = Math.min(4, catalog.length);
+  const keywordEntry =
+    catalog.find((m) => m.id.toLowerCase().includes("hydrogen")) ??
+    catalog.find((m) => Array.isArray(m.efforts) && m.efforts.length > 0) ??
+    catalog[0]!;
+  const keyword = keywordEntry.id.toLowerCase().includes("hydrogen")
+    ? "hydrogen"
+    : (keywordEntry.name
+        .toLowerCase()
+        .replace(/\([^)]*\)/g, " ")
+        .split(/[\s\-_.]+/)
+        .filter((t) => t && !/^\d+$/.test(t))
+        .pop() ?? keywordEntry.id);
+  const keywordEffort =
+    Array.isArray(keywordEntry.efforts) && keywordEntry.efforts.length > 0
+      ? keywordEntry.efforts.includes("xhigh")
+        ? "xhigh"
+        : [...keywordEntry.efforts].sort(sortEfforts).at(-1)!
+      : "xhigh";
+
+  const fullEntry = catalog[0]!;
+  const fullExample =
+    Array.isArray(fullEntry.efforts) && fullEntry.efforts.length > 0
+      ? fullEntry.efforts.includes("high")
+        ? `${fullEntry.id}-high`
+        : `${fullEntry.id}-${fullEntry.efforts[0]}`
+      : fullEntry.id;
+
+  return [
+    `Switch by number: /model ${numExample}`,
+    `Switch by keyword + effort: /model ${keyword} ${keywordEffort}`,
+    `Switch by full ID: /model ${fullExample}`,
+    "Change effort only: /effort [low|medium|high|xhigh]",
+    "Refresh live catalog: /model refresh",
+  ];
+}
+
 /** Handles session, model, permission, and queue commands. Returns `true` when consumed. */
 export async function handleSessionCommand(
   ctx: RouterCommandContext,
@@ -566,9 +629,13 @@ export async function handleSessionCommand(
         ctx.config.defaultEffort ??
         "default";
 
-      if (!args || isHelpFlag(args) || isListFlag(args)) {
+      const lowerArg = args.trim().toLowerCase();
+      const isRefresh = lowerArg === "refresh" || lowerArg === "reload";
+      if (!args || isHelpFlag(args) || isListFlag(args) || isRefresh) {
         let catalog: ModelCatalogEntry[];
-        const live = await ctx.backend.getModelCatalog?.();
+        const live = await ctx.backend.getModelCatalog?.(
+          isRefresh ? { forceRefresh: true } : undefined,
+        );
         if (live && live.length > 0) {
           catalog = live;
         } else {
@@ -587,19 +654,28 @@ export async function handleSessionCommand(
         const lines: string[] = [
           `🧠 Current model: ${currentLabel} | effort: ${currentEffort}`,
         ];
+        if (isRefresh && catalog.length > 0) {
+          lines.push("🔄 Refreshed model list.");
+        }
         if (catalog.length > 0) {
           lines.push("", `Available models (${catalog.length}):`);
           catalog.forEach((m, idx) => {
-            lines.push(`${idx + 1}. ${m.name}${m.name !== m.id ? ` (${m.id})` : ""}`);
+            const label = m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+            const effortSuffix =
+              Array.isArray(m.efforts) && m.efforts.length > 0
+                ? ` [${[...m.efforts].sort(sortEfforts).join("/")}]`
+                : "";
+            lines.push(`${idx + 1}. ${label}${effortSuffix}`);
           });
+        } else {
+          const lastError = ctx.backend.getLastCatalogError?.();
+          const detail = lastError ? ` (${lastError})` : "";
+          lines.push(
+            "",
+            `⚠️ Could not load the live model list from ACP${detail}. Try /model refresh.`,
+          );
         }
-        lines.push(
-          "",
-          "Switch by number: /model 4",
-          "Switch by keyword + effort: /model hydrogen xhigh",
-          "Switch by full ID: /model gemini-4-neon-high",
-          "Change effort only: /effort [low|medium|high|xhigh]",
-        );
+        lines.push("", ...buildModelHints(catalog));
         await ctx.sendReply(chatId, lines.join("\n"), msg.id);
         return true;
       }
@@ -637,9 +713,17 @@ export async function handleSessionCommand(
         }
       } catch (err) {
         const reason = extractErrorDetails(err).message || String(err);
+        const catalogUnavailable =
+          reason.includes("Live model catalog is unavailable") ||
+          reason.includes("No model catalog is available") ||
+          ((ctx.backend.getAvailableModels?.().length ?? 0) === 0 &&
+            Boolean(ctx.backend.getLastCatalogError?.()));
+        const hint = catalogUnavailable
+          ? "Try /model refresh to reload the live model list from ACP."
+          : "Send /model to see the numbered list.";
         await ctx.sendReply(
           chatId,
-          `⚠️ Couldn't switch model: ${reason}\nSend /model to see the numbered list.`,
+          `⚠️ Couldn't switch model: ${reason}\n${hint}`,
           msg.id,
         );
       }

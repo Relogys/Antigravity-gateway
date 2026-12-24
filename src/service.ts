@@ -93,7 +93,10 @@ export function buildLaunchdPlist(opts: LaunchdPlistOptions): string {
   ];
   const dedupedPath = [...new Set(pathParts.filter(Boolean))].join(":");
 
-  const envEntries: Array<[string, string]> = [["PATH", dedupedPath]];
+  const envEntries: Array<[string, string]> = [
+    ["PATH", dedupedPath],
+    ["AGYGW_SUPERVISED", "1"],
+  ];
   if (opts.dataDir) {
     envEntries.push(["DATA_DIR", opts.dataDir]);
   }
@@ -162,6 +165,7 @@ export function buildSystemdUnit(opts: SystemdUnitOptions): string {
     "[Service]",
     "Type=simple",
     `WorkingDirectory=${quoteSystemdValue(opts.workingDir)}`,
+    "Environment=AGYGW_SUPERVISED=1",
     ...(opts.envFile
       ? [`EnvironmentFile=-${quoteSystemdValue(opts.envFile)}`]
       : []),

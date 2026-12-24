@@ -85,6 +85,11 @@ export const DISCORD_GATEWAY_COMMANDS: readonly DiscordNativeCommandSpec[] = [
   },
   { name: "sethome", description: "Set this chat as the recovery home" },
   { name: "reload", description: "Re-read .env and hot-apply supported settings" },
+  {
+    name: "restart",
+    description: "Restart the gateway process",
+    option: { name: "args", description: "Optional: --force to cancel active turns" },
+  },
   { name: "channels", description: "Show active channels and connection state" },
   { name: "whoami", description: "Show your sender id, channel and auth source" },
   { name: "version", description: "Show the gateway version" },

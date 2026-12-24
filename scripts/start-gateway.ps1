@@ -97,6 +97,7 @@ while ($true) {
     Write-SupervisorLog "Launching: $NodeExe $DistEntry"
     Write-Host "Launching gateway (logs: $GatewayLog)"
 
+    $env:AGYGW_SUPERVISED = "1"
     $StartedAt = Get-Date
     $ExitCode = 0
     try {
@@ -109,6 +110,20 @@ while ($true) {
         $ExitCode = 1
     }
     $RanSeconds = ((Get-Date) - $StartedAt).TotalSeconds
+
+    if ($ExitCode -eq 75) {
+        Write-SupervisorLog ("Gateway requested restart (exit=75) after {0:N1}s." -f $RanSeconds)
+        if ($OneShot) {
+            Write-SupervisorLog "OneShot set; exiting without restart."
+            Write-Host "Gateway requested restart (exit=75); OneShot set, not restarting."
+            exit 0
+        }
+        $Delay = 2
+        Write-SupervisorLog "Gateway requested restart (exit=75); restarting immediately."
+        Write-Host "Gateway requested restart (exit=75); restarting in 1s..."
+        Start-Sleep -Seconds 1
+        continue
+    }
 
     if ($ExitCode -eq 0 -or (Test-Path -LiteralPath $CleanShutdownSentinel)) {
         Write-SupervisorLog ("Gateway stopped cleanly after {0:N0}s (exit={1})." -f $RanSeconds, $ExitCode)

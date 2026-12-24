@@ -1,5 +1,6 @@
 import { isPhotonChannel, type GatewayConfig } from "../../config.js";
 import type { ConfigReloadResult } from "../../config-reload.js";
+import type { GatewayRestartResult } from "../../restart.js";
 import type {
   AcpSessionSummary,
   ApprovalMode,
@@ -98,6 +99,13 @@ export interface RouterCommandContext {
 
   /** Present when the deployment supports `.env` hot-reload (wired by src/index.ts). */
   reloadConfig?(): Promise<ConfigReloadResult>;
+
+  /** Present when the deployment supports process restart (wired by src/index.ts). */
+  requestRestart?(options: {
+    chatId: string;
+    force: boolean;
+    sendAck?: (text: string) => Promise<void>;
+  }): Promise<GatewayRestartResult>;
 }
 
 const PHOTON_HELP_LINES: Readonly<Record<string, string>> = {
@@ -130,6 +138,7 @@ export function formatHelpText(options?: {
     "• /progress [auto|edit|silence|off|keep|delete] — Live tool-call progress & cleanup policy",
     "• /sethome — Set this chat as the recovery home",
     "• /reload — Re-read .env and hot-apply supported settings",
+    "• /restart [--force] — Restart the gateway process",
     "• /channels — Show active channels & connection state",
     "• /whoami | /version | /help",
     "",
@@ -226,6 +235,7 @@ const SYSTEM_COMMANDS = new Set([
   "commands",
   "channels",
   "reload",
+  "restart",
   "version",
   "v",
   "whoami",
@@ -318,6 +328,68 @@ export async function handleSystemCommand(
         );
       }
       await ctx.sendReply(chatId, lines.join("\n"), msg.id);
+      return true;
+    }
+
+    case "restart": {
+      const usage =
+        "Usage: /restart [--force] — Restart the gateway process. Use --force to interrupt active turns.";
+      if (isHelpFlag(args)) {
+        await ctx.sendReply(chatId, usage, msg.id);
+        return true;
+      }
+      const trimmedArgs = args.trim().toLowerCase();
+      let force = false;
+      if (trimmedArgs === "--force" || trimmedArgs === "-f" || trimmedArgs === "force") {
+        force = true;
+      } else if (trimmedArgs !== "") {
+        await ctx.sendReply(chatId, `Invalid option: ${args.trim()}\n${usage}`, msg.id);
+        return true;
+      }
+      const adminConfigured = Boolean(ctx.config.adminSenders?.size);
+      if ((adminConfigured || msg.isGroup) && !ctx.isAdminSender()) {
+        await ctx.sendReply(
+          chatId,
+          "⛔ /restart is restricted to configured ADMIN_SENDERS.",
+          msg.id,
+        );
+        return true;
+      }
+      if (!ctx.requestRestart) {
+        await ctx.sendReply(
+          chatId,
+          "⚠️ /restart is unavailable in this deployment (no process lifecycle hook wired).",
+          msg.id,
+        );
+        return true;
+      }
+      const activeTurns = ctx.getHealthSnapshot().activeTurns;
+      if ((activeTurns > 0 || ctx.busy) && !force) {
+        await ctx.sendReply(
+          chatId,
+          `⚠️ Cannot restart while ${Math.max(1, activeTurns)} turn(s) are active. Wait for them to finish, or send /restart --force to cancel and restart.`,
+          msg.id,
+        );
+        return true;
+      }
+      let ackSent = false;
+      const result = await ctx.requestRestart({
+        chatId,
+        force,
+        sendAck: async (text) => {
+          ackSent = true;
+          await ctx.sendReply(chatId, text, msg.id);
+        },
+      });
+      if (!result.ok) {
+        await ctx.sendReply(
+          chatId,
+          `⚠️ Restart unavailable: ${result.message ?? "unknown error"}`,
+          msg.id,
+        );
+      } else if (!ackSent && result.message) {
+        await ctx.sendReply(chatId, result.message, msg.id);
+      }
       return true;
     }
 

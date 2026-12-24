@@ -447,7 +447,7 @@ describe("Idiot-proof /model", () => {
       expect(reply).toContain("18. Model 18 (model-18)");
       expect(reply).not.toContain("more)");
       expect(reply).toContain("Switch by number: /model 4");
-      expect(reply).toContain("Switch by keyword + effort: /model hydrogen xhigh");
+      expect(reply).toContain("Switch by keyword + effort: /model hydrogen high");
       expect(reply).toContain("Change effort only: /effort [low|medium|high|xhigh]");
     }
 

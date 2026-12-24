@@ -1,5 +1,6 @@
 import * as acp from "@agentclientprotocol/sdk";
 import type { GatewayConfig } from "../config.js";
+import { redactSecrets } from "../logger.js";
 import type {
   AcpSessionSummary,
   AgentBackend,
@@ -76,7 +77,11 @@ export interface AgyAcpClientLike {
   getAvailableCommands?(): string[];
   onAvailableCommandsChanged?(listener: (names: string[]) => void): () => void;
   getModelCatalog?(): ModelCatalogEntry[];
-  ensureCatalogLoaded?(cwd: string): Promise<ModelCatalogEntry[]>;
+  ensureCatalogLoaded?(
+    cwd: string,
+    options?: { forceRefresh?: boolean; timeoutMs?: number },
+  ): Promise<ModelCatalogEntry[]>;
+  getLastCatalogError?(): string | undefined;
   getSessionUsage?(sessionId: string): SessionContextUsage | undefined;
 }
 
@@ -210,10 +215,21 @@ function splitCurrentModel(
   // Current response metadata supersedes the cached catalog. A requested
   // composite remains evidence even if AGY echoes no model choices.
   const responseBase = advertisedModels.includes(stripped);
-  const advertisedGeminiComposite = advertisedModels.includes(model)
-    && /^gemini-4-[a-z0-9]+$/i.test(stripped);
-  const cachedBase = advertisedModels.length === 0 && knownBaseModels.includes(stripped);
-  if (!responseBase && !advertisedGeminiComposite && !cachedBase && !compositeBases.includes(stripped)) {
+  const hasSiblingEffortVariant = advertisedModels.some((entry) => {
+    if (entry === model) {
+      return false;
+    }
+    const siblingMatch = EFFORT_SUFFIX_RE.exec(entry);
+    return siblingMatch?.[1] === stripped;
+  });
+  const isKnownCompositeFamily = /^(?:gemini|claude)(?:-[a-z0-9.]+)+$/i.test(stripped);
+  const isAdvertisedComposite =
+    advertisedModels.includes(model) && (hasSiblingEffortVariant || isKnownCompositeFamily);
+  const cachedBase =
+    advertisedModels.length === 0 &&
+    knownBaseModels.includes(stripped) &&
+    !knownBaseModels.includes(model);
+  if (!responseBase && !isAdvertisedComposite && !cachedBase && !compositeBases.includes(stripped)) {
     return { model };
   }
   const bases = knownBaseModels.filter((base) => base !== model);
@@ -300,7 +316,6 @@ function preferredSelection(raw: NewSessionInfo): RequestedSelection {
 }
 
 const EFFORT_TOKENS = ["low", "medium", "high", "xhigh"] as const;
-const TRAILING_EFFORT_RE = /^(.*)-(low|medium|high|xhigh)$/i;
 const MODEL_SLUG_RE = /^[a-z0-9][a-z0-9._-]{1,80}$/i;
 const TRANSIENT_TURN_ERROR_RE =
   /timeout|timed out|rate.?limit|429|502|503|504|unavailable|econnreset|etimedout|epipe|overloaded|internal error|transport/i;
@@ -310,12 +325,92 @@ export type ModelResolution =
   | { ok: false; reason: "ambiguous"; message: string; candidates: ModelCatalogEntry[] }
   | { ok: false; reason: "invalid"; message: string };
 
+function tokenizeModelText(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[\s\-_.,()[\]/]+/)
+    .filter(Boolean);
+}
+
+function primaryModelName(name: string): string {
+  return name.replace(/\([^)]*\)/g, " ").trim();
+}
+
+function stripVersionTokens(tokens: string[]): string[] {
+  return tokens.filter((t) => !/^\d+$/.test(t));
+}
+
+function validateModelEffort(
+  entry: ModelCatalogEntry,
+  effort: string | undefined,
+): ModelResolution {
+  if (effort !== undefined && Array.isArray(entry.efforts)) {
+    if (entry.efforts.length === 0) {
+      return {
+        ok: false,
+        reason: "invalid",
+        message: `Model "${entry.name}" (${entry.id}) does not support a separate effort level.`,
+      };
+    }
+    const lowerEfforts = entry.efforts.map((e) => e.toLowerCase());
+    if (!lowerEfforts.includes(effort.toLowerCase())) {
+      return {
+        ok: false,
+        reason: "invalid",
+        message: `Model "${entry.name}" does not support effort "${effort}". Supported: ${entry.efforts.join(", ")}.`,
+      };
+    }
+  }
+  return { ok: true, model: entry.id, label: entry.name, effort };
+}
+
+function disambiguatePrimaryName(
+  matches: ModelCatalogEntry[],
+  queryTokens: string[],
+): ModelCatalogEntry[] {
+  if (matches.length <= 1 || queryTokens.length === 0) {
+    return matches;
+  }
+  const primaryMatches = matches.filter((entry) => {
+    const primaryTokens = tokenizeModelText(primaryModelName(entry.name));
+    return queryTokens.every((token) => primaryTokens.includes(token));
+  });
+  return primaryMatches.length === 1 ? primaryMatches : matches;
+}
+
+function resolveCatalogCandidates(
+  query: string,
+  matches: ModelCatalogEntry[],
+  catalog: ModelCatalogEntry[],
+  effort: string | undefined,
+): ModelResolution | undefined {
+  if (matches.length === 1) {
+    return validateModelEffort(matches[0]!, effort);
+  }
+  if (matches.length > 1) {
+    const lines = matches.map((m) => {
+      const idx = catalog.findIndex((entry) => entry.id === m.id);
+      const num = idx >= 0 ? `${idx + 1}. ` : "- ";
+      const label = m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+      return `${num}${label}`;
+    });
+    return {
+      ok: false,
+      reason: "ambiguous",
+      message: `Model "${query}" is ambiguous. Reply with /model <number>:\n${lines.join("\n")}`,
+      candidates: matches,
+    };
+  }
+  return undefined;
+}
+
 /**
  * Resolves fuzzy / numbered / exact user model input against the live catalog.
  *
  * Accepts: a 1-based catalog index ("4"), index + effort ("4 xhigh"), a
  * `<query> <effort>` pair ("hydrogen xhigh"), an exact catalog id / available
- * slug ("gemini-4-neon-medium"), or a case-insensitive substring ("neon").
+ * slug ("gemini-4-neon-medium"), normalized/token queries ("orchestrator neon",
+ * "gemini-4-helium-high"), or a case-insensitive substring ("neon").
  * Ambiguous and unknown inputs are rejected explicitly so flags like "-h" are
  * never silently treated as model names.
  */
@@ -370,8 +465,7 @@ export function resolveModelSelection(
       };
     }
     if (index >= 1 && index <= catalog.length) {
-      const entry = catalog[index - 1]!;
-      return { ok: true, model: entry.id, label: entry.name, effort };
+      return validateModelEffort(catalog[index - 1]!, effort);
     }
     return {
       ok: false,
@@ -383,49 +477,130 @@ export function resolveModelSelection(
   // (b) exact catalog id.
   const exactEntry = catalog.find((e) => e.id === query);
   if (exactEntry) {
-    return { ok: true, model: exactEntry.id, label: exactEntry.name, effort };
+    return validateModelEffort(exactEntry, effort);
   }
 
   // (b) exact availableModels slug, splitting a trailing effort suffix.
   const exactSlug = availableModels.find((m) => m === query);
   if (exactSlug) {
-    const split = TRAILING_EFFORT_RE.exec(exactSlug);
-    if (split && split[1] && split[2]) {
+    const split = EFFORT_SUFFIX_RE.exec(exactSlug);
+    if (split && split[1] && split[2] && effortSet.has(split[2].toLowerCase())) {
       const base = split[1];
       const suffix = split[2].toLowerCase();
       const entry = catalog.find((e) => e.id === base);
-      return {
-        ok: true,
-        model: entry?.id ?? base,
-        label: entry?.name ?? base,
-        effort: effort ?? suffix,
-      };
+      const effectiveEffort = effort ?? suffix;
+      if (entry) {
+        return validateModelEffort(entry, effectiveEffort);
+      }
+      return { ok: true, model: base, label: base, effort: effectiveEffort };
     }
     const splitEntry = catalog.find((e) => e.id === exactSlug);
-    return { ok: true, model: exactSlug, label: splitEntry?.name ?? exactSlug, effort };
+    if (splitEntry) {
+      return validateModelEffort(splitEntry, effort);
+    }
+    return { ok: true, model: exactSlug, label: exactSlug, effort };
   }
 
-  // (d) case-insensitive substring match against catalog id or name.
-  const needle = query.toLowerCase();
-  const matches = catalog.filter(
-    (e) =>
-      e.id.toLowerCase().includes(needle) || e.name.toLowerCase().includes(needle),
-  );
-  if (matches.length === 1) {
-    const entry = matches[0]!;
-    return { ok: true, model: entry.id, label: entry.name, effort };
-  }
-  if (matches.length > 1) {
-    const candidates = matches.map((m) => `${m.id} (${m.name})`).join(", ");
-    return {
-      ok: false,
-      reason: "ambiguous",
-      message: `Model "${query}" is ambiguous. Did you mean one of: ${candidates}?`,
-      candidates: matches,
-    };
-  }
-
+  // (c) smart catalog matching when catalog is non-empty.
   if (catalog.length > 0) {
+    let baseQuery = query;
+    let effectiveEffort = effort;
+    if (effectiveEffort === undefined) {
+      const trailing = EFFORT_SUFFIX_RE.exec(query);
+      if (trailing?.[1] && trailing[2] && effortSet.has(trailing[2].toLowerCase())) {
+        baseQuery = trailing[1];
+        effectiveEffort = trailing[2].toLowerCase();
+      }
+    }
+
+    const queryTokens = tokenizeModelText(baseQuery);
+    const queryKey = queryTokens.join(" ");
+
+    if (queryTokens.length > 0) {
+      // (c1) exact normalized id or name match (e.g. "gemini helium", "claude opus 5.5").
+      const exactNormalized = catalog.filter(
+        (e) =>
+          tokenizeModelText(e.id).join(" ") === queryKey ||
+          tokenizeModelText(e.name).join(" ") === queryKey,
+      );
+      const exactResolved = resolveCatalogCandidates(
+        baseQuery,
+        exactNormalized,
+        catalog,
+        effectiveEffort,
+      );
+      if (exactResolved) {
+        return exactResolved;
+      }
+
+      // (c2) all-token match with primary-vs-parenthesized disambiguation.
+      const tokenMatches = catalog.filter((e) => {
+        const idTokens = tokenizeModelText(e.id);
+        const nameTokens = tokenizeModelText(e.name);
+        return queryTokens.every(
+          (token) => idTokens.includes(token) || nameTokens.includes(token),
+        );
+      });
+      const tokenResolved = resolveCatalogCandidates(
+        baseQuery,
+        disambiguatePrimaryName(tokenMatches, queryTokens),
+        catalog,
+        effectiveEffort,
+      );
+      if (tokenResolved) {
+        return tokenResolved;
+      }
+    }
+
+    // (c3) case-insensitive substring match (e.g. partial token like "hydro").
+    const needle = baseQuery.toLowerCase();
+    const substringMatches = catalog.filter(
+      (e) =>
+        e.id.toLowerCase().includes(needle) || e.name.toLowerCase().includes(needle),
+    );
+    const substringResolved = resolveCatalogCandidates(
+      baseQuery,
+      disambiguatePrimaryName(substringMatches, queryTokens),
+      catalog,
+      effectiveEffort,
+    );
+    if (substringResolved) {
+      return substringResolved;
+    }
+
+    // (c4) version-relaxed family fallback (e.g. "gemini-4-helium" -> "gemini-helium").
+    const coreQueryTokens = stripVersionTokens(queryTokens);
+    if (coreQueryTokens.length > 0 && coreQueryTokens.length < queryTokens.length) {
+      const coreKey = coreQueryTokens.join(" ");
+      const versionMatches = catalog.filter((entry) => {
+        const idCore = stripVersionTokens(tokenizeModelText(entry.id));
+        const nameCore = stripVersionTokens(tokenizeModelText(entry.name));
+        return (
+          idCore.join(" ") === coreKey ||
+          nameCore.join(" ") === coreKey ||
+          coreQueryTokens.every((t) => idCore.includes(t) || nameCore.includes(t))
+        );
+      });
+      const exactCoreMatches = versionMatches.filter(
+        (entry) =>
+          stripVersionTokens(tokenizeModelText(entry.id)).join(" ") === coreKey ||
+          stripVersionTokens(tokenizeModelText(entry.name)).join(" ") === coreKey,
+      );
+      const narrowed =
+        exactCoreMatches.length === 1
+          ? exactCoreMatches
+          : disambiguatePrimaryName(versionMatches, coreQueryTokens);
+      const versionResolved = resolveCatalogCandidates(
+        baseQuery,
+        narrowed,
+        catalog,
+        effectiveEffort,
+      );
+      if (versionResolved) {
+        return versionResolved;
+      }
+    }
+
     const preview = catalog.slice(0, 10).map((m) => m.id).join(", ");
     const more = catalog.length > 10 ? `, +${catalog.length - 10} more` : "";
     return {
@@ -436,12 +611,19 @@ export function resolveModelSelection(
   }
 
   // Empty catalog (e.g. offline / bare unit mocks): accept a plausible slug only,
-  // which rejects flags such as "-h".
+  // rejecting flags such as "-h" and bare single-word keywords such as "helium".
   if (!MODEL_SLUG_RE.test(query)) {
     return {
       ok: false,
       reason: "invalid",
       message: `"${query}" is not a valid model name.`,
+    };
+  }
+  if (!/[-./\d]/.test(query)) {
+    return {
+      ok: false,
+      reason: "invalid",
+      message: `Live model catalog is unavailable, so keyword "${query}" cannot be resolved. Try /model refresh or provide a full model ID (e.g. gemini-helium).`,
     };
   }
   const split = splitModelAndEffort(query, []);
@@ -623,6 +805,9 @@ export class AgyAgentBackend implements AgentBackend {
         approvalMode: config.approvalMode,
         geminiApiKey: config.geminiApiKey,
         passthroughEnv: config.agyPassthroughEnv,
+        onStderr: (line) => {
+          console.warn("[acp stderr]", redactSecrets(line));
+        },
       });
     this.permissions = options.permissionManager ?? new PermissionManager();
     this.permissionNotifier = options.permissionNotifier;
@@ -832,15 +1017,25 @@ export class AgyAgentBackend implements AgentBackend {
     return this.client.onAvailableCommandsChanged?.(listener) ?? (() => {});
   }
 
-  async getModelCatalog(): Promise<ModelCatalogEntry[]> {
+  async getModelCatalog(options?: { forceRefresh?: boolean }): Promise<ModelCatalogEntry[]> {
     if (this.client.ensureCatalogLoaded) {
       try {
-        return await this.client.ensureCatalogLoaded(normalizeAcpCwd(this.config.defaultCwd));
-      } catch {
+        return await this.client.ensureCatalogLoaded(
+          normalizeAcpCwd(this.config.defaultCwd),
+          options,
+        );
+      } catch (err) {
+        console.warn(
+          `[acp] Failed to load model catalog: ${redactSecrets(conciseReason(err))}`,
+        );
         return this.client.getModelCatalog?.() ?? [];
       }
     }
     return this.client.getModelCatalog?.() ?? [];
+  }
+
+  getLastCatalogError(): string | undefined {
+    return this.client.getLastCatalogError?.();
   }
 
   getTurnActivity(chatId: string): TurnActivitySnapshot | undefined {
@@ -1558,6 +1753,7 @@ export class AgyAgentBackend implements AgentBackend {
   ): Promise<ConfigApplyStatus> {
     const state = this.getOrCreateChatState(chatId);
     return enqueue(state, async () => {
+      const status = await this.applyLiveConfigOption(state, configId, value);
       if (configId === "model") {
         state.info.model = value;
       } else if (configId === "thought_level") {
@@ -1566,7 +1762,7 @@ export class AgyAgentBackend implements AgentBackend {
         state.info.mode = value;
       }
       state.info.updatedAt = Date.now();
-      return this.applyLiveConfigOption(state, configId, value);
+      return status;
     });
   }
 
@@ -1602,28 +1798,32 @@ export class AgyAgentBackend implements AgentBackend {
         throw new Error(resolved.message);
       }
 
+      const status = await this.applyLiveConfigOption(state, "model", resolved.model);
       state.info.model = resolved.model;
-      if (resolved.effort) {
-        state.info.effort = resolved.effort;
-      }
       state.info.updatedAt = Date.now();
 
-      const status = await this.applyLiveConfigOption(state, "model", resolved.model);
-      if (status === "applied" && resolved.effort) {
-        const effortStatus = await this.applyLiveConfigOption(
-          state,
-          "thought_level",
-          resolved.effort,
-        );
-        if (effortStatus !== "applied") {
-          return {
-            model: resolved.model,
-            ...(resolved.effort ? { effort: resolved.effort } : {}),
-            ...(resolved.label && resolved.label !== resolved.model
-              ? { label: resolved.label }
-              : {}),
-            status: effortStatus,
-          };
+      if (resolved.effort) {
+        if (status === "applied") {
+          const effortStatus = await this.applyLiveConfigOption(
+            state,
+            "thought_level",
+            resolved.effort,
+          );
+          state.info.effort = resolved.effort;
+          state.info.updatedAt = Date.now();
+          if (effortStatus !== "applied") {
+            return {
+              model: resolved.model,
+              effort: resolved.effort,
+              ...(resolved.label && resolved.label !== resolved.model
+                ? { label: resolved.label }
+                : {}),
+              status: effortStatus,
+            };
+          }
+        } else {
+          // "saved" (no live session) or "failed" (stale session cleared for next turn)
+          state.info.effort = resolved.effort;
         }
       }
 

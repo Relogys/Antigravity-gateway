@@ -13,10 +13,12 @@ import type {
   TurnTokenUsage,
 } from "../types.js";
 import { mapWithConcurrency } from "../channels/utils.js";
+import { redactSecrets } from "../logger.js";
 import { normalizeAcpCwd } from "./paths.js";
 
 export const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MiB
 const INIT_TIMEOUT_MS = 30_000;
+const CATALOG_HYDRATE_TIMEOUT_MS = 15_000;
 const STOP_GRACE_MS = 1500;
 const MAX_SESSION_USAGE_ENTRIES = 200;
 const EFFORT_TOKENS = new Set(["low", "medium", "high", "xhigh", "max"]);
@@ -274,6 +276,7 @@ export class AgyAcpClient {
   private cachedModes: string[] = ["default", "accept-edits", "auto", "plan"];
   private cachedConfigOptions: SessionConfigOption[] = [];
   private cachedModelCatalog: ModelCatalogEntry[] = [];
+  private lastCatalogError: string | undefined;
   private cachedAvailableCommands: string[] = [];
   private readonly availableCommandsListeners = new Set<(names: string[]) => void>();
   private catalogPromise: Promise<ModelCatalogEntry[]> | null = null;
@@ -324,6 +327,11 @@ export class AgyAcpClient {
     return [...this.cachedModelCatalog];
   }
 
+  /** Concise, redacted error from the most recent catalog hydration attempt, if it failed or returned empty. */
+  getLastCatalogError(): string | undefined {
+    return this.lastCatalogError;
+  }
+
   getSessionUsage(sessionId: string): SessionContextUsage | undefined {
     const entry = this.sessionUsageById.get(sessionId);
     if (!entry) {
@@ -336,39 +344,89 @@ export class AgyAcpClient {
   }
 
   /**
-   * Returns the live model catalog, hydrating it once via a throwaway single-flight
-   * `newSession(cwd)` if it is still empty. Never throws when ACP is offline: falls
-   * back to whatever metadata (possibly nothing) has been cached so far.
+   * Returns the live model catalog, hydrating it via a throwaway single-flight
+   * `newSession(cwd)` (bounded by `timeoutMs`) if empty or when `forceRefresh`
+   * is true. Never throws when ACP is offline: records `lastCatalogError`, logs
+   * a redacted warning, and falls back to whatever metadata is cached so far.
    */
-  async ensureCatalogLoaded(cwd: string): Promise<ModelCatalogEntry[]> {
-    if (this.cachedModelCatalog.length > 0) {
+  async ensureCatalogLoaded(
+    cwd: string,
+    options?: { forceRefresh?: boolean; timeoutMs?: number },
+  ): Promise<ModelCatalogEntry[]> {
+    const forceRefresh = options?.forceRefresh === true;
+    const timeoutMs = options?.timeoutMs ?? CATALOG_HYDRATE_TIMEOUT_MS;
+
+    if (!forceRefresh && this.cachedModelCatalog.length > 0) {
       return this.getModelCatalog();
     }
-    if (this.catalogPromise) {
+    if (!forceRefresh && this.catalogPromise) {
       return this.catalogPromise;
     }
 
     const normalizedCwd = normalizeAcpCwd(cwd);
     const run = (async () => {
-      try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      const probePromise = (async () => {
         await this.ensureStarted();
-        const info = await this.newSession(normalizedCwd);
-        if (this.cachedModelCatalog.length === 0) {
-          this.cacheSessionMetadata(info);
+        return this.newSession(normalizedCwd);
+      })();
+      try {
+        const info = await Promise.race([
+          probePromise,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              reject(new Error(`model catalog probe timed out after ${timeoutMs}ms`));
+            }, timeoutMs);
+            timer.unref?.();
+          }),
+        ]);
+        const freshCatalog = this.buildModelCatalog(info);
+        if (freshCatalog.length > 0) {
+          this.cachedModelCatalog = freshCatalog;
+          this.lastCatalogError = undefined;
+        } else if (forceRefresh || this.cachedModelCatalog.length === 0) {
+          const msg = "ACP session/new returned no models";
+          this.lastCatalogError = msg;
+          console.warn(`[acp] Failed to load model catalog: ${msg}`);
         }
         if (info?.sessionId) {
           await this.closeSession(info.sessionId).catch(() => undefined);
         }
-      } catch {
-        // ACP offline / handshake failure: degrade gracefully to cached/empty.
+      } catch (err) {
+        if (timedOut) {
+          probePromise.then(
+            (lateInfo) => {
+              if (lateInfo?.sessionId) {
+                void this.closeSession(lateInfo.sessionId).catch(() => undefined);
+              }
+            },
+            () => undefined,
+          );
+        }
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const safeMsg = redactSecrets(rawMsg.split(/\r?\n/)[0]?.trim() || "unknown error").slice(
+          0,
+          200,
+        );
+        this.lastCatalogError = safeMsg;
+        console.warn(`[acp] Failed to load model catalog: ${safeMsg}`);
+      } finally {
+        if (timer) {
+          clearTimeout(timer);
+        }
       }
       return this.getModelCatalog();
     })();
 
-    this.catalogPromise = run.finally(() => {
-      this.catalogPromise = null;
+    const wrapped = run.finally(() => {
+      if (this.catalogPromise === wrapped) {
+        this.catalogPromise = null;
+      }
     });
-    return this.catalogPromise;
+    this.catalogPromise = wrapped;
+    return wrapped;
   }
 
   setSessionPermissionHandler(
@@ -694,6 +752,7 @@ export class AgyAcpClient {
     const catalog = this.buildModelCatalog(raw);
     if (catalog.length > 0) {
       this.cachedModelCatalog = catalog;
+      this.lastCatalogError = undefined;
     }
   }
 
@@ -727,7 +786,12 @@ export class AgyAcpClient {
   ): string[] {
     const prefix = `${base}-`;
     const efforts: string[] = [];
+    let hasExactBase = false;
     for (const model of available) {
+      if (model.modelId === base) {
+        hasExactBase = true;
+        continue;
+      }
       if (!model.modelId.startsWith(prefix)) {
         continue;
       }
@@ -736,7 +800,13 @@ export class AgyAcpClient {
         efforts.push(suffix);
       }
     }
-    return efforts.length > 0 ? efforts : [...this.cachedEfforts];
+    if (efforts.length > 0) {
+      return efforts;
+    }
+    if (hasExactBase) {
+      return [];
+    }
+    return [...this.cachedEfforts];
   }
 
   async newSession(cwd: string): Promise<NewSessionInfo> {
