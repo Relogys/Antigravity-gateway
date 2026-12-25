@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@agentclientprotocol/sdk':
-        specifier: ^2.13.2
-        version: 2.13.2(zod@4.6.7)
+        specifier: ^2.16.0
+        version: 2.16.0(zod@4.6.7)
       '@larksuiteoapi/node-sdk':
-        specifier: ^1.77.0
-        version: 1.77.0(debug@4.4.3)
+        specifier: ^1.78.0
+        version: 1.78.0(debug@4.4.3)
       '@slack/bolt':
-        specifier: ^5.2.0
-        version: 5.2.0(@types/express@5.0.6)(undici@7.30.2)
+        specifier: ^5.2.1
+        version: 5.2.1(@types/express@5.0.6)(undici@7.30.2)
       dingtalk-stream:
         specifier: 2.1.6-beta.1
         version: 2.1.6-beta.1
@@ -27,29 +27,29 @@ importers:
         specifier: ^16.4.7
         version: 16.6.1
       spectrum-ts:
-        specifier: ^12.17.0
-        version: 12.17.0(typescript@5.9.3)
+        specifier: ^12.18.0
+        version: 12.18.0(typescript@5.9.3)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
       '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.7
+        specifier: ^22.20.8
+        version: 22.20.8
       tsx:
-        specifier: ^4.19.0
-        version: 4.23.15
+        specifier: ^4.23.16
+        version: 4.23.16
       typescript:
         specifier: ^5.8.0
         version: 5.9.3
       vitest:
         specifier: ^3.1.0
-        version: 3.2.7(@types/node@22.20.7)(tsx@4.23.15)
+        version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
 packages:
 
-  '@agentclientprotocol/sdk@2.13.2':
-    resolution: {integrity: sha512-In+QiV+B2u5O4vC1TVTxRojsy+aFI8wdFJOUC7x9n2MdUzpRv6G2mR1O8kxAYhoIChVyTrrfTbi/cCcumWgqSQ==}
+  '@agentclientprotocol/sdk@2.16.0':
+    resolution: {integrity: sha512-5OZ8Q5YBQDMjaPyn1K6L1VjnJpPMG8x3szl1a66mKMY3a70mKdyOGoyrwZO3pguxkuM6rvIhRuX+Qr91/lF+gA==}
     peerDependencies:
       '@modelcontextprotocol/server': ^2.4.0
       zod: ^3.25.76 || ^4.0.0
@@ -259,8 +259,8 @@ packages:
   '@js-sdsl/ordered-map@4.4.2':
     resolution: {integrity: sha512-iUKgm52T8HOE/makSxjqoWhe95ZJA1/G1sYsGev2JDKUSS14KAgg1LHb+Ba+IPow0xflbnSkOsZcO08C7w1gYw==}
 
-  '@larksuiteoapi/node-sdk@1.77.0':
-    resolution: {integrity: sha512-ms59x9idWwH86jnxKPspxvo9g5dZev9Ixx0G/uPxNSfPYkhBA76tLljS90NXcqV7tU8RHgdcMS87+z+D03yWTg==}
+  '@larksuiteoapi/node-sdk@1.78.0':
+    resolution: {integrity: sha512-USPra5eugLqjcdgg6AL05VVhnlzcVjPDSzRxxXWRGewjOnvg8vrmkVkhIC5/Hnk+n6rlreOM1LIZgc1s48+nxQ==}
 
   '@opentelemetry/api-logs@0.218.0':
     resolution: {integrity: sha512-fmEWp5kXlGEc3i/lR698Hz41DfGyN4Tbe4g7L1AxSc7fF8Xeh/FQ9Quqpa9dVA413Q1Ad43QOLzU4JoXgbFPWw==}
@@ -606,8 +606,8 @@ packages:
     resolution: {integrity: sha512-xzvBr1Q1c4lCe7i6sRnrofxeO1QTP/LKQ6A6qy0iB4x5yfiSfARMEQEghojzTNALDTcv8En04qYNIco9/K9eZQ==}
     engines: {node: '>=v14.0.0', npm: '>=7.0.0'}
 
-  '@slack/bolt@5.2.0':
-    resolution: {integrity: sha512-TnpSfcde4N/dIOzmcuaNQbcZXk437866YBFrvwxc6B04dbnU0xTkYsC346BaQ/FIEleUj5qsUMkTRxWm8YQOkw==}
+  '@slack/bolt@5.2.1':
+    resolution: {integrity: sha512-tsm7AUvEk2FZi0l259Gu1BB6DOFS6XGQhRyvUEj7Ui15/aiRIW/pbe66ck6e4UcGnq2aNZ7vnWlu4fmQdYAMfA==}
     engines: {node: '>=20', npm: '>=9.6.4'}
     peerDependencies:
       '@types/express': ^5.0.0
@@ -617,8 +617,8 @@ packages:
     resolution: {integrity: sha512-VGXhmmgsAo9shdQYh4tFDndd+7nsgp0Y5h0UPDaUp8K359pBasI6YdkMqFW3mCOxLQkq09qj7o7cq6f3DuXcJQ==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
-  '@slack/oauth@4.0.0':
-    resolution: {integrity: sha512-Aqs5bGghT+VtNcdwVOQy7CcyCfDNd9YYnZsCRukIF9p1Mxuq4uL+BjqlWQB0SeS4wzrLzePPgvj8JDuQil+ezA==}
+  '@slack/oauth@4.0.3':
+    resolution: {integrity: sha512-f02W3BruFqvmeStO1syveyBQ5e9MyOyc63oemsNMpkgsxL1suzvsItI9q48fOGEeIIr6pl74AacWmtGBJeBGNA==}
     engines: {node: '>=20', npm: '>=9.6.4'}
 
   '@slack/socket-mode@3.2.0':
@@ -627,16 +627,16 @@ packages:
     peerDependencies:
       undici: ^7.0.0 || ^8.0.0
 
-  '@slack/types@3.3.1':
-    resolution: {integrity: sha512-F4JJd1SY5Nro1O6O4izMrBv0/IOpr+a8GGewr23tnP8zO1t9mWFLBjpNPv6nxuxhhw4JVRM9CPltBnLkZj7Ucw==}
+  '@slack/types@3.6.0':
+    resolution: {integrity: sha512-6It3maxpJFEwTyAJV8JN1ndz8egTo/p94+GnMvUB6v1g3oA872TUUDzyHg9u277F2819szodSpmXpNHeOYmwsA==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
-  '@slack/web-api@8.6.0':
-    resolution: {integrity: sha512-D4s7vNgU2bT28+GM64cYkDIAWYxsArxQlZZVhQr38fuzVPBCFIc0XhjkH3qcakOnpj+fjtDKGcMMDoIUOIiNJQ==}
+  '@slack/web-api@8.10.0':
+    resolution: {integrity: sha512-MuLiYxql02pbyaT60/DQVAklY/TMh9vifprFzTeWkv2gDqoECEzkf1FvWRIDqcPFUU8TyHeQgZyglnxrpBp6QA==}
     engines: {node: '>= 20', npm: '>=9.6.4'}
 
-  '@spectrum-ts/core@12.17.0':
-    resolution: {integrity: sha512-ZXLfLHJDKo5es7bwzbk5Ts1XoEhGIs+QIJHGa6YjRjpIUJFn24QWMptENuM9R/6Nfx/DhtcPja6AhlI0fW1YBw==}
+  '@spectrum-ts/core@12.18.0':
+    resolution: {integrity: sha512-FXoXBOmeup4sA061/AA9t6zeF3/gSUe4T0akr6ZTC4KddGQymFGgsEhwm70tcp+dGQ8hSMiMLDqUkcY87iP47A==}
     peerDependencies:
       ffmpeg-static: ^5
       typescript: ^5 || ^6.0.0
@@ -644,32 +644,32 @@ packages:
       ffmpeg-static:
         optional: true
 
-  '@spectrum-ts/imessage@12.17.0':
-    resolution: {integrity: sha512-EGDrkKvAx0/xFgWBu8VswFbimwWkQ1u+w1Z9ogW+GXTvzp3zSKOn689veoAQSsF4MDpJcFdnMzrO1Qxq+vl+Sg==}
+  '@spectrum-ts/imessage@12.18.0':
+    resolution: {integrity: sha512-d5RFD78Iwr+Ov4VpSKvIZXNnkMbh9RXTZXDYDw8Vg8Ugl/njVnGryaBB6H/ucp+QOKToiWCGC4ptqGg6QyJ8dQ==}
     peerDependencies:
       '@spectrum-ts/core': ^12.0.0
       typescript: ^5 || ^6.0.0
 
-  '@spectrum-ts/slack@12.17.0':
-    resolution: {integrity: sha512-m+F2ddy3ZBciB36MZTgAGNuzzyE7OxwhIR8nuMcgSzFvU577f1rCfWAOwYHfjrBDM5wFWRrSRr22pfJOO6adiA==}
+  '@spectrum-ts/slack@12.18.0':
+    resolution: {integrity: sha512-FP6vwjB3eN+hbFewIKSNGaKbO0+nX5kXx9iCNo5uSSVuQh3AOFAGdcIDJmFLBx+c6nMaIPVk3PMRHmmrz79xfA==}
     peerDependencies:
       '@spectrum-ts/core': ^12.0.0
       typescript: ^5 || ^6.0.0
 
-  '@spectrum-ts/telegram@12.17.0':
-    resolution: {integrity: sha512-etSVQEznukSTIp0DU3AtOGcNCOUb2F9xp8aood0rpeKrQNZ3y5qOZ+gTLX8V8Lgbu4TTxFis+3PTz8yPzpPiqQ==}
+  '@spectrum-ts/telegram@12.18.0':
+    resolution: {integrity: sha512-2mYIu9/nOwaCVnzgi5sQwzn6KuP6iN7DItMTaoKiGcadFoiymb/5ZLIIo/LclarQgjEb6RpwN6ABpEM5B7Pn1Q==}
     peerDependencies:
       '@spectrum-ts/core': ^12.0.0
       typescript: ^5 || ^6.0.0
 
-  '@spectrum-ts/terminal@12.17.0':
-    resolution: {integrity: sha512-tqcnAw6j/AHSYoctH7OaOB8zWylAvGmh/N90SB34JAMaX8k2ryucDa3JG6glewMBAn0t+uxov0Lw/F5xBt1IiA==}
+  '@spectrum-ts/terminal@12.18.0':
+    resolution: {integrity: sha512-sgKBSaqmKigDZxQw/Eve/WaWTV4kpqQeRuvdTdJ21fqr+AQwep3FRE+GcrAVgqXb3n5iAI5T+rapLk0goOFC2A==}
     peerDependencies:
       '@spectrum-ts/core': ^12.0.0
       typescript: ^5 || ^6.0.0
 
-  '@spectrum-ts/whatsapp-business@12.17.0':
-    resolution: {integrity: sha512-5eUF+ZJpoIy8qUKx9DhpZ7rtGL63dZkW5B6TqYiT+4er+SHsxjmdrGKFfr7zPbiS5PmqBJ5EerlDvpB/N4pF/A==}
+  '@spectrum-ts/whatsapp-business@12.18.0':
+    resolution: {integrity: sha512-/KaB28QJ7wHC6w/IXjRUyWrYjMrVk+ISrZjKRZPc6Sen3VemG9Dv62wKOQFS2CZ6j4Hzv3ArO6E2efeEmljjNA==}
     peerDependencies:
       '@spectrum-ts/core': ^12.0.0
       typescript: ^5 || ^6.0.0
@@ -704,8 +704,8 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
-  '@types/node@22.20.7':
-    resolution: {integrity: sha512-F/Mcc4pD3YwXQCG50hb8BjB5RmrOere6hge7n2XHf0V8tpkZOVEjwYv9Ql7n0MpMn8Bv7+q12P9w6UHsBm0Sfw==}
+  '@types/node@22.20.8':
+    resolution: {integrity: sha512-HIbu2jGjtyPQptTmB/D/rtGXwdz5ZRxQ9AkMJCT/t7jNNg/+91X+pOBGV9/PC1Qt78QXrnptUfkssoDQyWgsAA==}
 
   '@types/qs@6.15.1':
     resolution: {integrity: sha512-GZHUBZR9hckSUhrxmp1nG6NwdpM9fCunJwyThLW1X3AyHgd9IlHb6VANpQQqDr2o/qQp6McZ3y/IA2rVzKzSbw==}
@@ -1411,8 +1411,8 @@ packages:
     resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
     engines: {node: '>=6.0.0'}
 
-  spectrum-ts@12.17.0:
-    resolution: {integrity: sha512-J7y/Ocn6fms8aleMSyTRwfPpn0eHrwwAuTSZN71UEPiNitiQhJXmSJ/d+jg7zXS3+w9BPsXsg02+Tv8EOzTXUw==}
+  spectrum-ts@12.18.0:
+    resolution: {integrity: sha512-BdU75/Wgw+KIStqHSTOod3Iae+q6jzXHq5SFOsZHS3Sbde9XFXgDsvme6X7U2apQGRXSRgWccWIJVgId7fbycg==}
 
   stackback@0.0.2:
     resolution: {integrity: sha512-1XMJE5fQo1jGH6Y/7ebnwPOBEkIEnT4QF32d5R1+VXdXveM0IBMJt8zfaxX1P3QhVwrYe+576+jkANtSS2mBbw==}
@@ -1474,8 +1474,8 @@ packages:
     resolution: {integrity: sha512-LxhtAkPDTkVCMQjt2h6eBVY28KCjikZqZfMcC15YBeNjkgUpdCfBu5HoiOTDu86v6smE8yOjyEktJ8hlbANHQA==}
     engines: {node: '>=0.6.x'}
 
-  tsx@4.23.15:
-    resolution: {integrity: sha512-Yiex1Ovn8z2xPpOWckIiysV1SSyRMY9BkLF++q0yKiDxCqRhosKfMg3janKkiLBwZ5c/YryloKwGZcrEmtwxKw==}
+  tsx@4.23.16:
+    resolution: {integrity: sha512-AdAQF29QXfohymtFo7DAJVTfkiWrfPNVxlfs0vrS9Sly/FZfPBJRG308k51LNHY6lxPCdjIlxKwCGVY2kyqmKA==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -1636,7 +1636,7 @@ packages:
 
 snapshots:
 
-  '@agentclientprotocol/sdk@2.13.2(zod@4.6.7)':
+  '@agentclientprotocol/sdk@2.16.0(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
@@ -1785,7 +1785,7 @@ snapshots:
 
   '@js-sdsl/ordered-map@4.4.2': {}
 
-  '@larksuiteoapi/node-sdk@1.77.0(debug@4.4.3)':
+  '@larksuiteoapi/node-sdk@1.78.0(debug@4.4.3)':
     dependencies:
       axios: 1.21.1(debug@4.4.3)
       lodash.identity: 3.0.0
@@ -2105,13 +2105,13 @@ snapshots:
 
   '@sapphire/snowflake@3.5.5': {}
 
-  '@slack/bolt@5.2.0(@types/express@5.0.6)(undici@7.30.2)':
+  '@slack/bolt@5.2.1(@types/express@5.0.6)(undici@7.30.2)':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/oauth': 4.0.0
+      '@slack/oauth': 4.0.3
       '@slack/socket-mode': 3.2.0(undici@7.30.2)
-      '@slack/types': 3.3.1
-      '@slack/web-api': 8.6.0
+      '@slack/types': 3.6.0
+      '@slack/web-api': 8.10.0
       '@types/express': 5.0.6
       express: 5.3.0
       path-to-regexp: 8.4.2
@@ -2123,38 +2123,38 @@ snapshots:
 
   '@slack/logger@5.0.0':
     dependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
-  '@slack/oauth@4.0.0':
+  '@slack/oauth@4.0.3':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/web-api': 8.6.0
+      '@slack/web-api': 8.10.0
       '@types/jsonwebtoken': 9.0.10
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
       jsonwebtoken: 9.0.3
 
   '@slack/socket-mode@3.2.0(undici@7.30.2)':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/web-api': 8.6.0
-      '@types/node': 22.20.7
+      '@slack/web-api': 8.10.0
+      '@types/node': 22.20.8
       eventemitter3: 5.0.4
       undici: 7.30.2
 
-  '@slack/types@3.3.1': {}
+  '@slack/types@3.6.0': {}
 
-  '@slack/web-api@8.6.0':
+  '@slack/web-api@8.10.0':
     dependencies:
       '@slack/logger': 5.0.0
-      '@slack/types': 3.3.1
-      '@types/node': 22.20.7
+      '@slack/types': 3.6.0
+      '@types/node': 22.20.8
       '@types/retry': 0.12.5
       eventemitter3: 5.0.4
       p-queue: 6.6.2
       p-retry: 4.6.2
       retry: 0.13.1
 
-  '@spectrum-ts/core@12.17.0(typescript@5.9.3)':
+  '@spectrum-ts/core@12.18.0(typescript@5.9.3)':
     dependencies:
       '@photon-ai/otel': 3.10.0
       '@photon-ai/proto': 0.2.4
@@ -2169,12 +2169,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@spectrum-ts/imessage@12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@spectrum-ts/imessage@12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@grpc/grpc-js': 1.14.7
       '@photon-ai/advanced-imessage': 2.5.0(@grpc/grpc-js@1.14.7)(nice-grpc-common@2.0.4)(nice-grpc@2.2.0)
       '@photon-ai/otel': 3.10.0
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
       lru-cache: 11.5.3
       marked: 18.3.0
       nice-grpc: 2.2.0
@@ -2184,31 +2184,31 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@spectrum-ts/slack@12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@spectrum-ts/slack@12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@photon-ai/slack': 0.2.0
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
       typescript: 5.9.3
       zod: 4.6.7
 
-  '@spectrum-ts/telegram@12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@spectrum-ts/telegram@12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@photon-ai/telegram-ts': 10.0.0
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
       marked: 18.3.0
       typescript: 5.9.3
       zod: 4.6.7
 
-  '@spectrum-ts/terminal@12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@spectrum-ts/terminal@12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
       typescript: 5.9.3
       zod: 4.6.7
 
-  '@spectrum-ts/whatsapp-business@12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)':
+  '@spectrum-ts/whatsapp-business@12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)':
     dependencies:
       '@photon-ai/whatsapp-business': 0.5.0
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
       mime-types: 3.0.2
       typescript: 5.9.3
       zod: 4.6.7
@@ -2216,7 +2216,7 @@ snapshots:
   '@types/body-parser@2.2.0':
     dependencies:
       '@types/connect': 3.4.38
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@types/chai@5.2.3':
     dependencies:
@@ -2225,7 +2225,7 @@ snapshots:
 
   '@types/connect@3.4.38':
     dependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@types/deep-eql@4.0.2': {}
 
@@ -2233,7 +2233,7 @@ snapshots:
 
   '@types/express-serve-static-core@5.1.3':
     dependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
       '@types/qs': 6.15.1
       '@types/range-parser': 1.2.7
       '@types/send': 1.2.1
@@ -2249,11 +2249,11 @@ snapshots:
   '@types/jsonwebtoken@9.0.10':
     dependencies:
       '@types/ms': 2.1.0
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@types/ms@2.1.0': {}
 
-  '@types/node@22.20.7':
+  '@types/node@22.20.8':
     dependencies:
       undici-types: 6.21.0
 
@@ -2267,16 +2267,16 @@ snapshots:
 
   '@types/send@1.2.1':
     dependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@types/serve-static@2.2.0':
     dependencies:
       '@types/http-errors': 2.0.5
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@types/ws@8.18.2':
     dependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
 
   '@vitest/expect@3.2.7':
     dependencies:
@@ -2286,13 +2286,13 @@ snapshots:
       chai: 5.3.3
       tinyrainbow: 2.0.0
 
-  '@vitest/mocker@3.2.7(vite@7.3.8(@types/node@22.20.7)(tsx@4.23.15))':
+  '@vitest/mocker@3.2.7(vite@7.3.8(@types/node@22.20.8)(tsx@4.23.16))':
     dependencies:
       '@vitest/spy': 3.2.7
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
-      vite: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
+      vite: 7.3.8(@types/node@22.20.8)(tsx@4.23.16)
 
   '@vitest/pretty-format@3.2.7':
     dependencies:
@@ -2948,7 +2948,7 @@ snapshots:
       '@protobufjs/path': 1.1.2
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
       long: 5.3.2
 
   protobufjs@8.8.1:
@@ -3095,14 +3095,14 @@ snapshots:
 
   source-map-js@1.2.4: {}
 
-  spectrum-ts@12.17.0(typescript@5.9.3):
+  spectrum-ts@12.18.0(typescript@5.9.3):
     dependencies:
-      '@spectrum-ts/core': 12.17.0(typescript@5.9.3)
-      '@spectrum-ts/imessage': 12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)
-      '@spectrum-ts/slack': 12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)
-      '@spectrum-ts/telegram': 12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)
-      '@spectrum-ts/terminal': 12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)
-      '@spectrum-ts/whatsapp-business': 12.17.0(@spectrum-ts/core@12.17.0(typescript@5.9.3))(typescript@5.9.3)
+      '@spectrum-ts/core': 12.18.0(typescript@5.9.3)
+      '@spectrum-ts/imessage': 12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)
+      '@spectrum-ts/slack': 12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)
+      '@spectrum-ts/telegram': 12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)
+      '@spectrum-ts/terminal': 12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)
+      '@spectrum-ts/whatsapp-business': 12.18.0(@spectrum-ts/core@12.18.0(typescript@5.9.3))(typescript@5.9.3)
     transitivePeerDependencies:
       - ffmpeg-static
       - supports-color
@@ -3153,7 +3153,7 @@ snapshots:
 
   tsscmp@1.0.6: {}
 
-  tsx@4.23.15:
+  tsx@4.23.16:
     dependencies:
       esbuild: 0.28.2
     optionalDependencies:
@@ -3184,13 +3184,13 @@ snapshots:
       camelcase: 5.3.1
       foldline: 1.1.0
 
-  vite-node@3.2.4(@types/node@22.20.7)(tsx@4.23.15):
+  vite-node@3.2.4(@types/node@22.20.8)(tsx@4.23.16):
     dependencies:
       cac: 6.7.14
       debug: 4.4.3
       es-module-lexer: 1.7.0
       pathe: 2.0.3
-      vite: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
+      vite: 7.3.8(@types/node@22.20.8)(tsx@4.23.16)
     transitivePeerDependencies:
       - '@types/node'
       - jiti
@@ -3205,7 +3205,7 @@ snapshots:
       - tsx
       - yaml
 
-  vite@7.3.8(@types/node@22.20.7)(tsx@4.23.15):
+  vite@7.3.8(@types/node@22.20.8)(tsx@4.23.16):
     dependencies:
       esbuild: 0.28.2
       fdir: 6.5.0(picomatch@4.0.7)
@@ -3214,15 +3214,15 @@ snapshots:
       rollup: 4.68.8
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
       fsevents: 2.3.3
-      tsx: 4.23.15
+      tsx: 4.23.16
 
-  vitest@3.2.7(@types/node@22.20.7)(tsx@4.23.15):
+  vitest@3.2.7(@types/node@22.20.8)(tsx@4.23.16):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/expect': 3.2.7
-      '@vitest/mocker': 3.2.7(vite@7.3.8(@types/node@22.20.7)(tsx@4.23.15))
+      '@vitest/mocker': 3.2.7(vite@7.3.8(@types/node@22.20.8)(tsx@4.23.16))
       '@vitest/pretty-format': 3.2.7
       '@vitest/runner': 3.2.7
       '@vitest/snapshot': 3.2.7
@@ -3240,11 +3240,11 @@ snapshots:
       tinyglobby: 0.2.17
       tinypool: 1.1.1
       tinyrainbow: 2.0.0
-      vite: 7.3.8(@types/node@22.20.7)(tsx@4.23.15)
-      vite-node: 3.2.4(@types/node@22.20.7)(tsx@4.23.15)
+      vite: 7.3.8(@types/node@22.20.8)(tsx@4.23.16)
+      vite-node: 3.2.4(@types/node@22.20.8)(tsx@4.23.16)
       why-is-node-running: 2.3.0
     optionalDependencies:
-      '@types/node': 22.20.7
+      '@types/node': 22.20.8
     transitivePeerDependencies:
       - jiti
       - less
